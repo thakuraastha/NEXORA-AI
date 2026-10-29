@@ -60,3 +60,19 @@ def test_real_retrieval():
 
     docs = retrieve("ImagePullBackOff unauthorized registry cannot pull image", k=3)
     assert any("ImagePullBackOff" in d.page_content for d in docs)
+
+
+def test_invalid_python_patch_has_bounded_repair(monkeypatch):
+    responses = iter(
+        [
+            {"after": "def broken(:", "explanation": "First draft", "verification": ["Parse source"]},
+            {
+                "after": "def fixed():\n    return 1\n",
+                "explanation": "Corrected syntax",
+                "verification": ["Run isolated CI"],
+            },
+        ]
+    )
+    monkeypatch.setattr("backend.services.fix_service.complete_json", lambda *args: next(responses))
+    result = suggest("SyntaxError", "app/main.py", "def broken(:", {})
+    assert "def fixed()" in result["after"]

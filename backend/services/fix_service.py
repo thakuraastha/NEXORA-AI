@@ -14,13 +14,25 @@ class Proposal(BaseModel):
 def suggest(log, path, before, diagnosis):
     editable_path(path)
     raw = complete_json(
-        "Propose a minimal reviewed fix to this one approved file. Return after (complete file text), explanation (string), verification (list of checks for the isolated CI runner). Preserve unrelated code. Do not modify infrastructure. For dependencies do not invent versions; describe required compatibility checks if evidence is insufficient.",
+        "Propose a minimal reviewed fix to this one approved file. Return after (complete raw file text, no Markdown fences), explanation (string), verification (list of checks for the isolated CI runner). Preserve unrelated code. Do not modify infrastructure. For dependencies do not invent versions; describe required compatibility checks if evidence is insufficient.",
         {"error": redact(log), "file_path": path, "before": before, "diagnosis": diagnosis},
         Proposal.model_json_schema(),
     )
     result = Proposal.model_validate(raw).model_dump()
     if path.endswith(".py"):
-        ast.parse(result["after"])
+        try:
+            ast.parse(result["after"])
+        except SyntaxError as exc:
+            repaired = complete_json(
+                "The proposed Python source has a syntax error. Return a corrected complete raw Python file in after, with explanation and verification. No Markdown fences. Preserve the requested minimal change.",
+                {"before": before, "invalid_after": result["after"], "parse_error": str(exc)},
+                Proposal.model_json_schema(),
+            )
+            result = Proposal.model_validate(repaired).model_dump()
+            try:
+                ast.parse(result["after"])
+            except SyntaxError as final_exc:
+                raise ValueError("Model patch remains syntactically invalid after one repair attempt") from final_exc
     result.update(
         {
             "file_path": path,

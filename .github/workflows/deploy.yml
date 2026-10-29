@@ -11,7 +11,29 @@ concurrency:
   group: nexora-minikube-deployment
   cancel-in-progress: false
 jobs:
+  approval-policy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      deployments: read
+    steps:
+      - name: Require a protected deployment environment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPOSITORY/environments/minikube" | jq -e '.protection_rules | any(.type == "required_reviewers")' || {
+            echo 'The minikube environment must support and configure required reviewers before CD can reach the local runner.'
+            exit 1
+          }
   deploy:
+    needs: approval-policy
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
