@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import admin, content_hash
-from backend.models.tables import Project
-from backend.schemas.requests import ProjectCreate, ApproveRequest
+from backend.models.tables import Project, CodeReview, PipelineRun, Deployment, Diagnosis
+from backend.schemas.requests import ProjectCreate, ProjectUpdate, ApproveRequest
 
 router = APIRouter(prefix="/api/projects", tags=["Projects"])
 
@@ -49,3 +49,24 @@ def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)
     p.approved_hash = body.content_hash
     db.commit()
     return {"approved": True, "content_hash": p.approved_hash}
+
+
+@router.patch("/{project_id}", dependencies=[Depends(admin)])
+def edit(project_id: int, body: ProjectUpdate, db: Session = Depends(get_db)):
+    project = fetch(db, project_id)
+    if body.project_name is not None:
+        project.name = body.project_name
+    if body.description is not None:
+        project.description = body.description
+    db.commit()
+    return serialize(project)
+
+
+@router.delete("/{project_id}", dependencies=[Depends(admin)], status_code=204)
+def remove(project_id: int, db: Session = Depends(get_db)):
+    project = fetch(db, project_id)
+    # Preserve operational history while unlinking the deleted draft/source project.
+    for model in [CodeReview, PipelineRun, Deployment, Diagnosis]:
+        db.execute(update(model).where(model.project_id == project_id).values(project_id=None))
+    db.delete(project)
+    db.commit()

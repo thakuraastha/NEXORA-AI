@@ -49,3 +49,8 @@ class RollbackRequest(BaseModel):
 class DeployRequest(BaseModel):
     image: str = Field(pattern=r"^ghcr\.io/[a-z0-9._/-]+:[a-f0-9]{40}$")
     project_id: int | None = None
+
+
+class ProjectUpdate(BaseModel):
+    project_name: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{1,61}$")
+    description: str | None = Field(default=None, max_length=5000)

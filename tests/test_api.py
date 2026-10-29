@@ -76,3 +76,13 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
     assert current["files"][path] == "# Reviewed fix\n"
     assert current["approved_hash"] == ""
     assert client.post(endpoint, json={"content_hash": proposal["content_hash"]}, headers=auth).status_code == 409
+
+
+def test_project_edit_delete_authorization(client):
+    project = client.post("/api/projects", json={"project_name": "editable-project"}).json()
+    endpoint = f"/api/projects/{project['id']}"
+    assert client.patch(endpoint, json={"description": "updated"}).status_code == 401
+    auth = {"Authorization": "Bearer test-secret"}
+    assert client.patch(endpoint, json={"description": "updated"}, headers=auth).json()["description"] == "updated"
+    assert client.delete(endpoint, headers=auth).status_code == 204
+    assert client.get(endpoint).status_code == 404

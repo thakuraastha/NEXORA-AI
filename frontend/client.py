@@ -16,7 +16,7 @@ def api(method, path, **kwargs):
                 **kwargs,
             )
             response.raise_for_status()
-            return response.json()
+            return response.json() if response.content else {"status": "completed"}
     except (httpx.HTTPError, ValueError) as exc:
         detail = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else str(exc)
         st.error("Backend request failed: " + detail)

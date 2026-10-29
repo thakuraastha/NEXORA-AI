@@ -198,6 +198,7 @@ OpenAPI is at `/docs`. Core routes:
 | GET | `/health` | Backend availability |
 | POST / GET | `/api/projects` | Create/list projects |
 | GET | `/api/projects/{id}` | Project source and review hash |
+| PATCH / DELETE | `/api/projects/{id}` | Authorized metadata edit/deletion, preserving unlinked history |
 | POST | `/api/generate` | LLM or explicitly labeled template generation |
 | POST | `/api/analyze` | Nonexecuting AST + Ruff/Bandit review |
 | POST | `/api/projects/{id}/approve` | Authorize reviewed content hash |
