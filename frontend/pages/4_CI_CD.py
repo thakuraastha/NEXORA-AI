@@ -4,6 +4,10 @@ from client import setup, api
 setup("CI/CD pipelines")
 if st.button("Refresh workflow runs"):
     st.session_state["runs"] = api("GET", "/api/pipelines")
+if "runs" not in st.session_state:
+    st.info("Refresh to retrieve workflow runs from GitHub.")
+elif st.session_state["runs"] == []:
+    st.info("No GitHub workflow runs were returned for the configured repository.")
 for run in st.session_state.get("runs") or []:
     with st.expander(f"{run['workflow']} · {run['run_id']} · {run['conclusion'] or run['status']}"):
         st.json(run)

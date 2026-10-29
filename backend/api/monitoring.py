@@ -10,7 +10,7 @@ QUERIES = {
     "ready_pods": 'sum(kube_pod_status_ready{namespace="nexora",condition="true"})',
     "restarts": 'sum(kube_pod_container_status_restarts_total{namespace="nexora"})',
     "requests_per_second": 'sum(rate(http_requests_total{namespace="nexora"}[5m]))',
-    "error_rate": 'sum(rate(http_requests_total{namespace="nexora",status=~"5.."}[5m])) / clamp_min(sum(rate(http_requests_total{namespace="nexora"}[5m])), 0.000001)',
+    "error_rate": '(sum(rate(http_requests_total{namespace="nexora",status=~"5.."}[5m])) or (sum(rate(http_requests_total{namespace="nexora"}[5m])) * 0)) / clamp_min(sum(rate(http_requests_total{namespace="nexora"}[5m])), 0.000001)',
     "p95_latency_seconds": 'histogram_quantile(0.95, sum by(le) (rate(http_request_duration_seconds_bucket{namespace="nexora"}[5m])))',
     "available_replicas": 'sum(kube_deployment_status_replicas_available{namespace="nexora"})',
 }

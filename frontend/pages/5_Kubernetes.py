@@ -4,6 +4,10 @@ from client import setup, api
 setup("Kubernetes deployments")
 if st.button("Refresh deployments and pods"):
     st.session_state["deployments"] = api("GET", "/api/deployments")
+if "deployments" not in st.session_state:
+    st.info("Refresh to retrieve live deployment state from the configured namespace.")
+elif st.session_state["deployments"] == []:
+    st.info("No deployments exist in the configured namespace.")
 for dep in st.session_state.get("deployments") or []:
     st.subheader(dep["name"])
     st.json(dep)

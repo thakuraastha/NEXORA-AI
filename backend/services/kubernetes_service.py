@@ -28,7 +28,9 @@ class KubernetesService:
         if write and not cfg.kube_write_config:
             raise HTTPException(503, "KUBE_WRITE_CONFIG is required for authorized mutations")
         try:
-            path = cfg.kube_write_config if write else cfg.kubeconfig
+            path = cfg.kube_write_config if write else (cfg.kube_read_config or cfg.kubeconfig)
+            if not path:
+                raise HTTPException(503, "Set an explicit read-only KUBE_READ_CONFIG for dashboard queries")
             api_client = config.new_client_from_config(config_file=path or None)
             self.apps = client.AppsV1Api(api_client)
             self.core = client.CoreV1Api(api_client)

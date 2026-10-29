@@ -162,7 +162,7 @@ data:
         },
         {
           "id": 6,
-          "title": "HTTP error rate",
+          "title": "HTTP server error rate (5xx)",
           "type": "timeseries",
           "datasource": {
             "type": "prometheus",
@@ -170,7 +170,7 @@ data:
           },
           "targets": [
             {
-              "expr": "sum(rate(http_requests_total{namespace=\"nexora\",status=~\"5..\"}[5m])) / clamp_min(sum(rate(http_requests_total{namespace=\"nexora\"}[5m])), 0.000001)",
+              "expr": "(sum(rate(http_requests_total{namespace=\"nexora\",status=~\"5..\"}[5m])) or (sum(rate(http_requests_total{namespace=\"nexora\"}[5m])) * 0)) / clamp_min(sum(rate(http_requests_total{namespace=\"nexora\"}[5m])), 0.000001)",
               "refId": "A"
             }
           ],

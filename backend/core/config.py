@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     kube_namespace: str = "nexora"
     kubeconfig: str = ""
+    kube_read_config: str = ""
     kube_write_config: str = ""
     prometheus_url: str = "http://localhost:9090"
     grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"

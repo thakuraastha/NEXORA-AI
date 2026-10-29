@@ -50,7 +50,7 @@ open -a Docker
 ollama serve   # separate terminal; skip if already running
 ollama pull codellama:latest
 ```
-Linux: install Python 3.13 using your distribution's supported package source (including its venv package). Install Docker Engine from Docker's distribution-specific instructions, kubectl/Minikube from the Kubernetes projects and Helm from its supported package repository. For Ubuntu with Python 3.13 available:
+Linux: see [the Ubuntu setup commands](docs/LINUX_SETUP.md), including a uv-managed Python option when system Python 3.13 is unavailable. Alternatively install Python 3.13 using your distribution's supported package source (including its venv package). Install Docker Engine from Docker's distribution-specific instructions, kubectl/Minikube from the Kubernetes projects and Helm from its supported package repository. For Ubuntu with Python 3.13 available:
 ```bash
 sudo apt-get update
 sudo apt-get install -y python3.13 python3.13-venv git curl
@@ -87,7 +87,7 @@ Copy `.env.example` to `.env` (or use setup). All settings are read from reposit
 | `EMBEDDING_MODEL`, `CHROMA_PATH` | Sentence Transformers model and local vector storage |
 | `DATABASE_URL` | Defaults to repository `data/nexora.db` |
 | `KUBE_NAMESPACE` | `nexora` |
-| `KUBECONFIG` | Read-only dashboard kubeconfig |
+| `KUBE_READ_CONFIG` | Explicit read-only dashboard kubeconfig; `KUBECONFIG` remains a compatibility fallback |
 | `KUBE_WRITE_CONFIG` | Separately authorized deployer kubeconfig; required for mutations |
 | `PROMETHEUS_URL` | Default `http://localhost:9090` |
 | `GRAFANA_URL` | Default `http://localhost:3000/d/nexora/nexora-ai` |
@@ -154,7 +154,7 @@ The deployment has one CRUD replica, restricted pod settings, readiness/liveness
 Generate expiring read-only and deployer kubeconfigs from your Minikube administrator context:
 ```bash
 bash scripts/kubeconfigs.sh
-# Set absolute paths printed by the script as KUBECONFIG and KUBE_WRITE_CONFIG in .env
+# Set absolute paths printed by the script as KUBE_READ_CONFIG and KUBE_WRITE_CONFIG in .env
 # Restart backend; tokens default to 24-hour expiration and need regeneration.
 ```
 Do not give the ordinary dashboard Minikube's administrator config. The deployer role can mutate only `nexora-app` and manage the operation Lease. Dashboard credentials cannot deploy/rollback. A process crash can leave the Lease behind: inspect active operations before an administrator runs `kubectl -n nexora delete lease nexora-operation-lock`. No operation steals a potentially active lock.
@@ -168,7 +168,7 @@ helm upgrade --install nexora-monitoring prometheus-community/kube-prometheus-st
   --namespace monitoring --create-namespace -f monitoring/prometheus/values.yaml
 kubectl apply -f kubernetes/monitoring/servicemonitor.yaml
 kubectl apply -f kubernetes/monitoring/dashboard.yaml
-kubectl -n monitoring port-forward service/nexora-monitoring-kube-pr-prometheus 9090:9090
+kubectl -n monitoring port-forward service/nexora-monitoring-kube-pro-prometheus 9090:9090
 # separate terminal:
 kubectl -n monitoring port-forward service/nexora-monitoring-grafana 3000:80
 # retrieve Grafana's generated administrator password locally:
@@ -262,3 +262,36 @@ Live GitHub, Docker, cluster and monitoring acceptance requires those systems to
 
 ## Upstream references
 Implementation references: [LangChain Ollama integration](https://reference.langchain.com/python/langchain-ollama/langchain_ollama), [GitHub workflow events and workflow_run security](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows), [Kubernetes Python client](https://github.com/kubernetes-client/python), [Chroma](https://docs.trychroma.com/).
+
+
+## Current workspace runtime (verified on this Mac)
+The project is installed in `/Users/aasthathakur/classwork/NEXORA-AI`. Colima profile `nexora` uses four CPUs, 6 GiB RAM and no host-directory mounts. Minikube profile `nexora` uses Kubernetes 1.37.0 with a 4608 MiB budget. The default Docker context was preserved; project commands use an explicit context:
+```bash
+cd /Users/aasthathakur/classwork/NEXORA-AI
+export DOCKER_CONFIG="$PWD/data/docker"
+export DOCKER_CONTEXT=colima-nexora
+export MINIKUBE_HOME="$PWD/data/minikube"
+# After a reboot, if the VM/cluster are stopped:
+colima start nexora --activate=false --cpus 4 --memory 6 --disk 24 --mount none --ssh-config=false
+KUBECONFIG="$PWD/data/admin-kubeconfig" minikube start -p nexora --driver=docker --cpus=4 --memory=4608
+# Start API and UI in separate terminals as above; then, in another terminal:
+bash scripts/forward.sh
+```
+The running local URLs are [Streamlit](http://127.0.0.1:8501), [API docs](http://127.0.0.1:8000/docs), [sample app](http://127.0.0.1:18080/docs), [Prometheus](http://127.0.0.1:19090) and [Grafana](http://127.0.0.1:13000/d/nexora/nexora-ai). `.env` points monitoring to ports 19090/13000, avoiding other local apps. Restart app port-forwarding after a deployment changes the selected pod. Do not run duplicate forwards while these ports are already in use.
+
+Reader/deployer kubeconfigs are under ignored `data/kubeconfigs/`. Reader credentials were verified to allow pod listing and deny deployment patches. A private GHCR pull secret is installed in the local test namespace after explicitly authorized GitHub `read:packages` login. Its contents are never committed or embedded in logs. For a durable setup, replace the broad existing CLI credential with a repository/package-scoped read credential and rotate it when needed.
+
+A real controlled test release restored the healthy local image and recorded recovered revision 3. The exact dual-architecture tested GHCR image `ghcr.io/thakuraastha/nexora-ai:43e378d40c945379f9c06cad583aca4933a535b6` then deployed through the admin API and verified healthy. This is the trusted Task Manager sample; generated project 1 is still awaiting the user's own source review/approval before publication.
+
+For an explicitly authorized repeat of the controlled local rollback smoke test, build `nexora-controlled-failure:local` from a Dockerfile based on `nexora-bootstrap:local` whose only change is `CMD ["python", "-c", "raise SystemExit('NEXORA controlled test failure')"]`; load it with `minikube -p nexora image load nexora-controlled-failure:local`, then run:
+```bash
+.venv/bin/python -m scripts.smoke_rollback --confirm-test-namespace
+```
+This test uses the real scoped deployer credential and real SQLite history. It is restricted to the dedicated `nexora` namespace, waits for a deliberately failing rollout, restores the actual previous template, and fails unless recovery is verified. The failure image's code executes only inside Kubernetes.
+
+To release resources after the demo:
+```bash
+KUBECONFIG="$PWD/data/admin-kubeconfig" minikube stop -p nexora
+colima stop nexora
+```
+Stop the Uvicorn, Streamlit and forwarding terminals separately. No login-time background service was installed.
