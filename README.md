@@ -122,7 +122,7 @@ Only test reviewed generated code on a dedicated disposable Docker host. The run
 
 The standalone `scripts/release.py` fallback supports rollout/recovery without the API but prints JSON only; **it does not write platform SQLite history**. For the complete demo and history, configure API mode. Do not run the fallback concurrently with unrelated deployment tools; all NEXORA mutations share the namespace Lease.
 
-Root-repository CI tests the platform and builds/tests the selected reviewed generated app, or the trusted Task Manager sample before any generated app is merged. Standalone generated-app repositories test and build their root app. The platform's own Docker image is built using the root Dockerfile/Compose.
+Root-repository CI tests the platform and builds/tests the selected reviewed generated app, or the trusted Task Manager sample before any generated app is merged. Standalone generated-app repositories test and build their root app. The platform's own Docker image is built using the root Dockerfile/Compose. Runtime images remove pip and ensurepip after installing dependencies, so package installation is a build-time operation and vulnerable unused vendored installer libraries do not ship.
 
 ## Docker application packaging
 ```bash
