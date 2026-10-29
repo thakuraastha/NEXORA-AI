@@ -1,0 +1,15 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: nexora-app
+  namespace: nexora
+  labels: {release: nexora-monitoring}
+spec:
+  selector:
+    matchLabels: {app: nexora-app}
+  namespaceSelector:
+    matchNames: [nexora]
+  endpoints:
+    - port: http
+      path: /metrics/
+      interval: 15s

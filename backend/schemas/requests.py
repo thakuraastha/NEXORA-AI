@@ -1,0 +1,51 @@
+from pydantic import BaseModel, Field
+
+
+class ProjectCreate(BaseModel):
+    project_name: str = Field(pattern=r"^[a-z][a-z0-9-]{1,61}$")
+    description: str = Field(default="", max_length=5000)
+    prompt: str = Field(default="", max_length=12000)
+    template: str = "fastapi-hello"
+
+
+class GenerateRequest(ProjectCreate):
+    prompt: str = Field(min_length=10, max_length=12000)
+
+
+class AnalyzeRequest(BaseModel):
+    source: str = Field(max_length=200000)
+    file_path: str = Field(default="app/main.py", max_length=200)
+    project_id: int | None = None
+    tools: bool = True
+
+
+class LogRequest(BaseModel):
+    log: str = Field(min_length=5, max_length=30000)
+    project_id: int | None = None
+
+
+class FixRequest(LogRequest):
+    file_path: str = "requirements.txt"
+    before: str = Field(default="", max_length=100000)
+
+
+class ApproveRequest(BaseModel):
+    content_hash: str
+
+
+class PublishRequest(ApproveRequest):
+    branch: str = Field(default="nexora-review", pattern=r"^[a-zA-Z0-9_-]{1,60}$")
+
+
+class TriggerRequest(BaseModel):
+    project_id: int | None = None
+    workflow: str = Field(default="ci.yml", pattern=r"^[a-zA-Z0-9_-]+\.yml$")
+
+
+class RollbackRequest(BaseModel):
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+class DeployRequest(BaseModel):
+    image: str = Field(pattern=r"^ghcr\.io/[a-z0-9._/-]+:[a-f0-9]{40}$")
+    project_id: int | None = None

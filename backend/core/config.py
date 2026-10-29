@@ -1,0 +1,30 @@
+from functools import lru_cache
+from pathlib import Path
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=str(ROOT / ".env"), extra="ignore")
+    database_url: str = f"sqlite:///{ROOT / 'data/nexora.db'}"
+    admin_token: str = ""
+    github_token: str = ""
+    github_auth_mode: str = "token"
+    github_repository: str = ""
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "codellama:latest"
+    generation_mode: str = "llm"
+    chroma_path: str = str(ROOT / "data/chroma")
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    kube_namespace: str = "nexora"
+    kubeconfig: str = ""
+    kube_write_config: str = ""
+    prometheus_url: str = "http://localhost:9090"
+    grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"
+    rollout_timeout: int = 120
+
+
+@lru_cache
+def settings():
+    return Settings()

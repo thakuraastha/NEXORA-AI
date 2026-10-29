@@ -1,0 +1,42 @@
+name: NEXORA CD
+on:
+  workflow_run:
+    workflows: [NEXORA CI]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: nexora-minikube-deployment
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.repository.full_name == github.repository
+    environment: minikube
+    runs-on: [self-hosted, nexora-minikube]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Deploy exact tested image and verify recovery if needed
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPOSITORY: ${{ github.repository }}
+          KUBECONFIG: ${{ secrets.MINIKUBE_KUBECONFIG_PATH }}
+          NEXORA_API: ${{ vars.NEXORA_API }}
+          ADMIN_TOKEN: ${{ secrets.NEXORA_ADMIN_TOKEN }}
+        run: |
+          export IMAGE="ghcr.io/${REPOSITORY,,}:${TESTED_SHA}"
+          if [ -n "$NEXORA_API" ]; then
+            curl --fail-with-body --max-time 500 -X POST "$NEXORA_API/api/deployments/nexora-app/release" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' --data "{\"image\":\"$IMAGE\"}"
+          else
+            python3 scripts/release.py nexora-app "$IMAGE" --namespace nexora
+          fi

@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexora-app
+  namespace: nexora
+  labels: {app: nexora-app}
+spec:
+  selector: {app: nexora-app}
+  ports: [{name: http, port: 8000, targetPort: http}]

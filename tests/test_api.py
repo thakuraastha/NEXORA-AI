@@ -1,0 +1,78 @@
+def test_projects(client):
+    assert client.get("/health").json()["status"] == "ok"
+    result = client.post("/api/projects", json={"project_name": "task-manager"})
+    assert result.status_code == 201
+    pid = result.json()["id"]
+    assert client.get(f"/api/projects/{pid}").json()["name"] == "task-manager"
+    assert len(client.get("/api/projects").json()) == 1
+    assert client.get("/api/projects/999").status_code == 404
+    assert client.post("/api/projects", json={"project_name": "../escape"}).status_code == 422
+    assert client.post(f"/api/projects/{pid}/approve", json={"content_hash": "x"}).status_code == 401
+
+
+def test_generate_approve_hash_and_errors(client, monkeypatch):
+    from backend.core.config import settings
+
+    monkeypatch.setattr(settings(), "generation_mode", "template")
+    result = client.post(
+        "/api/generate",
+        json={"project_name": "generated-api", "prompt": "Create a task API", "template": "fastapi-tasks"},
+    )
+    assert result.status_code == 201
+    generated = result.json()
+    assert generated["generation_mode"] == "template"
+    project_id = generated["project_id"]
+    auth = {"Authorization": "Bearer test-secret"}
+    endpoint = f"/api/projects/{project_id}/approve"
+    assert client.post(endpoint, json={"content_hash": "stale"}, headers=auth).status_code == 409
+    assert client.post(endpoint, json={"content_hash": generated["content_hash"]}, headers=auth).json()["approved"]
+    assert client.post("/api/analyze", json={"source": "def broken("}).json()["valid"] is False
+    monkeypatch.setattr(settings(), "github_token", "")
+    monkeypatch.setattr(settings(), "github_auth_mode", "token")
+    assert client.get("/api/pipelines").status_code == 503
+    assert (
+        client.post(
+            "/api/generate", json={"project_name": "new-app", "prompt": "Create an API", "template": "unknown"}
+        ).status_code
+        == 422
+    )
+
+
+def test_fix_approval_stages_and_clears_review(client, monkeypatch):
+    from backend.core.config import settings
+
+    monkeypatch.setattr(settings(), "generation_mode", "template")
+    generated = client.post(
+        "/api/generate", json={"project_name": "fix-project", "prompt": "Create a hello API"}
+    ).json()
+    pid = generated["project_id"]
+    path = "README.md"
+    before = generated["files"][path]
+    from backend.core.security import content_hash
+
+    proposal = {
+        "file_path": path,
+        "before": before,
+        "after": "# Reviewed fix\n",
+        "diff": "example",
+        "explanation": "Document fix",
+        "verification": ["CI"],
+        "content_hash": content_hash({path: "# Reviewed fix\n"}),
+    }
+    diagnosis = {"summary": "Missing docs", "evidence": [], "references": []}
+    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log: diagnosis)
+    monkeypatch.setattr("backend.api.diagnostics.suggest", lambda *a: proposal)
+    response = client.post(
+        "/api/fixes/suggest",
+        json={"log": "Missing documentation", "project_id": pid, "file_path": path, "before": before},
+    )
+    assert response.status_code == 200
+    did = response.json()["diagnosis_id"]
+    auth = {"Authorization": "Bearer test-secret"}
+    endpoint = f"/api/fixes/{did}/apply"
+    assert client.post(endpoint, json={"content_hash": "stale"}, headers=auth).status_code == 409
+    assert client.post(endpoint, json={"content_hash": proposal["content_hash"]}, headers=auth).status_code == 200
+    current = client.get(f"/api/projects/{pid}").json()
+    assert current["files"][path] == "# Reviewed fix\n"
+    assert current["approved_hash"] == ""
+    assert client.post(endpoint, json={"content_hash": proposal["content_hash"]}, headers=auth).status_code == 409

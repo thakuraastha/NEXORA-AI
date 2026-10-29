@@ -1,0 +1,49 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: nexora-reader, namespace: nexora}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: nexora-deployer, namespace: nexora}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-reader, namespace: nexora}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [pods, events, services]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-reader, namespace: nexora}
+subjects:
+  - {kind: ServiceAccount, name: nexora-reader, namespace: nexora}
+  - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-reader}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-deployer, namespace: nexora}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [nexora-app]
+    verbs: [get, patch, update]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [nexora-operation-lock]
+    verbs: [get, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-deployer, namespace: nexora}
+subjects:
+  - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-deployer}

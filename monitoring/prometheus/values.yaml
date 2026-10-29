@@ -1,0 +1,13 @@
+grafana:
+  service: {type: ClusterIP}
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: ALL
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorNamespaceSelector: {}
+    retention: 2d
+alertmanager:
+  enabled: false
