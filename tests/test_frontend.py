@@ -35,6 +35,15 @@ class UIBackend:
                 "url": "https://github.com/test/repo/actions/runs/42",
             }
         ]
+        self.models = {
+            "provider": "ollama",
+            "connected": True,
+            "default_model": "codellama:latest",
+            "models": [
+                {"name": "codellama:latest", "family": "llama", "size_bytes": 3825910662},
+                {"name": "test-coder:latest", "family": "test", "size_bytes": 1234567890},
+            ],
+        }
         self.deliveries = []
         self.deployments = [
             {
@@ -84,6 +93,7 @@ class UIBackend:
             mocks = {
                 "/api/pipelines": self.runs,
                 "/api/deliveries": self.deliveries,
+                "/api/models": self.models,
                 "/api/pipelines/42": {
                     **(self.runs[0] if self.runs else {"run_id": 42}),
                     "jobs": [{"name": "verify", "conclusion": "success"}],
@@ -130,6 +140,7 @@ def ui(client, monkeypatch):
             }
             db.commit()
     backend = UIBackend(client)
+    monkeypatch.setattr("backend.services.model_service.installed_models", lambda: backend.models)
     monkeypatch.setattr(httpx, "request", backend.request)
     diagnosis = {
         "summary": "Possible application failure",
@@ -530,3 +541,32 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
     button(view, "Approve and deploy locally").click().run()
     assert any("Last delivery request failed" in error.value for error in view.error)
     assert not view.exception
+
+
+def test_generator_submits_selected_model(ui):
+    view = page("2_AI_Generator.py")
+    next(item for item in view.selectbox if item.label == "Generation model").select("test-coder:latest").run()
+    button(view, "Generate for review").click().run()
+    clean(view)
+    calls = [kwargs["json"] for method, path, kwargs in ui.calls if method == "POST" and path == "/api/generate"]
+    assert calls[-1]["model"] == "test-coder:latest"
+
+
+def test_generator_without_models_preserves_saved_source(ui):
+    ui.models.update({"connected": False, "models": []})
+    view = page("2_AI_Generator.py")
+    button(view, "Generate for review").click().run()
+    assert any("Choose an installed" in error.value for error in view.error)
+    assert not any(path == "/api/generate" and method == "POST" for method, path, _ in ui.calls)
+    button(view, "Load project files").click().run()
+    assert view.code
+    assert not view.exception
+
+
+def test_starter_ideas_update_prompt_and_template(ui):
+    view = page("2_AI_Generator.py")
+    button(view, "Study notes").click().run()
+    assert next(item for item in view.selectbox if item.label == "Template").value == "fastapi-notes"
+    assert "study notes" in view.text_area[0].value
+    assert not any(method == "POST" for method, _, _ in ui.calls)
+    clean(view)

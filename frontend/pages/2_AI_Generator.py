@@ -1,34 +1,128 @@
 import streamlit as st
-from client import setup, api, valid_name, authorized, need_admin
+from client import setup, api, valid_name, authorized, need_admin, snapshot, steps
 import re
 
 setup("AI application generator")
-with st.form("generate"):
-    name = st.text_input("Project name", "task-manager", key="generate.name", max_chars=62, persist_state="session")
-    template = st.selectbox(
-        "Template",
-        ["fastapi-tasks", "fastapi-notes", "fastapi-hello"],
-        key="generate.template",
+steps(0)
+config, assist = st.columns([1.3, 1], gap="large")
+with assist:
+    st.subheader("Your AI engine")
+    st.caption("Local Ollama · your prompts stay on this machine")
+    refresh_models = st.button("Refresh models", icon=":material/refresh:")
+    catalog = snapshot("models", "/api/models", refresh_models)["value"]
+    available = [item["name"] for item in (catalog or {}).get("models", [])]
+    default = (catalog or {}).get("default_model")
+    if st.session_state.get("generate.model") not in available:
+        st.session_state.pop("generate.model", None)
+    model = st.selectbox(
+        "Generation model",
+        available,
+        index=available.index(default) if default in available else 0,
+        key="generate.model",
+        disabled=not available,
         persist_state="session",
+        placeholder="No installed models",
     )
-    prompt = st.text_area(
-        "Describe your application",
-        "Create a FastAPI task management application with add, list, update and delete endpoints.",
-        key="generate.prompt",
-        max_chars=12000,
-        persist_state="session",
+    if catalog and catalog.get("connected") and available:
+        import html
+
+        st.markdown(
+            '<div class="model-status"><span class="dot"></span> Connected to Ollama · '
+            + html.escape(model or "")
+            + "</div>",
+            unsafe_allow_html=True,
+        )
+        selected = next((item for item in catalog["models"] if item["name"] == model), {})
+        if selected.get("size_bytes"):
+            st.caption(f"{selected.get('family', 'Local model')} · {selected['size_bytes'] / 1024**3:.1f} GB on disk")
+    else:
+        st.info("Start Ollama and install a model, then refresh. Your saved projects remain available below.")
+    st.markdown(
+        """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A working Python API, tests, and deployment files. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; tests/ &nbsp; Dockerfile &nbsp; README</code></div>""",
+        unsafe_allow_html=True,
     )
-    submitted = st.form_submit_button("Generate for review")
+    with st.expander("About model choices"):
+        st.write(
+            "Choose from the models already installed in your Ollama server. Different models vary in speed, memory needs, and code quality. The choice applies to this generation only."
+        )
+        st.caption("Hosted providers are not enabled in this workspace.")
+with config:
+    st.subheader("What would you like to build?")
+    st.caption("Start with an idea")
+    ideas = st.columns(3)
+    for col, label, selected_template, example in [
+        (
+            ideas[0],
+            "Team tasks",
+            "fastapi-tasks",
+            "Create a task manager for a small team, with endpoints to add tasks, update their status, list them, and delete completed tasks.",
+        ),
+        (
+            ideas[1],
+            "Study notes",
+            "fastapi-notes",
+            "Create a study notes API where I can save a note with a title and content, list notes, update them, and delete them.",
+        ),
+        (
+            ideas[2],
+            "Simple API",
+            "fastapi-hello",
+            "Create a welcoming FastAPI application with a greeting endpoint, a health check, and metrics.",
+        ),
+    ]:
+        if col.button(label, width="stretch"):
+            st.session_state["generate.prompt"] = example
+            st.session_state["generate.template"] = selected_template
+    with st.form("generate"):
+        name = st.text_input("Project name", "task-manager", key="generate.name", max_chars=62, persist_state="session")
+        template = st.selectbox(
+            "Template",
+            ["fastapi-tasks", "fastapi-notes", "fastapi-hello"],
+            format_func=lambda value: {
+                "fastapi-tasks": "Task manager · organize and track",
+                "fastapi-notes": "Notes app · capture and search",
+                "fastapi-hello": "Simple API · start with the basics",
+            }[value],
+            key="generate.template",
+            persist_state="session",
+        )
+        prompt = st.text_area(
+            "Describe your application",
+            "Create a FastAPI task management application with add, list, update and delete endpoints.",
+            key="generate.prompt",
+            max_chars=12000,
+            height=170,
+            persist_state="session",
+            placeholder="A task manager for my team, with priorities and due dates…",
+        )
+        st.caption("Be specific about what people should be able to do. You can review every file before release.")
+        submitted = st.form_submit_button(
+            "Generate for review", type="primary", width="stretch", icon=":material/auto_awesome:"
+        )
 if submitted:
     if not valid_name(name):
         st.error("Use 2–62 lowercase letters, digits or hyphens, starting with a letter.")
     elif len(prompt.strip()) < 10:
         st.error("Describe the application using at least 10 characters.")
+    elif not model:
+        st.error("Choose an installed Ollama model before generating.")
     else:
-        result = api("POST", "/api/generate", json={"project_name": name, "prompt": prompt, "template": template})
-        if result is not None:
-            st.session_state["generated"] = {**result, "approved_hash": ""}
-            st.session_state.pop("generate.published", None)
+        with st.status("Creating your app…", expanded=True) as progress:
+            st.write("Your local model is preparing the source and tests. This can take a few minutes.")
+            result = api(
+                "POST",
+                "/api/generate",
+                json={"project_name": name, "prompt": prompt, "template": template, "model": model},
+            )
+            if result is not None:
+                st.session_state["generated"] = {**result, "approved_hash": ""}
+                st.session_state["generate.project"] = result["project_id"]
+                st.session_state.pop("generate.published", None)
+                progress.update(label="Your app is ready to review", state="complete", expanded=False)
+            else:
+                progress.update(label="Generation needs attention", state="error", expanded=True)
+st.divider()
+st.subheader("Your generated files")
 projects = api("GET", "/api/projects")
 existing = [p for p in (projects or []) if p["files"]]
 if existing:
@@ -54,15 +148,37 @@ elif projects is not None:
     st.info("No generated projects saved yet.")
 result = st.session_state.get("generated")
 if result:
-    st.info(
-        "Mode: "
-        + result["generation_mode"]
-        + " · Source preview. Generation and static review do not execute the application."
+    mode_label = {
+        "llm": "Created with local AI",
+        "template": "Created from a starter template",
+        "saved project": "Saved project loaded",
+    }.get(result["generation_mode"], "Your project")
+    st.info(mode_label + " · Explore your files, review the findings, then approve when you're ready.")
+    st.caption(
+        f"Project {result['project_id']} · version {result['content_hash'][:12]}"
+        + (f" · Ollama / {result['model_used']}" if result.get("model_used") else "")
     )
-    st.caption(f"Project {result['project_id']} · content {result['content_hash'][:12]}")
-    for path, source in result["files"].items():
-        with st.expander(path):
-            st.code(source, language="python" if path.endswith(".py") else "text")
+    with st.expander("Explore generated source", expanded=True):
+        paths = sorted(result["files"], key=lambda path: (path != "app/main.py", path))
+        file_path = st.selectbox("Preview file", paths, key=f"generate.file.{result['project_id']}")
+        st.code(result["files"][file_path], language="python" if file_path.endswith(".py") else "text")
+        st.download_button(
+            "Download this file", result["files"][file_path], file_name=file_path.rsplit("/", 1)[-1], mime="text/plain"
+        )
+    import io
+    import zipfile
+
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, content in result["files"].items():
+            archive.writestr(path, content)
+    st.download_button(
+        "Download complete project",
+        bundle.getvalue(),
+        file_name=f"nexora-project-{result['project_id']}.zip",
+        mime="application/zip",
+        on_click="ignore",
+    )
     if st.button("Analyze displayed Python files"):
         reports = {}
         for path, source in result["files"].items():

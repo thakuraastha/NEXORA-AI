@@ -108,6 +108,14 @@ bash scripts/test_generated.sh templates/fastapi-tasks
 ```
 Only test reviewed generated code on a dedicated disposable Docker host. The runner disables networking, mounts source read-only, drops capabilities and limits RAM, CPU and processes. Do not mount the host Docker socket into applications. CI uses disposable GitHub-hosted workers for build/test; self-hosted CD never receives untrusted PR jobs.
 
+## NEXORA Studio interface
+
+The sidebar groups pages into Workspace, Delivery, and Insights. Home provides a clear entry point; Projects shows saved project cards. Workspace access in the sidebar contains the local admin token and connection information. Protected approval and deployment controls remain locked until the token is entered.
+
+**Create app** offers starter ideas, a friendly template selector, generation progress, a file preview selector and file download. **Generation model** lists installed local Ollama completion models using the backend `GET /api/models` catalog. Embedding-only models and models reporting a remote host are excluded. Refresh models after installing another model in Ollama. An empty/offline catalog leaves saved-source review available and explains how to reconnect. Hosted providers are not enabled, as selected by the user.
+
+`POST /api/generate` accepts an optional `model` name. Explicit choices must match the backend's current local model catalog and apply only to that request; they never overwrite the workspace default. The response includes `provider` and `model_used`. Legacy requests without a model retain the configured `OLLAMA_MODEL` default. Generation still requires source validation and human review before publishing or deployment.
+
 ## GitHub CI/CD configuration
 1. Create/choose an initialized repository with default branch `main`. In the platform repository, publishing adds app files under `generated_projects/<name>/` and a reviewed `.nexora/project.json` selector; platform source and workflows are preserved. In a standalone initialized app repository, publishing adds app files and trusted infrastructure at its root.
 2. Set `GITHUB_REPOSITORY` and a suitably scoped `GITHUB_TOKEN` in `.env`. Restart the backend after changes. Alternatively set `GITHUB_AUTH_MODE=cli` to explicitly use the existing `gh auth login` session; no credential is copied to source files. This workspace is configured in CLI mode for `thakuraastha/NEXORA-AI`. Docker images should use a scoped token instead because the GitHub CLI is not installed in the backend image.

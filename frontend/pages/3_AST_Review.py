@@ -1,7 +1,8 @@
 import streamlit as st
-from client import setup, api, fingerprint
+from client import setup, api, fingerprint, steps
 
 setup("AST code review")
+steps(1)
 source = st.text_area(
     "Python source",
     'def greet():\n    return "Hello"',
@@ -10,7 +11,7 @@ source = st.text_area(
     persist_state="session",
     max_chars=200000,
 )
-if st.button("Analyze without execution", disabled=not source.strip()):
+if st.button("Analyze without execution", type="primary", disabled=not source.strip()):
     report = api("POST", "/api/analyze", json={"source": source})
     if report is not None:
         st.session_state["ast.review"] = {"source": fingerprint(source), "result": report}

@@ -27,7 +27,7 @@ def validate_files(files):
     return files
 
 
-def generate(prompt, template):
+def generate(prompt, template, model_name=None):
     selected = TEMPLATES.get(template)
     if selected is None:
         raise ValueError("Unsupported template")
@@ -66,6 +66,7 @@ def generate(prompt, template):
                 "required": ["files"],
                 "additionalProperties": False,
             },
+            **({"model_name": model_name} if model_name else {}),
         )
         updates = validate_files(result.get("files"))
         if not {"app/main.py", "tests/test_main.py"} <= updates.keys():
@@ -100,4 +101,11 @@ def generate(prompt, template):
     if not has_health or not has_metrics:
         raise ValueError("Generated app must retain /health and /metrics routes")
     reports = {p: analyze(s, p) for p, s in files.items() if p.endswith(".py")}
-    return {"files": files, "validation": reports, "generation_mode": mode, "status": "review_required"}
+    return {
+        "files": files,
+        "validation": reports,
+        "generation_mode": mode,
+        "model_used": (model_name or settings().ollama_model) if mode == "llm" else None,
+        "provider": "ollama" if mode == "llm" else None,
+        "status": "review_required",
+    }

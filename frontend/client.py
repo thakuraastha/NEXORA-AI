@@ -100,22 +100,62 @@ def need_admin():
         st.info("Enter your admin token in the sidebar to enable sensitive actions.")
 
 
-def setup(title):
-    st.set_page_config(page_title="NEXORA AI · " + title, page_icon="◈", layout="wide")
+def steps(active=0):
+    labels = ["01  Create", "02  Review", "03  Release", "04  Monitor"]
     st.markdown(
-        '<style>.stApp{background:#080f20}h1,h2,h3{color:#dbeafe}div[data-testid="stMetric"]{background:#14213a;padding:18px;border-radius:12px}</style>',
+        '<div class="steps">'
+        + "".join(
+            f'<span class="step {"active" if i == active else ""}">{label}</span>' for i, label in enumerate(labels)
+        )
+        + "</div>",
         unsafe_allow_html=True,
     )
-    st.title(title)
-    st.caption("NEXORA AI · Build Smarter. Deploy Faster. Recover Intelligently.")
+
+
+def setup(title):
+    from pathlib import Path
+
+    st.set_page_config(page_title="NEXORA · " + title, page_icon="✦", layout="wide")
+    st.markdown("<style>" + (Path(__file__).parent / "style.css").read_text() + "</style>", unsafe_allow_html=True)
+    titles = {
+        "Development command center": (
+            "Your ideas. Ready to build.",
+            "A little inspiration. A clear path to your next app.",
+        ),
+        "Overview": ("Your workspace", "All your projects, with everything you need to move them forward."),
+        "AI application generator": ("Create something new.", "Describe your idea. Choose your model. Make it yours."),
+        "AST code review": (
+            "A second look at your code",
+            "Understand quality and security findings before you release.",
+        ),
+        "CI/CD pipelines": ("Ready for release", "Follow your builds and approve exactly what goes live."),
+        "Kubernetes deployments": ("Your running apps", "A clear view of deployment health, pods, and releases."),
+        "Monitoring": ("A pulse on your app", "Live performance, availability, and the signals that matter."),
+        "AI failure diagnostics": (
+            "Let's work through it",
+            "Turn a failure log into an explanation and a reviewed next step.",
+        ),
+        "Recovery and rollback history": (
+            "Back to a healthy release",
+            "Review recovery history and restore a verified previous version.",
+        ),
+    }
+    heading, description = titles.get(title, (title, "Build smarter. Deploy with confidence."))
+    st.caption("WORKSPACE / " + title.upper())
+    st.title(heading)
+    st.caption(description)
     with st.sidebar:
-        st.markdown("## ◈ NEXORA AI")
-        st.text_input(
-            "Admin token",
-            type="password",
-            key="admin_token",
-            persist_state="session",
-            help="Paste only the ADMIN_TOKEN value from your private .env file. Read-only pages do not require it.",
+        st.markdown(
+            '<div class="side-note">Your local AI development studio.<br>Built around your ideas.</div>',
+            unsafe_allow_html=True,
         )
-        st.caption("Admin token entered" if authorized() else "Read-only access · no admin token")
-        st.caption("Backend: " + BASE)
+        with st.expander("Workspace access", expanded=False):
+            st.text_input(
+                "Admin token",
+                type="password",
+                key="admin_token",
+                persist_state="session",
+                help="Your local workspace token unlocks approvals and deployment actions.",
+            )
+            st.caption("Administrator access" if authorized() else "Browsing mode · approvals are locked")
+            st.caption("Backend: " + BASE)

@@ -9,6 +9,7 @@ class ProjectCreate(BaseModel):
 
 
 class GenerateRequest(ProjectCreate):
+    model: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9._:/-]+$")
     prompt: str = Field(min_length=10, max_length=12000)
 
 

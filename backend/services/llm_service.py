@@ -3,14 +3,14 @@ from backend.core.config import settings
 from backend.core.security import redact
 
 
-def complete_json(instruction, data, schema=None):
+def complete_json(instruction, data, schema=None, model_name=None):
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.messages import SystemMessage
     from langchain_ollama import ChatOllama
 
     cfg = settings()
     model = ChatOllama(
-        model=cfg.ollama_model,
+        model=model_name or cfg.ollama_model,
         base_url=cfg.ollama_url,
         temperature=0,
         format=schema or "json",

@@ -9,10 +9,23 @@ from backend.core.security import content_hash
 router = APIRouter(tags=["Generation"])
 
 
+@router.get("/api/models")
+def models():
+    from backend.services.model_service import installed_models
+
+    return installed_models()
+
+
 @router.post("/api/generate", status_code=201)
 def generation(body: GenerateRequest, db: Session = Depends(get_db)):
     try:
-        result = generate(body.prompt, body.template)
+        if body.model is not None:
+            from backend.services.model_service import validate_model
+
+            validate_model(body.model)
+        result = generate(body.prompt, body.template, model_name=body.model)
+    except HTTPException:
+        raise
     except ValueError:
         raise
     except Exception as exc:

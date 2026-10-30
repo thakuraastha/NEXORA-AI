@@ -1,14 +1,29 @@
 import streamlit as st
-from client import setup, api
 
-setup("Development command center")
-st.markdown("Generate → Analyze → Test → Build → Deploy → Monitor → Diagnose → Recover")
-health = api("GET", "/health")
-if health is not None:
-    if health.get("service") == "NEXORA AI":
-        st.success("NEXORA AI backend connected")
-    else:
-        st.error(
-            "A different service responded at the configured backend URL. Start the NEXORA local runtime or correct BACKEND_URL."
-        )
-st.info("Choose a page in the sidebar to begin.")
+st.set_page_config(page_title="NEXORA · Studio", page_icon="✦", layout="wide")
+st.logo(
+    """<svg xmlns="http://www.w3.org/2000/svg" width="240" height="48" viewBox="0 0 240 48"><rect x="1" y="7" width="34" height="34" rx="10" fill="#9c82f5"/><path d="M9 30V17h4l10 13V17h4v13h-4L13 17v13" stroke="white" stroke-width="2" fill="none"/><text x="47" y="32" font-family="Arial,sans-serif" font-size="23" font-weight="700" letter-spacing="2" fill="#e9e5fa">NEXORA</text><text x="176" y="32" font-family="Arial,sans-serif" font-size="13" fill="#aa98e2">STUDIO</text></svg>""",
+    size="large",
+)
+pages = {
+    "WORKSPACE": [
+        st.Page("home.py", title="Home", icon=":material/home:", default=True),
+        st.Page("pages/1_Overview.py", title="Projects", icon=":material/folder_open:", url_path="Overview"),
+        st.Page("pages/2_AI_Generator.py", title="Create app", icon=":material/auto_awesome:", url_path="AI_Generator"),
+        st.Page("pages/3_AST_Review.py", title="Code review", icon=":material/code:", url_path="AST_Review"),
+    ],
+    "DELIVERY": [
+        st.Page("pages/4_CI_CD.py", title="Releases", icon=":material/rocket_launch:", url_path="CI_CD"),
+        st.Page("pages/5_Kubernetes.py", title="Deployments", icon=":material/deployed_code:", url_path="Kubernetes"),
+    ],
+    "INSIGHTS": [
+        st.Page("pages/6_Monitoring.py", title="Monitoring", icon=":material/monitoring:", url_path="Monitoring"),
+        st.Page(
+            "pages/7_AI_Diagnostics.py", title="Troubleshoot", icon=":material/healing:", url_path="AI_Diagnostics"
+        ),
+        st.Page(
+            "pages/8_Rollback_History.py", title="Recovery", icon=":material/history:", url_path="Rollback_History"
+        ),
+    ],
+}
+st.navigation(pages).run()

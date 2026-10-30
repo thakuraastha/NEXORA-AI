@@ -1,8 +1,9 @@
 import math
 import streamlit as st
-from client import setup, snapshot, snapshot_note
+from client import setup, snapshot, snapshot_note, steps
 
 setup("Monitoring")
+steps(3)
 refresh = st.button("Retrieve live Prometheus metrics")
 record = snapshot("monitor.metrics", "/api/monitoring", refresh)
 snapshot_note(record)

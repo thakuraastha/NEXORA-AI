@@ -1,8 +1,9 @@
 import streamlit as st
-from client import setup, api, snapshot, snapshot_note, authorized, need_admin
+from client import setup, api, snapshot, snapshot_note, authorized, need_admin, steps
 
 setup("CI/CD pipelines")
-st.subheader("Local delivery approval")
+steps(2)
+st.subheader("Approve your next release")
 st.caption("CD prepares a tested image on GitHub. Deployment starts only after you approve the exact image here.")
 refresh_delivery = st.button("Refresh delivery requests")
 delivery_record = snapshot("ci.deliveries", "/api/deliveries", refresh_delivery)
@@ -25,7 +26,7 @@ if pending:
         key=f"ci.delivery.approve.{selected}.{item['commit_sha']}",
     )
     need_admin()
-    if st.button("Approve and deploy locally", disabled=not (approve and authorized())):
+    if st.button("Approve and deploy locally", type="primary", disabled=not (approve and authorized())):
         response = api(
             "POST", f"/api/deliveries/{selected}/approve", json={"commit_sha": item["commit_sha"], "approved": True}
         )
