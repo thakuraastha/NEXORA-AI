@@ -12,7 +12,9 @@ for dep in st.session_state.get("deployments") or []:
     st.subheader(dep["name"])
     st.json(dep)
     if st.button("Read pod status", key=dep["name"]):
-        st.json(api("GET", f"/api/deployments/{dep['name']}/pods"))
+        pods = api("GET", f"/api/deployments/{dep['name']}/pods")
+        if pods is not None:
+            st.json(pods)
 st.subheader("Authorized release")
 image = st.text_input("Exact tested image", placeholder="ghcr.io/owner/repository:40-character-commit-sha")
 if st.button("Deploy and verify; recover on failure"):
@@ -20,4 +22,6 @@ if st.button("Deploy and verify; recover on failure"):
     if result:
         st.json(result)
 if st.button("Load deployment history"):
-    st.json(api("GET", "/api/deployment-history"))
+    history = api("GET", "/api/deployment-history")
+    if history is not None:
+        st.json(history)

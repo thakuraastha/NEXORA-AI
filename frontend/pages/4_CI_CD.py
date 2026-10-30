@@ -13,7 +13,9 @@ for run in st.session_state.get("runs") or []:
         st.json(run)
         st.link_button("Open GitHub Actions", run["url"])
         if st.button("Read actual job results", key=str(run["run_id"])):
-            st.json(api("GET", f"/api/pipelines/{run['run_id']}"))
+            details = api("GET", f"/api/pipelines/{run['run_id']}")
+            if details is not None:
+                st.json(details)
 if st.button("Dispatch CI on main"):
     result = api("POST", "/api/pipelines/trigger", json={})
     if result:

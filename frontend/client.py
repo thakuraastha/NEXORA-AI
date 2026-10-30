@@ -8,10 +8,12 @@ BASE = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
 def api(method, path, **kwargs):
     try:
         with st.spinner("Contacting NEXORA AI…"):
+            token = st.session_state.get("admin_token", "").strip()
+            headers = {"Authorization": "Bearer " + token} if token else {}
             response = httpx.request(
                 method,
                 BASE + path,
-                headers={"Authorization": "Bearer " + st.session_state.get("admin_token", "")},
+                headers=headers,
                 timeout=240,
                 **kwargs,
             )
