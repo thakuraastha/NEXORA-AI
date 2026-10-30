@@ -17,6 +17,7 @@ def test_workflow_publication_is_gated():
     cd = (ROOT / ".github/workflows/deploy.yml").read_text()
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in cd
     assert "environment: minikube" in cd
+    assert yaml.safe_load(cd)["jobs"]["approval-policy"]["permissions"]["actions"] == "read"
 
 
 def test_failing_test_exits_nonzero(tmp_path):

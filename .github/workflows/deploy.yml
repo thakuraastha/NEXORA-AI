@@ -22,13 +22,18 @@ jobs:
     permissions:
       contents: read
       deployments: read
+      actions: read
     steps:
       - name: Require a protected deployment environment
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          gh api "repos/$REPOSITORY/environments/minikube" | jq -e '.protection_rules | any(.type == "required_reviewers")' || {
+          if ! gh api "repos/$REPOSITORY/environments/minikube" > "$RUNNER_TEMP/nexora-environment.json"; then
+            echo 'Unable to inspect environment policy. The hosted gate requires Actions read permission.'
+            exit 1
+          fi
+          jq -e '.protection_rules | any(.type == "required_reviewers")' "$RUNNER_TEMP/nexora-environment.json" || {
             echo 'The minikube environment must support and configure required reviewers before CD can reach the local runner.'
             exit 1
           }

@@ -274,10 +274,11 @@ export MINIKUBE_HOME="$PWD/data/minikube"
 # After a reboot, if the VM/cluster are stopped:
 colima start nexora --activate=false --cpus 4 --memory 6 --disk 24 --mount none --ssh-config=false
 KUBECONFIG="$PWD/data/admin-kubeconfig" minikube start -p nexora --driver=docker --cpus=4 --memory=4608
-# Start API and UI in separate terminals as above; then, in another terminal:
-bash scripts/forward.sh
+# Start the API, UI and forwards as detached development processes:
+.venv/bin/python -m scripts.local_runtime start
+.venv/bin/python -m scripts.local_runtime status
 ```
-The running local URLs are [Streamlit](http://127.0.0.1:8501), [API docs](http://127.0.0.1:8000/docs), [sample app](http://127.0.0.1:18080/docs), [Prometheus](http://127.0.0.1:19090) and [Grafana](http://127.0.0.1:13000/d/nexora/nexora-ai). `.env` points monitoring to ports 19090/13000, avoiding other local apps. Restart app port-forwarding after a deployment changes the selected pod. Do not run duplicate forwards while these ports are already in use.
+The helper uses backend port **18000** and sets the UI backend URL explicitly, keeping another local app on port 8000 untouched. The running local URLs are [Streamlit](http://127.0.0.1:8501), [API docs](http://127.0.0.1:18000/docs), [sample app](http://127.0.0.1:18080/docs), [Prometheus](http://127.0.0.1:19090) and [Grafana](http://127.0.0.1:13000/d/nexora/nexora-ai). `.env` points monitoring to ports 19090/13000, avoiding other local apps. After a deployment changes the selected pod, restart managed forwarding with `local_runtime stop` then `local_runtime start`. Do not run duplicate forwards while these ports are already in use.
 
 Reader/deployer kubeconfigs are under ignored `data/kubeconfigs/`. Reader credentials were verified to allow pod listing and deny deployment patches. A private GHCR pull secret is installed in the local test namespace after explicitly authorized GitHub `read:packages` login. Its contents are never committed or embedded in logs. For a durable setup, replace the broad existing CLI credential with a repository/package-scoped read credential and rotate it when needed.
 
@@ -294,4 +295,4 @@ To release resources after the demo:
 KUBECONFIG="$PWD/data/admin-kubeconfig" minikube stop -p nexora
 colima stop nexora
 ```
-Stop the Uvicorn, Streamlit and forwarding terminals separately. No login-time background service was installed.
+Stop managed development processes with `.venv/bin/python -m scripts.local_runtime stop`. The manager records process start times and leaves unrelated processes untouched. No login-time service was installed.

@@ -24,3 +24,5 @@ Colima, Minikube, kubectl and Helm were installed. Docker image build/health, Mi
 - Register an isolated `nexora-minikube` runner and configure its environment/API secrets only after required reviewers are available.
 - Generated project 1 awaits the user's exact-content review/approval before publishing; it has not been automatically approved or merged.
 - Backend/frontend Compose packaging has not been independently built; native services and sample image are verified.
+
+Continuation verification: hosted CI for 44222df passed. A managed detached runtime now serves the API on localhost:18000 to preserve another app on port 8000. All five service endpoints were checked successfully. CD environment inspection now declares its required Actions read permission.

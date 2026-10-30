@@ -30,14 +30,14 @@ Live AI attempts initially rejected malformed output and invented evidence quote
 | Service | URL |
 |---|---|
 | Streamlit | http://127.0.0.1:8501 |
-| FastAPI docs | http://127.0.0.1:8000/docs |
+| FastAPI docs | http://127.0.0.1:18000/docs |
 | Deployed Task Manager docs | http://127.0.0.1:18080/docs |
 | Prometheus | http://127.0.0.1:19090 |
 | Grafana dashboard | http://127.0.0.1:13000/d/nexora/nexora-ai |
 
 Colima profile `nexora` uses 4 CPUs/6 GiB RAM with no host-directory mounts. Minikube profile `nexora` runs Kubernetes 1.37.0. Installed tools: Colima 0.10.3, Minikube 1.39.0, kubectl 1.37.1, Helm 4.3.1. The user's original Docker context was preserved; project commands use `DOCKER_CONFIG=data/docker` and `DOCKER_CONTEXT=colima-nexora`.
 
-Services/forwards are development processes, not login-time services. Forwarding selects current pods; restart affected forwards after pod replacement. Namespace credentials expire after 24 hours and can be regenerated with the documented bootstrap script. Grafana/admin token retrieval commands are in README; plaintext credentials are intentionally absent here.
+Services/forwards are managed detached development processes, not login-time services. Use `.venv/bin/python -m scripts.local_runtime start|status|stop`. The manager uses API port 18000 because port 8000 belongs to a separate existing application; that process is left untouched. Forwarding selects current pods; restart affected forwards after pod replacement. Namespace credentials expire after 24 hours and can be regenerated with the documented bootstrap script. Grafana/admin token retrieval commands are in README; plaintext credentials are intentionally absent here.
 
 ## Remaining acceptance limits
 
@@ -45,3 +45,7 @@ Services/forwards are development processes, not login-time services. Forwarding
 - A dedicated isolated `nexora-minikube` runner and its API/environment secrets still need configuration after approval-policy support is available. Manual authorized API deployment was verified instead.
 - Generated project 1 is a review-required draft. The user must review and approve its exact content before publishing a review branch/PR. It was not automatically approved or merged. The currently deployed app is the trusted Task Manager sample.
 - Root backend/frontend Compose images are supplied but were not independently built in the local verification; native backend/UI and the generated/sample application container were tested.
+
+
+## Final-source follow-up
+Source revision `44222df2d5a6dc2e99f0ac4feb1cec8510431da5` also passed hosted CI [40965093247](https://github.com/thakuraastha/NEXORA-AI/actions/runs/40965093247). Its CD gate exposed a missing `actions: read` permission for environment inspection; that permission was added according to GitHub's environment API documentation, with separate messages for API-access failure and absent required reviewers. The private-plan reviewer restriction remains an external prerequisite.
