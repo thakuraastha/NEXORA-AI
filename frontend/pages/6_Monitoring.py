@@ -1,21 +1,36 @@
+import math
 import streamlit as st
-from client import setup, api
+from client import setup, snapshot, snapshot_note
 
 setup("Monitoring")
-if st.button("Retrieve live Prometheus metrics"):
-    result = api("GET", "/api/monitoring")
-    if result:
-        st.session_state["metrics"] = result
-        st.session_state["monitoring_failed"] = False
-    else:
-        st.session_state["monitoring_failed"] = True
-result = st.session_state.get("metrics")
-if result:
-    st.caption("Last successful retrieval: " + result["retrieved_at"])
-    if st.session_state.get("monitoring_failed"):
-        st.warning("Showing the last successful result; current retrieval failed.")
+refresh = st.button("Retrieve live Prometheus metrics")
+record = snapshot("monitor.metrics", "/api/monitoring", refresh)
+snapshot_note(record)
+result = record["value"]
+if result is not None:
     st.link_button("Open real Grafana dashboard", result["grafana_url"])
-    st.json(result["metrics"])
+    st.caption("Grafana has a separate administrator account. The README documents how to retrieve its local password.")
+    labels = [
+        ("cpu_cores", "CPU usage", "cores", 1),
+        ("memory_bytes", "Memory", "MiB", 1 / (1024**2)),
+        ("ready_pods", "Ready pods", "", 1),
+        ("restarts", "Container restarts", "", 1),
+        ("requests_per_second", "HTTP requests", "req/s", 1),
+        ("error_rate", "Server error rate", "%", 100),
+        ("p95_latency_seconds", "P95 latency", "ms", 1000),
+        ("available_replicas", "Available replicas", "", 1),
+    ]
+    for offset in [0, 4]:
+        for col, (key, label, unit, scale) in zip(st.columns(4), labels[offset : offset + 4]):
+            series = result["metrics"].get(key, [])
+            try:
+                value = sum(float(item["value"][1]) for item in series) * scale
+                text = f"{value:,.3g} {unit}".strip() if series and math.isfinite(value) else "No data"
+            except (TypeError, ValueError, KeyError, IndexError):
+                text = "No data"
+            col.metric(label, text)
     st.caption(result["note"])
+    with st.expander("Raw Prometheus series and sample timestamps"):
+        st.json(result["metrics"])
 else:
-    st.info("Retrieve metrics after installing the monitoring stack. No live data loaded.")
+    st.info("No monitoring data is available. Verify the Prometheus connection and refresh.")

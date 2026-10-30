@@ -1,38 +1,96 @@
 import streamlit as st
-from client import setup, api
+from client import setup, api, fingerprint, authorized, need_admin
 
 setup("AI failure diagnostics")
-log = st.text_area("Failure log (secrets are redacted before retrieval and LLM calls)", height=180)
-if st.button("Retrieve runbooks and diagnose"):
+log = st.text_area(
+    "Failure log (secrets are redacted before retrieval and LLM calls)",
+    height=180,
+    key="diagnostics.log",
+    persist_state="session",
+    max_chars=30000,
+)
+log_valid = len(log.strip()) >= 5
+if not log_valid:
+    st.caption("Enter at least 5 characters of actual failure evidence to enable diagnosis.")
+if st.button("Retrieve runbooks and diagnose", disabled=not log_valid):
     result = api("POST", "/api/diagnose", json={"log": log})
-    if result:
-        st.session_state["diagnosis"] = result
-if st.session_state.get("diagnosis"):
-    st.json(st.session_state["diagnosis"])
+    if result is not None:
+        st.session_state["diagnostics.result"] = {"context": fingerprint(log), "value": result}
+saved = st.session_state.get("diagnostics.result")
+if saved:
+    if saved["context"] != fingerprint(log):
+        st.warning("The log changed. Run diagnosis again for the current evidence.")
+    else:
+        result = saved["value"]
+        st.subheader("Diagnosis")
+        st.text(result["summary"])
+        for label, key in [
+            ("Possible causes", "possible_causes"),
+            ("Evidence from your log", "evidence"),
+            ("Recommended checks", "recommended_checks"),
+            ("Corrective actions", "corrective_actions"),
+        ]:
+            st.markdown("**" + label + "**")
+            for text in result.get(key, []):
+                st.text("• " + text)
+        st.warning("Uncertainty: " + result.get("uncertainty", "No additional evidence provided"))
+        for ref in result.get("references", []):
+            with st.expander(ref["source"]):
+                st.text(ref["excerpt"])
 st.subheader("Review a suggested patch")
-projects = api("GET", "/api/projects") or []
-projects = [p for p in projects if p["files"]]
-if projects:
-    project = st.selectbox("Project", projects, format_func=lambda p: p["name"])
+projects = api("GET", "/api/projects")
+existing = [p for p in projects or [] if p["files"]]
+context = None
+if existing:
+    by_id = {p["id"]: p for p in existing}
+    pid = st.selectbox(
+        "Project", list(by_id), format_func=lambda p: f"{p} · {by_id[p]['name']}", key="diagnostics.project"
+    )
+    project = by_id[pid]
     allowed = [
         p for p in project["files"] if p in ["app/main.py", "tests/test_main.py", "requirements.txt", "README.md"]
     ]
-    path = st.selectbox("Approved file", allowed)
-    if st.button("Suggest fix for this file"):
-        st.session_state["proposal"] = api(
-            "POST",
-            "/api/fixes/suggest",
-            json={"log": log, "project_id": project["id"], "file_path": path, "before": project["files"][path]},
-        )
-proposal = st.session_state.get("proposal")
-if proposal:
-    st.code(proposal["diff"], language="diff")
-    st.write(proposal["explanation"])
-    st.json(proposal["verification"])
-    if st.button("Approve patch and stage in project"):
-        response = api(
-            "POST", f"/api/fixes/{proposal['diagnosis_id']}/apply", json={"content_hash": proposal["content_hash"]}
-        )
-        if response:
-            st.json(response)
-            st.info("Reload the project on the generator page, review and approve before publishing a review branch.")
+    if allowed:
+        path = st.selectbox("Approved file", allowed, key=f"diagnostics.file.{pid}")
+        before = project["files"][path]
+        context = fingerprint([log, pid, path, before])
+        with st.expander("Current file before proposing a change"):
+            st.code(before, language="python" if path.endswith(".py") else "text")
+        if st.button("Suggest fix for this file", disabled=not log_valid):
+            proposal = api(
+                "POST", "/api/fixes/suggest", json={"log": log, "project_id": pid, "file_path": path, "before": before}
+            )
+            if proposal is not None:
+                st.session_state["diagnostics.proposal"] = {"context": context, "value": proposal}
+    else:
+        st.info("This project has no approved patch targets.")
+elif projects is not None:
+    st.info("Generate a project before requesting a file patch.")
+saved = st.session_state.get("diagnostics.proposal")
+if saved:
+    if saved["context"] != context:
+        st.info("The log, project, file or source changed. Request a new proposal for the current selection.")
+    else:
+        proposal = saved["value"]
+        has_change = proposal["after"] != proposal["before"] and bool(proposal["diff"])
+        if has_change:
+            st.code(proposal["diff"], language="diff")
+        else:
+            st.info("No file change was proposed. Review the diagnosis and verification checks instead.")
+        st.text(proposal["explanation"])
+        st.json(proposal["verification"])
+        need_admin()
+        if st.button("Approve patch and stage in project", disabled=not (authorized() and has_change)):
+            response = api(
+                "POST", f"/api/fixes/{proposal['diagnosis_id']}/apply", json={"content_hash": proposal["content_hash"]}
+            )
+            if response is not None:
+                st.session_state.pop("diagnostics.proposal", None)
+                st.session_state["diagnostics.staged"] = response
+                st.rerun()
+if st.session_state.get("diagnostics.staged"):
+    st.success("Patch staged in the project; no deployed files were changed.")
+    st.json(st.session_state["diagnostics.staged"])
+    st.info(
+        "Reload this project in AI Generator, analyze and approve its updated files before publishing a new review branch."
+    )

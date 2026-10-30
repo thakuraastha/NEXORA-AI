@@ -1,0 +1,463 @@
+"""UI → HTTP → test database regressions. External systems are explicitly mocked."""
+
+import copy
+import json
+from contextlib import contextmanager
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from backend.core.config import ROOT, settings
+from backend.core.database import get_db
+from backend.core.security import content_hash
+from backend.main import app
+from backend.models.tables import Project
+
+FRONTEND = ROOT / "frontend"
+
+
+class UIBackend:
+    def __init__(self, client):
+        self.client = client
+        self.failures = {}
+        self.calls = []
+        self.offline = False
+        self.runs = [
+            {
+                "run_id": 42,
+                "workflow": "NEXORA CI",
+                "commit_sha": "a" * 40,
+                "branch": "main",
+                "status": "completed",
+                "conclusion": "success",
+                "url": "https://github.com/test/repo/actions/runs/42",
+            }
+        ]
+        self.deployments = [
+            {
+                "name": "nexora-app",
+                "namespace": "nexora",
+                "desired_replicas": 1,
+                "ready_replicas": 1,
+                "images": ["ghcr.io/test/repo:" + "a" * 40],
+                "revision": "1",
+                "conditions": [],
+                "status": "healthy",
+            }
+        ]
+        self.metrics = {
+            "status": "connected",
+            "retrieved_at": "2026-10-30T10:00:00Z",
+            "grafana_url": "http://localhost:13000/d/nexora",
+            "note": "Empty series mean no matching data.",
+            "metrics": {
+                k: [{"value": [1, "0"]}]
+                for k in [
+                    "cpu_cores",
+                    "memory_bytes",
+                    "ready_pods",
+                    "restarts",
+                    "requests_per_second",
+                    "error_rate",
+                    "p95_latency_seconds",
+                    "available_replicas",
+                ]
+            },
+        }
+
+    def request(self, method, url, **kwargs):
+        path = urlsplit(url).path
+        headers = kwargs.get("headers", {})
+        assert headers.get("Authorization") != "Bearer ", "Empty Bearer header regression"
+        self.calls.append((method, path, copy.deepcopy(kwargs)))
+        request = httpx.Request(method, url)
+        if self.offline:
+            raise httpx.ConnectError("Offline test backend", request=request)
+        if path in self.failures:
+            return httpx.Response(
+                self.failures[path], json={"detail": "External integration unavailable"}, request=request
+            )
+        if method == "GET":
+            mocks = {
+                "/api/pipelines": self.runs,
+                "/api/pipelines/42": {
+                    **(self.runs[0] if self.runs else {"run_id": 42}),
+                    "jobs": [{"name": "verify", "conclusion": "success"}],
+                },
+                "/api/deployments": self.deployments,
+                "/api/deployments/nexora-app/pods": [
+                    {
+                        "name": "pod-1",
+                        "phase": "Running",
+                        "containers": [{"restartCount": 0}],
+                        "images": ["sample:tested"],
+                    }
+                ],
+                "/api/monitoring": self.metrics,
+            }
+            if path in mocks:
+                return httpx.Response(200, json=mocks[path], request=request)
+        kwargs.pop("timeout", None)
+        return self.client.request(method, path, **kwargs)
+
+    def mutate_files(self, pid):
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            p = db.get(Project, pid)
+            p.files = {**p.files, "README.md": "Changed after review"}
+            p.approved_hash = ""
+            db.commit()
+
+
+@pytest.fixture
+def ui(client, monkeypatch):
+    monkeypatch.syspath_prepend(str(FRONTEND))
+    monkeypatch.setattr(settings(), "generation_mode", "template")
+    for name, description in [("first-project", "First description"), ("second-project", "Second description")]:
+        result = client.post("/api/projects", json={"project_name": name, "description": description})
+        assert result.status_code == 201
+        with contextmanager(app.dependency_overrides[get_db])() as db:
+            p = db.get(Project, result.json()["id"])
+            p.files = {
+                "app/main.py": 'def greet():\n    """Greet the caller."""\n    return "Hello"\n',
+                "requirements.txt": "fastapi==0.162.0\n",
+                "README.md": name,
+            }
+            db.commit()
+    backend = UIBackend(client)
+    monkeypatch.setattr(httpx, "request", backend.request)
+    diagnosis = {
+        "summary": "Possible application failure",
+        "possible_causes": ["Configuration may be incorrect"],
+        "evidence": ["Actual failure"],
+        "recommended_checks": ["Inspect logs"],
+        "corrective_actions": ["Review source"],
+        "uncertainty": "Exit code is missing",
+        "references": [{"source": "test-runbook.md", "excerpt": "Check the actual exit code"}],
+    }
+    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log: diagnosis)
+
+    def proposal(log, path, before, diagnosis):
+        after = before + "\n# Reviewed patch\n"
+        return {
+            "file_path": path,
+            "before": before,
+            "after": after,
+            "explanation": "Suggested test-only change",
+            "verification": ["Run isolated tests"],
+            "diff": "--- before\n+++ after\n+# Reviewed patch\n",
+            "content_hash": content_hash({path: after}),
+        }
+
+    monkeypatch.setattr("backend.api.diagnostics.suggest", proposal)
+    return backend
+
+
+def page(name):
+    return AppTest.from_file(str(FRONTEND / "pages" / name), default_timeout=30).run()
+
+
+def button(view, label):
+    return next(item for item in view.button if item.label == label)
+
+
+def field(view, label):
+    return next(item for item in view.text_input if item.label == label)
+
+
+def clean(view):
+    assert not view.exception, [x.message for x in view.exception]
+    assert not view.error, [x.value for x in view.error]
+
+
+@pytest.mark.parametrize("name", [p.name for p in sorted((FRONTEND / "pages").glob("*.py"))])
+def test_every_page_loads_without_auth_or_error_banners(ui, name):
+    clean(page(name))
+    assert all(c[2].get("headers") == {} for c in ui.calls)
+
+
+def test_empty_database_pages_have_empty_states(ui):
+    ui.client.delete("/api/projects/1", headers={"Authorization": "Bearer test-secret"})
+    ui.client.delete("/api/projects/2", headers={"Authorization": "Bearer test-secret"})
+    ui.runs = []
+    ui.deployments = []
+    for name in [
+        "1_Overview.py",
+        "2_AI_Generator.py",
+        "4_CI_CD.py",
+        "5_Kubernetes.py",
+        "7_AI_Diagnostics.py",
+        "8_Rollback_History.py",
+    ]:
+        view = page(name)
+        clean(view)
+        assert view.info
+
+
+def test_token_survives_real_page_navigation(ui):
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
+    field(view, "Admin token").input("test-secret").run()
+    view.switch_page("pages/1_Overview.py").run()
+    assert field(view, "Admin token").value == "test-secret"
+    view.switch_page("pages/7_AI_Diagnostics.py").run()
+    assert field(view, "Admin token").value == "test-secret"
+    clean(view)
+
+
+def test_ast_default_is_valid_and_findings_stay_visible(ui):
+    view = page("3_AST_Review.py")
+    button(view, "Analyze without execution").click().run()
+    clean(view)
+    assert any("No blocking" in s.value for s in view.success)
+    assert view.metric[0].value == "1"
+    view.multiselect[0].set_value(["error"]).run()
+    assert view.metric[0].value == "1"
+    assert view.info
+    view.text_area[0].input("def broken(").run()
+    assert any("source changed" in w.value for w in view.warning)
+    button(view, "Analyze without execution").click().run()
+    assert not view.exception
+    assert any("blocking syntax" in e.value for e in view.error)
+
+
+def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui):
+    view = page("1_Overview.py")
+    initial = len(view.metric)
+    field(view, "Updated description").input("Unsaved project two").run()
+    assert len(view.metric) == initial
+    view.checkbox[0].check().run()
+    view.selectbox[0].select(1).run()
+    assert field(view, "Updated description").value == "First description"
+    assert not view.checkbox[0].value
+    assert button(view, "Delete project").disabled
+    clean(view)
+
+
+def test_create_validates_before_request_and_roundtrips(ui):
+    view = page("1_Overview.py")
+    field(view, "Project name").input("../invalid")
+    button(view, "Create project").click().run()
+    assert any("lowercase" in e.value for e in view.error)
+    assert not any(method == "POST" for method, _, _ in ui.calls)
+    field(view, "Project name").input("new-ui-project")
+    button(view, "Create project").click().run()
+    clean(view)
+    assert view.metric[0].value == "3"
+    assert any("Project created" in s.value for s in view.success)
+
+
+def test_saved_source_is_analyzed_before_approval_and_stale_hash_blocks_publish(ui):
+    view = page("2_AI_Generator.py")
+    field(view, "Admin token").input("test-secret").run()
+    button(view, "Load project files").click().run()
+    assert button(view, "Approve these exact files").disabled
+    button(view, "Analyze displayed Python files").click().run()
+    clean(view)
+    assert not button(view, "Approve these exact files").disabled
+    button(view, "Approve these exact files").click().run()
+    clean(view)
+    assert not button(view, "Push approved code and open pull request").disabled
+    ui.mutate_files(2)
+    view.run()
+    assert button(view, "Push approved code and open pull request").disabled
+    assert any("saved project changed" in w.value for w in view.warning)
+
+
+def test_generation_and_invalid_inputs(ui):
+    view = page("2_AI_Generator.py")
+    view.text_area[0].input("tiny")
+    button(view, "Generate for review").click().run()
+    assert any("at least 10" in e.value for e in view.error)
+    view.text_area[0].input("Create a simple task management app")
+    button(view, "Generate for review").click().run()
+    clean(view)
+    assert view.code
+    assert button(view, "Approve these exact files").disabled
+
+
+def test_ci_details_and_authorization(ui):
+    view = page("4_CI_CD.py")
+    assert button(view, "Dispatch CI on main").disabled
+    button(view, "Read actual job results").click().run()
+    assert any("jobs" in json.loads(item.value) for item in view.json)
+    field(view, "Admin token").input("test-secret").run()
+    assert any("jobs" in json.loads(item.value) for item in view.json)
+    assert not button(view, "Dispatch CI on main").disabled
+    clean(view)
+
+
+def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
+    view = page("5_Kubernetes.py")
+    button(view, "Read pod status").click().run()
+    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
+    field(view, "Exact tested image").input("latest").run()
+    assert button(view, "Deploy and verify; recover on failure").disabled
+    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
+    assert view.warning
+    field(view, "Admin token").input("test-secret").run()
+    assert button(view, "Deploy and verify; recover on failure").disabled
+    field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
+    assert not button(view, "Deploy and verify; recover on failure").disabled
+    clean(view)
+
+
+def test_monitoring_empty_series_and_stale_refresh(ui):
+    ui.metrics["metrics"]["cpu_cores"] = []
+    view = page("6_Monitoring.py")
+    clean(view)
+    assert view.metric[0].value == "No data"
+    assert view.metric[1].value != "No data"
+    ui.failures["/api/monitoring"] = 503
+    button(view, "Retrieve live Prometheus metrics").click().run()
+    assert not view.exception
+    assert len(view.metric) == 8
+    assert any("stale" in w.value for w in view.warning)
+    assert any("503" in e.value for e in view.error)
+    ui.failures.clear()
+    button(view, "Retrieve live Prometheus metrics").click().run()
+    clean(view)
+    assert not view.warning
+
+
+def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
+    view = page("7_AI_Diagnostics.py")
+    assert button(view, "Retrieve runbooks and diagnose").disabled
+    assert button(view, "Suggest fix for this file").disabled
+    view.text_area[0].input("Actual failure").run()
+    button(view, "Retrieve runbooks and diagnose").click().run()
+    clean(view)
+    assert any("Possible application failure" in x.value for x in view.text)
+    button(view, "Suggest fix for this file").click().run()
+    clean(view)
+    assert view.code[-1].language == "diff"
+    assert button(view, "Approve patch and stage in project").disabled
+    view.selectbox[0].select(1).run()
+    assert not any(b.label == "Approve patch and stage in project" for b in view.button)
+    assert any("project, file or source changed" in x.value for x in view.info)
+    view.text_area[0].input("Different failure").run()
+    assert any("log changed" in x.value for x in view.warning)
+
+
+def test_reviewed_patch_stages_only_in_project(ui):
+    view = page("7_AI_Diagnostics.py")
+    field(view, "Admin token").input("test-secret").run()
+    view.text_area[0].input("Actual failure").run()
+    button(view, "Suggest fix for this file").click().run()
+    button(view, "Approve patch and stage in project").click().run()
+    clean(view)
+    assert any("Patch staged" in s.value for s in view.success)
+    assert "# Reviewed patch" in ui.client.get("/api/projects/2").json()["files"]["app/main.py"]
+    assert not any("/release" in path or "/rollback" in path for _, path, _ in ui.calls)
+
+
+def test_rollback_authorization_reason_and_confirmation_are_all_required(ui):
+    view = page("8_Rollback_History.py")
+    assert button(view, "Request manual rollback").disabled
+    field(view, "Admin token").input("test-secret").run()
+    field(view, "Reason").input("Verified test failure").run()
+    assert button(view, "Request manual rollback").disabled
+    view.checkbox[0].check().run()
+    assert not button(view, "Request manual rollback").disabled
+    field(view, "Deployment name").input("different-app").run()
+    assert not view.checkbox[0].value
+    assert button(view, "Request manual rollback").disabled
+    clean(view)
+
+
+def test_unavailable_backend_never_creates_invalid_json_viewer(ui):
+    view = page("5_Kubernetes.py")
+    button(view, "Read pod status").click().run()
+    ui.offline = True
+    button(view, "Load deployment history").click().run()
+    assert not view.exception
+    assert any("Cannot reach" in e.value for e in view.error)
+    assert any("stale" in w.value for w in view.warning)
+    assert all(item.value != "null" for item in view.json)
+
+
+def test_unavailable_analyzer_cannot_enable_approval(ui, monkeypatch):
+    monkeypatch.setattr(
+        "backend.api.analysis.analyze",
+        lambda *a: {
+            "valid": True,
+            "counts": {},
+            "issues": [],
+            "tools": {"ruff": {"status": "unavailable"}, "bandit": {"status": "completed"}},
+        },
+    )
+    view = page("2_AI_Generator.py")
+    field(view, "Admin token").input("test-secret").run()
+    button(view, "Load project files").click().run()
+    button(view, "Analyze displayed Python files").click().run()
+    clean(view)
+    assert button(view, "Approve these exact files").disabled
+
+
+def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, monkeypatch):
+    calls = []
+
+    class GitHub:
+        def publish(self, project, body):
+            calls.append(body.branch)
+            return {
+                "pull_request_url": "https://github.com/test/repo/pull/1",
+                "commit_sha": "a" * 40,
+                "branch": body.branch,
+            }
+
+    monkeypatch.setattr("backend.api.pipelines.GitHubService", GitHub)
+    p = ui.client.get("/api/projects/2").json()
+    ui.client.post(
+        "/api/projects/2/approve",
+        json={"content_hash": p["content_hash"]},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    view = page("2_AI_Generator.py")
+    field(view, "Admin token").input("test-secret").run()
+    button(view, "Load project files").click().run()
+    field(view, "Review branch").input("main").run()
+    assert button(view, "Push approved code and open pull request").disabled
+    field(view, "Review branch").input("review-from-ui").run()
+    button(view, "Push approved code and open pull request").click().run()
+    clean(view)
+    view.run()
+    assert button(view, "Push approved code and open pull request").disabled
+    assert calls == ["review-from-ui"]
+
+
+def test_noop_ai_proposal_cannot_invalidate_an_approved_project(ui, monkeypatch):
+    def noop(log, path, before, diagnosis):
+        return {
+            "file_path": path,
+            "before": before,
+            "after": before,
+            "diff": "",
+            "explanation": "No justified source change",
+            "verification": ["Check configuration"],
+            "content_hash": content_hash({path: before}),
+        }
+
+    monkeypatch.setattr("backend.api.diagnostics.suggest", noop)
+    view = page("7_AI_Diagnostics.py")
+    field(view, "Admin token").input("test-secret").run()
+    view.text_area[0].input("Actual failure").run()
+    button(view, "Suggest fix for this file").click().run()
+    clean(view)
+    assert button(view, "Approve patch and stage in project").disabled
+    assert any("No file change" in item.value for item in view.info)
+
+
+def test_landing_page_does_not_claim_another_backend_is_nexora(ui, monkeypatch):
+    original = ui.request
+
+    def request(method, url, **kwargs):
+        if urlsplit(url).path == "/health":
+            return httpx.Response(200, json={"status": "ok"}, request=httpx.Request(method, url))
+        return original(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "request", request)
+    view = AppTest.from_file(str(FRONTEND / "app.py")).run()
+    assert not view.exception
+    assert not view.success
+    assert any("different service" in e.value for e in view.error)
