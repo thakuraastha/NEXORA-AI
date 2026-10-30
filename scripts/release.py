@@ -33,7 +33,7 @@ def verify():
     if not (
         n > 0
         and s.get("observedGeneration", 0) >= value["metadata"]["generation"]
-        and all(s.get(k, 0) == n for k in ["updatedReplicas", "readyReplicas", "availableReplicas"])
+        and all(s.get(k, 0) == n for k in ["replicas", "updatedReplicas", "readyReplicas", "availableReplicas"])
     ):
         raise RuntimeError("Readiness not verified")
     return value

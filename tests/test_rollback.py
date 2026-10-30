@@ -20,7 +20,13 @@ BASE = {
             "spec": {"containers": [{"name": "app", "image": "old:healthy"}]},
         },
     },
-    "status": {"observedGeneration": 1, "updatedReplicas": 1, "readyReplicas": 1, "availableReplicas": 1},
+    "status": {
+        "observedGeneration": 1,
+        "replicas": 1,
+        "updatedReplicas": 1,
+        "readyReplicas": 1,
+        "availableReplicas": 1,
+    },
 }
 
 
@@ -118,3 +124,12 @@ def test_unhealthy_baseline_blocked(client):
 def test_sensitive_api_requires_auth(client):
     response = client.post("/api/deployments/nexora-app/rollback", json={"reason": "test rollback"})
     assert response.status_code == 401
+
+
+def test_old_ready_replica_cannot_mask_unready_new_release():
+    rolling = copy.deepcopy(BASE)
+    rolling["status"].update(replicas=2, updatedReplicas=1, readyReplicas=1, availableReplicas=1)
+    assert not healthy(rolling)
+    terminating = copy.deepcopy(BASE)
+    terminating["status"]["terminatingReplicas"] = 1
+    assert not healthy(terminating)

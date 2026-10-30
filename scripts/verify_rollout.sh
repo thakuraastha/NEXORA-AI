@@ -7,5 +7,5 @@ kubectl -n "$namespace" get "deployment/$name" -o json | python3 -c '
 import json,sys
 x=json.load(sys.stdin); s=x.get("status",{}); n=x["spec"].get("replicas",1)
 assert n>0 and s.get("observedGeneration",0)>=x["metadata"]["generation"]
-assert all(s.get(k,0)==n for k in ("updatedReplicas","readyReplicas","availableReplicas"))
+assert all(s.get(k,0)==n for k in ("replicas","updatedReplicas","readyReplicas","availableReplicas"))
 print("Rollout and readiness verified")'

@@ -15,7 +15,10 @@ def healthy(data):
     return (
         desired > 0
         and status.get("observedGeneration", 0) >= data["metadata"].get("generation", 1)
-        and all(status.get(k, 0) == desired for k in ["updatedReplicas", "readyReplicas", "availableReplicas"])
+        and all(
+            status.get(k, 0) == desired for k in ["replicas", "updatedReplicas", "readyReplicas", "availableReplicas"]
+        )
+        and status.get("terminatingReplicas", 0) == 0
         and status.get("unavailableReplicas", 0) == 0
     )
 
