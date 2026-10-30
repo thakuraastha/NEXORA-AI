@@ -12,7 +12,7 @@ All eight sidebar pages plus the landing page were exercised in a real browser. 
 | AST Review | Correct multiline default sample; reports real syntax/findings, keeps findings while filtering, warns when the source changes, and explains empty result filters. |
 | CI/CD | Loads actual runs, retains job details across reruns, distinguishes historical CD failures from application health, and disables dispatch without an admin token. |
 | Kubernetes | Live replica/image/condition views, retained pod details/history, current timestamps, full-SHA image validation, protected release controls, and refresh after operations. |
-| Monitoring | Eight readable metric cards with units, explicit no-data states, retained stale data after failed refresh, raw series access, and separate Grafana-login guidance. |
+| Monitoring | Eight readable metric cards in wider two-column rows with units, explicit no-data states, retained stale data after failed refresh, raw series access, and separate Grafana-login guidance. |
 | AI Diagnostics | Blank-log validation, structured diagnosis/evidence/sources/uncertainty, preserved log input, proposals bound to log/project/file/source, stale-proposal rejection, no-op staging prevention, and reviewed project-only staging. |
 | Rollback History | Retained/refreshable history; deployment-name/reason validation, per-deployment confirmation, token gating, and verified recovery status rather than inferred success. |
 

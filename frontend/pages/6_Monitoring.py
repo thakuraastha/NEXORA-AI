@@ -20,8 +20,8 @@ if result is not None:
         ("p95_latency_seconds", "P95 latency", "ms", 1000),
         ("available_replicas", "Available replicas", "", 1),
     ]
-    for offset in [0, 4]:
-        for col, (key, label, unit, scale) in zip(st.columns(4), labels[offset : offset + 4]):
+    for offset in range(0, len(labels), 2):
+        for col, (key, label, unit, scale) in zip(st.columns(2), labels[offset : offset + 2]):
             series = result["metrics"].get(key, [])
             try:
                 value = sum(float(item["value"][1]) for item in series) * scale
