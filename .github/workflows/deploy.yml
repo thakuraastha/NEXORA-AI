@@ -6,12 +6,13 @@ on:
     branches: [main]
 permissions:
   contents: read
-  packages: read
+  actions: read
+  deployments: write
 concurrency:
-  group: nexora-minikube-deployment
+  group: nexora-local-delivery
   cancel-in-progress: false
 jobs:
-  approval-policy:
+  prepare-delivery:
     if: >-
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -19,51 +20,37 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.repository.full_name == github.repository
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      deployments: read
-      actions: read
+    timeout-minutes: 5
     steps:
-      - name: Require a protected deployment environment
+      - name: Prepare tested image for explicit local approval
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPOSITORY: ${{ github.repository }}
-        run: |
-          if ! gh api "repos/$REPOSITORY/environments/minikube" > "$RUNNER_TEMP/nexora-environment.json"; then
-            echo 'Unable to inspect environment policy. The hosted gate requires Actions read permission.'
-            exit 1
-          fi
-          jq -e '.protection_rules | any(.type == "required_reviewers")' "$RUNNER_TEMP/nexora-environment.json" || {
-            echo 'The minikube environment must support and configure required reviewers before CD can reach the local runner.'
-            exit 1
-          }
-  deploy:
-    needs: approval-policy
-    if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.repository.full_name == github.repository
-    environment: minikube
-    runs-on: [self-hosted, nexora-minikube]
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          persist-credentials: false
-      - name: Deploy exact tested image and verify recovery if needed
-        env:
           TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
-          REPOSITORY: ${{ github.repository }}
-          KUBECONFIG: ${{ secrets.MINIKUBE_KUBECONFIG_PATH }}
-          NEXORA_API: ${{ vars.NEXORA_API }}
-          ADMIN_TOKEN: ${{ secrets.NEXORA_ADMIN_TOKEN }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          export IMAGE="ghcr.io/${REPOSITORY,,}:${TESTED_SHA}"
-          if [ -n "$NEXORA_API" ]; then
-            curl --fail-with-body --max-time 500 -X POST "$NEXORA_API/api/deployments/nexora-app/release" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' --data "{\"image\":\"$IMAGE\"}"
-          else
-            python3 scripts/release.py nexora-app "$IMAGE" --namespace nexora
-          fi
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/actions/runs/$CI_RUN_ID" > "$RUNNER_TEMP/ci.json"
+          jq -e --arg sha "$TESTED_SHA" --arg repo "$REPOSITORY" '
+            .head_sha == $sha and .status == "completed" and .conclusion == "success" and
+            .event == "push" and .head_branch == "main" and
+            .path == ".github/workflows/ci.yml" and
+            .head_repository.full_name == $repo and .repository.full_name == $repo
+          ' "$RUNNER_TEMP/ci.json"
+          jq -n --arg sha "$TESTED_SHA" --arg repo "$REPOSITORY" --argjson ci "$CI_RUN_ID" --argjson cd "$GITHUB_RUN_ID" '{
+            ref: $sha, task: "nexora-local-release", auto_merge: false, required_contexts: [],
+            environment: "minikube-local", production_environment: false,
+            description: "Tested image awaiting explicit NEXORA local administrator approval",
+            payload: {approval_mode: "local", repository: $repo, sha: $sha, ci_run_id: $ci, cd_run_id: $cd}
+          }' > "$RUNNER_TEMP/delivery.json"
+          id=$(gh api --method POST "repos/$REPOSITORY/deployments" --input "$RUNNER_TEMP/delivery.json" --jq .id)
+          gh api --method POST "repos/$REPOSITORY/deployments/$id/statuses" \
+            -f state=pending -f description='Awaiting local approval; cluster has not been changed' \
+            -f log_url="https://github.com/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" -F auto_inactive=false
+          {
+            echo '### Delivery prepared — awaiting local approval'
+            echo "Deployment request: $id"
+            echo "Exact tested image: ghcr.io/${REPOSITORY,,}:$TESTED_SHA"
+            echo 'Open NEXORA → CI CD → Local delivery approval to approve this exact image.'
+            echo 'This workflow prepares delivery only. A successful workflow does not mean the image was deployed.'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -16,8 +16,14 @@ def test_workflow_publication_is_gated():
     assert not any(s.get("continue-on-error") for s in steps)
     cd = (ROOT / ".github/workflows/deploy.yml").read_text()
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in cd
-    assert "environment: minikube" in cd
-    assert yaml.safe_load(cd)["jobs"]["approval-policy"]["permissions"]["actions"] == "read"
+    delivery = yaml.safe_load(cd)
+    assert delivery["permissions"]["deployments"] == "write"
+    assert delivery["jobs"]["prepare-delivery"]["runs-on"] == "ubuntu-24.04"
+    assert "state=pending" in cd
+    assert "nexora-local-release" in cd
+    assert "MINIKUBE_KUBECONFIG_PATH" not in cd
+    assert "NEXORA_ADMIN_TOKEN" not in cd
+    assert "self-hosted" not in cd
 
 
 def test_failing_test_exits_nonzero(tmp_path):

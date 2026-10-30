@@ -35,6 +35,6 @@ Ruff, configured Bandit checks, AST checks, and dependency consistency passed. H
 
 Real browser checks included loading/reanalyzing saved source, analyzing the corrected AST example, reading actual CI jobs and pods, viewing all eight Prometheus values, a real local RAG response to a clearly supplied representative error log, and reading existing recovery history. Swagger rendered the full endpoint list. Grafana returned its normal login page; authenticated dashboard API verification confirmed eight panels and a healthy Prometheus data source.
 
-## External prerequisite retained
+## CD approval update
 
-Automatic hosted CD remains blocked by the private repository's unsupported required-reviewer policy and the unconfigured dedicated runner. The app displays actual workflow failures; this audit did not bypass approval requirements or fabricate successful deployment statuses. Grafana requires its own existing administrator credentials, documented in README.
+The user selected free local approval while retaining the private repository. The original GitHub environment-reviewer restriction is no longer a prerequisite: hosted CD prepares a pending request; an authenticated local administrator approves the exact tested SHA through CI CD. Actual rollout and recovery results are recorded locally and reported back to GitHub. Historical blocked runs remain visible. See README for the replacement flow.

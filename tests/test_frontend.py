@@ -35,6 +35,7 @@ class UIBackend:
                 "url": "https://github.com/test/repo/actions/runs/42",
             }
         ]
+        self.deliveries = []
         self.deployments = [
             {
                 "name": "nexora-app",
@@ -82,6 +83,7 @@ class UIBackend:
         if method == "GET":
             mocks = {
                 "/api/pipelines": self.runs,
+                "/api/deliveries": self.deliveries,
                 "/api/pipelines/42": {
                     **(self.runs[0] if self.runs else {"run_id": 42}),
                     "jobs": [{"name": "verify", "conclusion": "success"}],
@@ -484,3 +486,47 @@ def test_operation_failure_remains_visible_after_history_refresh(ui, kind):
     # Rejected authentication must never create a deployment or rollback event.
     assert ui.client.get("/api/deployment-history").json() == []
     assert ui.client.get("/api/rollback-history").json() == []
+
+
+def test_delivery_approval_is_exact_and_requires_token(ui):
+    ui.deliveries = [
+        {
+            "delivery_id": ident,
+            "commit_sha": char * 40,
+            "image": f"ghcr.io/test/repo:{char * 40}",
+            "state": "pending",
+            "local_status": None,
+            "ci_url": "https://github.com/test/repo/actions/runs/42",
+        }
+        for ident, char in [(7, "a"), (8, "b")]
+    ]
+    view = page("4_CI_CD.py")
+    assert button(view, "Approve and deploy locally").disabled
+    view.checkbox[0].check().run()
+    assert button(view, "Approve and deploy locally").disabled
+    field(view, "Admin token").input("test-secret").run()
+    assert not button(view, "Approve and deploy locally").disabled
+    view.selectbox[0].select(8).run()
+    assert button(view, "Approve and deploy locally").disabled
+    assert not view.checkbox[0].value
+    clean(view)
+
+
+def test_delivery_failure_remains_visible_after_refresh(ui):
+    ui.deliveries = [
+        {
+            "delivery_id": 7,
+            "commit_sha": "a" * 40,
+            "image": "ghcr.io/test/repo:" + "a" * 40,
+            "state": "pending",
+            "local_status": None,
+            "ci_url": "https://github.com/test/repo/actions/runs/42",
+        }
+    ]
+    ui.failures["/api/deliveries/7/approve"] = 409
+    view = page("4_CI_CD.py")
+    field(view, "Admin token").input("test-secret").run()
+    view.checkbox[0].check().run()
+    button(view, "Approve and deploy locally").click().run()
+    assert any("Last delivery request failed" in error.value for error in view.error)
+    assert not view.exception

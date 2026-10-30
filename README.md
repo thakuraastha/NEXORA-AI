@@ -10,7 +10,7 @@ Developers often inspect generation, source quality, CI, cluster health and fail
 ## Features and stack
 - Three FastAPI templates: Hello World, Task Manager and Notes. LangChain + Ollama customizes application source and tests; trusted infrastructure stays outside LLM control.
 - Nonexecuting AST analysis, Ruff and Bandit reports, exact-content approval, review-branch publishing and pull requests through the GitHub REST API.
-- GitHub Actions checks, Docker build, Trivy scan, main-only GHCR publication and protected-environment CD.
+- GitHub Actions checks, Docker build, Trivy scan, main-only GHCR publication and CD preparation with explicit local deployment approval.
 - Official Kubernetes SDK reads, namespace RBAC, a cluster Lease for serialized mutations, readiness verification, previous-template restoration and SQLite recovery events.
 - Prometheus instrumentation, Helm kube-prometheus-stack integration and a provisioned Grafana dashboard.
 - Sentence Transformers + ChromaDB + LangChain retrieval, secret redaction, grounded Ollama diagnosis, reviewed file diffs and stale-patch rejection.
@@ -26,7 +26,7 @@ flowchart TD
     REVIEW --> PR[GitHub review branch and PR]
     PR --> CI[Hosted CI: test, lint, scan, build]
     CI --> REG[GHCR immutable SHA tag]
-    REG --> CD[Protected CD on isolated local runner]
+    REG --> CD[CD preparation + local approval]
     CD --> K8S[Minikube deployment and readiness probes]
     K8S --> PROM[Prometheus and Grafana]
     K8S --> FAIL[Failed new rollout]
@@ -40,7 +40,7 @@ The LLM never makes health decisions. Generated source is stored as text and is 
 `frontend/pages/` contains eight API-backed pages; `backend/api/` owns endpoints; `backend/services/` owns integrations; `backend/core/` owns database/config/security; `backend/models/` contains six tables; `backend/schemas/` validates requests. `templates/` holds three app templates. `rag/` indexes `knowledge_base/`. `kubernetes/`, `monitoring/`, `scripts/`, `tests/` and `.github/workflows/` contain deployment assets and verification.
 
 ## Prerequisites
-Python 3.13, Git, a working Docker engine, Ollama with sufficient RAM for codellama, and internet access for Python dependencies and the initial embedding model download. Full deployment additionally needs kubectl, Minikube, Helm, a GitHub repository, GHCR access, and a dedicated self-hosted runner.
+Python 3.13, Git, a working Docker engine, Ollama with sufficient RAM for codellama, and internet access for Python dependencies and the initial embedding model download. Full deployment additionally needs kubectl, Minikube, Helm, a GitHub repository, GHCR access, and local administrator approval.
 
 macOS (Homebrew already installed):
 ```bash
@@ -114,13 +114,13 @@ Only test reviewed generated code on a dedicated disposable Docker host. The run
 3. Publish approved source from the generator page. Use a unique review branch name. The API creates blobs/tree/commit, a new branch and a pull request. It never merges automatically. Opening a PR with a personal token triggers CI.
 4. Protect `main`: require passing `NEXORA CI` and a reviewer. Workflows pin checkout/setup-python actions to commit SHAs. Review and update those pins deliberately.
 5. CI executes AST → Ruff → Pytest → Bandit → Docker build → resource-limited container health check → Trivy HIGH/CRITICAL scan → publish. A failing command stops the job. Trivy ignores unfixed vulnerabilities; this is an explicit academic policy, not a claim of zero vulnerabilities.
-6. CI uses a minimal pinned `requirements-ci.txt` in the platform repository; embedding/model tests are separately opted in. Both amd64 and arm64 images are built, health-checked and scanned, then combined into a SHA-tagged manifest for Linux and Apple Silicon Minikube. Only a trusted `push` to `main` publishes `ghcr.io/owner/repository:<40-character-sha>`. Manual dispatch verifies but does not publish. PRs cannot publish or reach the self-hosted runner.
+6. CI uses a minimal pinned `requirements-ci.txt` in the platform repository; embedding/model tests are separately opted in. Both amd64 and arm64 images are built, health-checked and scanned, then combined into a SHA-tagged manifest for Linux and Apple Silicon Minikube. Only a trusted `push` to `main` publishes `ghcr.io/owner/repository:<40-character-sha>`. Manual dispatch verifies but does not publish. PRs cannot publish or prepare a local deployment.
 7. Set GHCR visibility to public for the simple cluster demo, or provision an `imagePullSecret` with a restricted read-packages credential outside generated source.
-8. Create a **minikube** GitHub environment, require reviewers, restrict deployment branches, and register a dedicated runner labeled `nexora-minikube`. Environment reviewer availability depends on your GitHub plan/repository settings. A hosted approval-policy job checks for required reviewers before any self-hosted job can run. This account rejected required reviewers for the private repository (HTTP 422, billing-plan limitation); automatic CD stays blocked until a supported plan and reviewer policy are configured. The repository remains private as requested.
-9. Configure environment variable `NEXORA_API` to the local backend reachable from that runner and environment secret `NEXORA_ADMIN_TOKEN` to its admin token. Set secret `MINIKUBE_KUBECONFIG_PATH` to the deployer config's path on the runner. The backend needs its own `KUBE_WRITE_CONFIG`.
-10. CD validates successful upstream CI, source repository, push event, main branch and exact upstream SHA before using the runner. It deploys through the API when `NEXORA_API` is configured, which also independently verifies trusted CI publication and stores metadata in SQLite. A failed deployment returns a failing HTTP status even if recovery succeeds.
+8. **Private-repository CD uses explicit local approval.** GitHub's hosted CD workflow verifies successful CI from this repository, a push to main, the exact SHA and trusted workflow path. It creates a `minikube-local` deployment request with state `pending`. A successful CD preparation job means delivery is ready for approval, not that Kubernetes has changed. This free mode replaces the original paid protected-environment/self-hosted-runner design at the user's request.
+9. Keep the backend on localhost with its existing private `ADMIN_TOKEN`, GitHub credentials and restricted `KUBE_WRITE_CONFIG`. No local admin token, kubeconfig, inbound tunnel or self-hosted runner is supplied to GitHub Actions. Keep GHCR private using the existing read-packages pull secret.
+10. Open **CI CD → Local delivery approval**, refresh requests, inspect the full tested image and CI link, enter the local admin token and check approval for that exact delivery. **Approve and deploy locally** revalidates both successful CI and CD preparation, repository, branch, events and SHA. The API records a durable approval receipt, performs the release under the Kubernetes Lease, verifies rollout and attempts recovery on failure. GitHub deployment state becomes `success` only after actual readiness verification; failed releases remain failures even after successful recovery. Approvals are per request/SHA, never automatic. Repeated attempts are rejected, including after server restarts or GitHub-reporting failures. Inspect local history for a stuck `in_progress`/`operation_error` receipt; do not blindly retry it.
 
-The standalone `scripts/release.py` fallback supports rollout/recovery without the API but prints JSON only; **it does not write platform SQLite history**. For the complete demo and history, configure API mode. Do not run the fallback concurrently with unrelated deployment tools; all NEXORA mutations share the namespace Lease.
+The read-only delivery list shows the latest 20 requests. GitHub delivery state and local operation state are shown separately so network/reporting failures remain visible. Older `approval-policy` workflow failures are historical and stay in the run list. The standalone `scripts/release.py` is a CLI fallback and does not write platform SQLite history; use local approval/API mode for the complete demonstration.
 
 Root-repository CI tests the platform and builds/tests the selected reviewed generated app, or the trusted Task Manager sample before any generated app is merged. Standalone generated-app repositories test and build their root app. The platform's own Docker image is built using the root Dockerfile/Compose. Runtime images remove pip and ensurepip after installing dependencies, so package installation is a build-time operation and vulnerable unused vendored installer libraries do not ship.
 
@@ -251,10 +251,10 @@ Unit tests mock integrations and exercise validation, syntax/rules, rejected inf
 2. Inspect source, AST/Ruff/Bandit findings and exact hash; approve.
 3. Publish a unique review branch to your configured app repository. Show the real PR and Actions jobs.
 4. Merge only after checks/review. Show the main SHA-tagged GHCR image.
-5. Approve the protected CD environment; verify rollout and actual dashboard pods.
+5. Approve the exact prepared delivery in the local CI CD page; verify rollout and actual dashboard pods.
 6. Send application requests, open Grafana and inspect real request/latency/resource series.
 7. For a controlled **test namespace only** failure, create a separately reviewed source PR that deliberately returns HTTP 503 from `/health` when `KUBERNETES_SERVICE_HOST` is present in the process environment. Retain the normal healthy response outside Kubernetes. Unit tests and isolated CI container checks pass outside Kubernetes, while the release intentionally fails readiness in the test cluster. Clearly label this temporary test fault in the PR and remove it in a reviewed follow-up. Never merge that fault into a real production project.
-8. After passing CI publishes that test SHA and environment approval allows CD, readiness fails. The controller records the failure, restores the saved healthy template, waits for recovery and records the verified result. CD still fails because the requested release failed.
+8. After passing CI publishes that test SHA and local approval starts deployment, readiness fails. The controller records the failure, restores the saved healthy template, waits for recovery and records the verified result. CD still fails because the requested release failed.
 9. Collect pod events/logs before failed pods disappear, submit redacted logs to Diagnostics, and inspect retrieved references and a suggested fix. A manually supplied error log is labeled as input, not represented as an automatically collected live event.
 10. Show Rollback History and real pod readiness. If recovery fails, report `rollback_failed`; never claim restoration without verification.
 

@@ -2,6 +2,56 @@ import streamlit as st
 from client import setup, api, snapshot, snapshot_note, authorized, need_admin
 
 setup("CI/CD pipelines")
+st.subheader("Local delivery approval")
+st.caption("CD prepares a tested image on GitHub. Deployment starts only after you approve the exact image here.")
+refresh_delivery = st.button("Refresh delivery requests")
+delivery_record = snapshot("ci.deliveries", "/api/deliveries", refresh_delivery)
+snapshot_note(delivery_record)
+deliveries = delivery_record["value"] or []
+pending = [item for item in deliveries if item["state"] == "pending" and not item.get("local_status")]
+if pending:
+    choices = {item["delivery_id"]: item for item in pending}
+    selected = st.selectbox(
+        "Tested delivery request",
+        list(choices),
+        format_func=lambda value: f"{value} · {choices[value]['commit_sha'][:12]}",
+        key="ci.delivery",
+    )
+    item = choices[selected]
+    st.code(item["image"], language="text")
+    st.link_button("Inspect successful CI", item["ci_url"])
+    approve = st.checkbox(
+        "I approve deploying this exact tested image to local Minikube",
+        key=f"ci.delivery.approve.{selected}.{item['commit_sha']}",
+    )
+    need_admin()
+    if st.button("Approve and deploy locally", disabled=not (approve and authorized())):
+        response = api(
+            "POST", f"/api/deliveries/{selected}/approve", json={"commit_sha": item["commit_sha"], "approved": True}
+        )
+        st.session_state["ci.delivery.result"] = response
+        st.session_state["ci.delivery.error"] = st.session_state.get("api.last_error") if response is None else None
+        snapshot("ci.deliveries", "/api/deliveries", True)
+        st.session_state.pop("snapshot:kube.deployments", None)
+        st.session_state.pop("snapshot:kube.history", None)
+        st.rerun()
+else:
+    st.info(
+        "No unattempted delivery requests awaiting local approval. Successful main CI prepares a request automatically."
+    )
+if st.session_state.get("ci.delivery.error"):
+    st.error("Last delivery request failed: " + st.session_state["ci.delivery.error"])
+if st.session_state.get("ci.delivery.result"):
+    result = st.session_state["ci.delivery.result"]
+    if result.get("status") == "healthy":
+        st.success("Approved image deployed; Kubernetes rollout verified healthy.")
+    if result.get("warning"):
+        st.warning(result["warning"])
+    st.json(result)
+if deliveries:
+    with st.expander("Delivery request history — preparation is separate from rollout"):
+        st.dataframe(deliveries, width="stretch", hide_index=True)
+st.divider()
 refresh = st.button("Refresh workflow runs")
 record = snapshot("ci.runs", "/api/pipelines", refresh)
 snapshot_note(record)

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 
 class ProjectCreate(BaseModel):
@@ -54,3 +54,8 @@ class DeployRequest(BaseModel):
 class ProjectUpdate(BaseModel):
     project_name: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{1,61}$")
     description: str | None = Field(default=None, max_length=5000)
+
+
+class DeliveryApproval(BaseModel):
+    commit_sha: str = Field(pattern=r"^[a-f0-9]{40}$")
+    approved: StrictBool

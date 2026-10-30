@@ -61,3 +61,22 @@ def publish(project_id: int, body: PublishRequest, db: Session = Depends(get_db)
     project.repository_url = result["pull_request_url"]
     db.commit()
     return result
+
+
+@router.get("/api/deliveries")
+def deliveries(db: Session = Depends(get_db)):
+    from fastapi import HTTPException
+    from backend.services.delivery_service import candidate, TASK, ENVIRONMENT
+
+    gh = GitHubService()
+    records = gh.request("GET", "deployments", params={"task": TASK, "environment": ENVIRONMENT, "per_page": 20})
+    result = []
+    for delivery in records:
+        try:
+            item = candidate(gh, delivery)
+        except HTTPException:
+            continue
+        local = db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == f"delivery:{item['delivery_id']}"))
+        item["local_status"] = local.status if local else None
+        result.append(item)
+    return result
