@@ -100,7 +100,9 @@ class UIBackend:
             if path in mocks:
                 return httpx.Response(200, json=mocks[path], request=request)
         kwargs.pop("timeout", None)
-        return self.client.request(method, path, **kwargs)
+        result = self.client.request(method, path, **kwargs)
+        # Starlette may use httpx2 internally; expose the same httpx response type as the real UI transport.
+        return httpx.Response(result.status_code, headers=dict(result.headers), content=result.content, request=request)
 
     def mutate_files(self, pid):
         with contextmanager(app.dependency_overrides[get_db])() as db:
@@ -461,3 +463,24 @@ def test_landing_page_does_not_claim_another_backend_is_nexora(ui, monkeypatch):
     assert not view.exception
     assert not view.success
     assert any("different service" in e.value for e in view.error)
+
+
+@pytest.mark.parametrize("kind", ["release", "rollback"])
+def test_operation_failure_remains_visible_after_history_refresh(ui, kind):
+    view = page("5_Kubernetes.py" if kind == "release" else "8_Rollback_History.py")
+    field(view, "Admin token").input("incorrect-test-token").run()
+    if kind == "release":
+        field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
+        button(view, "Deploy and verify; recover on failure").click().run()
+    else:
+        field(view, "Reason").input("Investigating a test failure").run()
+        view.checkbox[0].check().run()
+        button(view, "Request manual rollback").click().run()
+    assert not view.exception
+    assert any("valid admin token" in e.value for e in view.error)
+    assert not view.success
+    view.run()
+    assert any("valid admin token" in e.value for e in view.error)
+    # Rejected authentication must never create a deployment or rollback event.
+    assert ui.client.get("/api/deployment-history").json() == []
+    assert ui.client.get("/api/rollback-history").json() == []

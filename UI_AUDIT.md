@@ -20,16 +20,16 @@ All eight sidebar pages plus the landing page were exercised in a real browser. 
 
 - An empty token omits the Authorization header; pasted token whitespace is trimmed. Invalid multiline/non-ASCII header input produces a token-free explanation.
 - Admin-token widget state persists across page navigation using Streamlit's session persistence.
-- Readable backend validation/authentication/network/timeout errors. No failed request is rendered as an invalid JSON widget.
+- Readable backend validation/authentication/network/timeout errors. No failed request is rendered as an invalid JSON widget. Failed release and rollback errors remain visible after refreshing status/history; regression tests verify authentication failures create no operation records.
 - Retrieved snapshots carry successful retrieval times and are explicitly marked stale after a failed refresh.
 - Deprecated dataframe sizing arguments were replaced.
 - Model text is rendered as text for diagnostic evidence and corrective advice; no automatic source application or privileged configuration edits were added.
 
 ## Executed verification
 
-`NEXORA_DOCKER_TEST=1 NEXORA_KUBE_TEST=1 NEXORA_GITHUB_TEST=1 .venv/bin/pytest -q`: **60 passed**.
+`NEXORA_DOCKER_TEST=1 NEXORA_KUBE_TEST=1 NEXORA_GITHUB_TEST=1 .venv/bin/pytest -q`: **62 passed**.
 
-This includes **26 new frontend interaction regressions**, 30 existing unit/API tests, and four real Docker/Kubernetes/GitHub/RAG integration tests. Protected UI write flows use an isolated test database and mocked external systems. The tests check displayed errors and returned data, not just Python exceptions.
+This includes **28 new frontend interaction regressions**, 30 existing unit/API tests, and four real Docker/Kubernetes/GitHub/RAG integration tests. Protected UI write flows use an isolated test database and mocked external systems. The tests check displayed errors and returned data, not just Python exceptions.
 
 Ruff, configured Bandit checks, AST checks, and dependency consistency passed. Hosted CI now installs the pinned Streamlit version and runs the interaction suite too.
 

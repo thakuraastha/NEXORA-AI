@@ -37,10 +37,16 @@ def error_detail(response):
     return detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
 
 
+def request_error(message):
+    st.session_state["api.last_error"] = message
+    st.error(message)
+
+
 def api(method, path, **kwargs):
+    st.session_state.pop("api.last_error", None)
     token = st.session_state.get("admin_token", "").strip()
     if any(ord(char) < 32 or ord(char) > 126 for char in token):
-        st.error("The admin token must be a single-line token. Paste only the value from ADMIN_TOKEN.")
+        request_error("The admin token must be a single-line token. Paste only the value from ADMIN_TOKEN.")
         return None
     headers = {"Authorization": "Bearer " + token} if token else {}
     timeout = kwargs.pop("timeout", 300 if method != "GET" else 30)
@@ -53,15 +59,15 @@ def api(method, path, **kwargs):
         message = error_detail(exc.response)
         if exc.response.status_code == 401:
             message = "Enter a valid admin token in the sidebar for this action."
-        st.error(f"Request failed ({exc.response.status_code}): {message}")
+        request_error(f"Request failed ({exc.response.status_code}): {message}")
     except httpx.TimeoutException:
-        st.error(
+        request_error(
             "The backend request timed out. For a deployment or rollback, refresh its status and history before retrying; the operation may still be running."
         )
     except httpx.RequestError:
-        st.error(f"Cannot reach the NEXORA backend at {BASE}. Check the local runtime and retry.")
+        request_error(f"Cannot reach the NEXORA backend at {BASE}. Check the local runtime and retry.")
     except ValueError:
-        st.error("The backend returned an unreadable response. Check the API URL and server logs.")
+        request_error("The backend returned an unreadable response. Check the API URL and server logs.")
     return None
 
 

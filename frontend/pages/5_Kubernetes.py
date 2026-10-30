@@ -53,12 +53,15 @@ need_admin()
 if st.button("Deploy and verify; recover on failure", disabled=not (authorized() and valid_image)):
     response = api("POST", "/api/deployments/nexora-app/release", json={"image": image})
     st.session_state["kube.release"] = response
+    st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("kube.deployments", "/api/deployments", True)
     snapshot("kube.history", "/api/deployment-history", True)
     for key in list(st.session_state):
         if key.startswith("kube.pods.result."):
             del st.session_state[key]
     st.rerun()
+if st.session_state.get("kube.release_error"):
+    st.error("Last release request failed: " + st.session_state["kube.release_error"])
 if st.session_state.get("kube.release"):
     response = st.session_state["kube.release"]
     if response.get("status") == "healthy":

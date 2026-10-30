@@ -26,10 +26,17 @@ if st.button(
 ):
     response = api("POST", f"/api/deployments/{name}/rollback", json={"reason": reason})
     st.session_state["rollback.result"] = response
+    st.session_state["rollback.target"] = name
+    st.session_state["rollback.error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("rollback.history", "/api/rollback-history", True)
     st.rerun()
+if st.session_state.get("rollback.error"):
+    st.error(
+        f"Last rollback request for {st.session_state['rollback.target']} failed: {st.session_state['rollback.error']}"
+    )
 response = st.session_state.get("rollback.result")
 if response is not None:
+    st.caption("Last rollback request: " + st.session_state.get("rollback.target", name))
     if response.get("status") == "recovered":
         st.success("Previous release restored and recovery verified.")
     st.json(response)
