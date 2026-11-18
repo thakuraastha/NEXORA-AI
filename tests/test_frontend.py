@@ -89,6 +89,18 @@ class UIBackend:
             return httpx.Response(
                 self.failures[path], json={"detail": "External integration unavailable"}, request=request
             )
+        if method == "POST" and path == "/api/generation-jobs":
+            result = self.client.post("/api/generate", json=kwargs["json"])
+            if result.status_code != 201:
+                return httpx.Response(result.status_code, json=result.json(), request=request)
+            self.job_result = result.json()
+            return httpx.Response(202, json={"job_id": "ui-job", "status": "queued"}, request=request)
+        if method == "GET" and path == "/api/generation-jobs/ui-job":
+            return httpx.Response(
+                200,
+                json={"job_id": "ui-job", "status": "completed", "message": "Ready", "result": self.job_result},
+                request=request,
+            )
         if method == "GET":
             mocks = {
                 "/api/pipelines": self.runs,
@@ -170,7 +182,7 @@ def ui(client, monkeypatch):
 
 
 def page(name):
-    return AppTest.from_file(str(FRONTEND / "pages" / name), default_timeout=30).run()
+    return AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run().switch_page("views/" + name).run()
 
 
 def button(view, label):
@@ -186,7 +198,7 @@ def clean(view):
     assert not view.error, [x.value for x in view.error]
 
 
-@pytest.mark.parametrize("name", [p.name for p in sorted((FRONTEND / "pages").glob("*.py"))])
+@pytest.mark.parametrize("name", [p.name for p in sorted((FRONTEND / "views").glob("*.py"))])
 def test_every_page_loads_without_auth_or_error_banners(ui, name):
     clean(page(name))
     assert all(c[2].get("headers") == {} for c in ui.calls)
@@ -212,11 +224,11 @@ def test_empty_database_pages_have_empty_states(ui):
 
 def test_token_survives_real_page_navigation(ui):
     view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
-    field(view, "Admin token").input("test-secret").run()
-    view.switch_page("pages/1_Overview.py").run()
-    assert field(view, "Admin token").value == "test-secret"
-    view.switch_page("pages/7_AI_Diagnostics.py").run()
-    assert field(view, "Admin token").value == "test-secret"
+    field(view, "Workspace token").input("test-secret").run()
+    view.switch_page("views/1_Overview.py").run()
+    assert field(view, "Workspace token").value == "test-secret"
+    view.switch_page("views/7_AI_Diagnostics.py").run()
+    assert field(view, "Workspace token").value == "test-secret"
     clean(view)
 
 
@@ -264,7 +276,7 @@ def test_create_validates_before_request_and_roundtrips(ui):
 
 def test_saved_source_is_analyzed_before_approval_and_stale_hash_blocks_publish(ui):
     view = page("2_AI_Generator.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     button(view, "Load project files").click().run()
     assert button(view, "Approve these exact files").disabled
     button(view, "Analyze displayed Python files").click().run()
@@ -286,6 +298,7 @@ def test_generation_and_invalid_inputs(ui):
     assert any("at least 10" in e.value for e in view.error)
     view.text_area[0].input("Create a simple task management app")
     button(view, "Generate for review").click().run()
+    button(view, "Open generated project").click().run()
     clean(view)
     assert view.code
     assert button(view, "Approve these exact files").disabled
@@ -296,7 +309,7 @@ def test_ci_details_and_authorization(ui):
     assert button(view, "Dispatch CI on main").disabled
     button(view, "Read actual job results").click().run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
     assert not button(view, "Dispatch CI on main").disabled
     clean(view)
@@ -310,7 +323,7 @@ def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
     assert button(view, "Deploy and verify; recover on failure").disabled
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
     assert view.warning
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     assert button(view, "Deploy and verify; recover on failure").disabled
     field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
     assert not button(view, "Deploy and verify; recover on failure").disabled
@@ -326,7 +339,7 @@ def test_monitoring_empty_series_and_stale_refresh(ui):
     ui.failures["/api/monitoring"] = 503
     button(view, "Retrieve live Prometheus metrics").click().run()
     assert not view.exception
-    assert len(view.metric) == 8
+    assert len(view.metric) == 12
     assert any("stale" in w.value for w in view.warning)
     assert any("503" in e.value for e in view.error)
     ui.failures.clear()
@@ -356,7 +369,7 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
 
 def test_reviewed_patch_stages_only_in_project(ui):
     view = page("7_AI_Diagnostics.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("Actual failure").run()
     button(view, "Suggest fix for this file").click().run()
     button(view, "Approve patch and stage in project").click().run()
@@ -369,7 +382,7 @@ def test_reviewed_patch_stages_only_in_project(ui):
 def test_rollback_authorization_reason_and_confirmation_are_all_required(ui):
     view = page("8_Rollback_History.py")
     assert button(view, "Request manual rollback").disabled
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     field(view, "Reason").input("Verified test failure").run()
     assert button(view, "Request manual rollback").disabled
     view.checkbox[0].check().run()
@@ -402,7 +415,7 @@ def test_unavailable_analyzer_cannot_enable_approval(ui, monkeypatch):
         },
     )
     view = page("2_AI_Generator.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     button(view, "Load project files").click().run()
     button(view, "Analyze displayed Python files").click().run()
     clean(view)
@@ -429,7 +442,7 @@ def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, mo
         headers={"Authorization": "Bearer test-secret"},
     )
     view = page("2_AI_Generator.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     button(view, "Load project files").click().run()
     field(view, "Review branch").input("main").run()
     assert button(view, "Push approved code and open pull request").disabled
@@ -455,7 +468,7 @@ def test_noop_ai_proposal_cannot_invalidate_an_approved_project(ui, monkeypatch)
 
     monkeypatch.setattr("backend.api.diagnostics.suggest", noop)
     view = page("7_AI_Diagnostics.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("Actual failure").run()
     button(view, "Suggest fix for this file").click().run()
     clean(view)
@@ -481,7 +494,7 @@ def test_landing_page_does_not_claim_another_backend_is_nexora(ui, monkeypatch):
 @pytest.mark.parametrize("kind", ["release", "rollback"])
 def test_operation_failure_remains_visible_after_history_refresh(ui, kind):
     view = page("5_Kubernetes.py" if kind == "release" else "8_Rollback_History.py")
-    field(view, "Admin token").input("incorrect-test-token").run()
+    field(view, "Workspace token").input("incorrect-test-token").run()
     if kind == "release":
         field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
         button(view, "Deploy and verify; recover on failure").click().run()
@@ -515,7 +528,7 @@ def test_delivery_approval_is_exact_and_requires_token(ui):
     assert button(view, "Approve and deploy locally").disabled
     view.checkbox[0].check().run()
     assert button(view, "Approve and deploy locally").disabled
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     assert not button(view, "Approve and deploy locally").disabled
     view.selectbox[0].select(8).run()
     assert button(view, "Approve and deploy locally").disabled
@@ -536,7 +549,7 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
     ]
     ui.failures["/api/deliveries/7/approve"] = 409
     view = page("4_CI_CD.py")
-    field(view, "Admin token").input("test-secret").run()
+    field(view, "Workspace token").input("test-secret").run()
     view.checkbox[0].check().run()
     button(view, "Approve and deploy locally").click().run()
     assert any("Last delivery request failed" in error.value for error in view.error)
@@ -548,7 +561,7 @@ def test_generator_submits_selected_model(ui):
     next(item for item in view.selectbox if item.label == "Generation model").select("test-coder:latest").run()
     button(view, "Generate for review").click().run()
     clean(view)
-    calls = [kwargs["json"] for method, path, kwargs in ui.calls if method == "POST" and path == "/api/generate"]
+    calls = [kwargs["json"] for method, path, kwargs in ui.calls if method == "POST" and path == "/api/generation-jobs"]
     assert calls[-1]["model"] == "test-coder:latest"
 
 
@@ -557,7 +570,7 @@ def test_generator_without_models_preserves_saved_source(ui):
     view = page("2_AI_Generator.py")
     button(view, "Generate for review").click().run()
     assert any("Choose an installed" in error.value for error in view.error)
-    assert not any(path == "/api/generate" and method == "POST" for method, path, _ in ui.calls)
+    assert not any(path == "/api/generation-jobs" and method == "POST" for method, path, _ in ui.calls)
     button(view, "Load project files").click().run()
     assert view.code
     assert not view.exception

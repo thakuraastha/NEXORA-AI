@@ -1,6 +1,7 @@
 import re
 from fastapi import HTTPException
 from backend.core.config import settings
+from backend.core.telemetry import operation
 
 
 def valid_name(name):
@@ -39,10 +40,17 @@ class KubernetesService:
             self.core = client.CoreV1Api(api_client)
             self.coordination = client.CoordinationV1Api(api_client)
             self.api_client = api_client
+            from backend.core.telemetry import request_id
+            import uuid
+
+            trace = request_id.get() or uuid.uuid4().hex
+            api_client.set_default_header("X-Request-ID", trace)
+            api_client.set_default_header("traceparent", f"00-{trace}-{uuid.uuid4().hex[:16]}-01")
             self.namespace = cfg.kube_namespace
         except Exception as exc:
             raise HTTPException(503, "Kubernetes configuration unavailable") from exc
 
+    @operation("kubernetes.read")
     def raw(self, name):
         return self.api_client.sanitize_for_serialization(
             self.apps.read_namespaced_deployment(valid_name(name), self.namespace, _request_timeout=10)
@@ -83,6 +91,7 @@ class KubernetesService:
             for p in data["items"]
         ]
 
+    @operation("kubernetes.patch")
     def patch(self, name, body):
         operations = []
         if "metadata" in body:
@@ -91,6 +100,8 @@ class KubernetesService:
             operations.append({"op": "add", "path": "/metadata/annotations", "value": annotations})
         if "spec" in body and "template" in body["spec"]:
             operations.append({"op": "replace", "path": "/spec/template", "value": body["spec"]["template"]})
+        if "strategy" in body.get("spec", {}):
+            operations.append({"op": "add", "path": "/spec/strategy", "value": body["spec"]["strategy"]})
         # Passing an operation list selects JSON Patch in the official SDK.
         self.apps.patch_namespaced_deployment(
             valid_name(name),
@@ -104,21 +115,81 @@ class KubernetesService:
         from kubernetes.client.exceptions import ApiException
 
         valid_name(name)
+        import fcntl
+        import uuid
+        from backend.core.config import ROOT
+
+        self.local_lock = (ROOT / "data/cluster-operation.lock").open("a")
         try:
-            self.coordination.create_namespaced_lease(
+            fcntl.flock(self.local_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            self.local_lock.close()
+            raise HTTPException(409, "Another local cluster operation is running") from exc
+        installation = ROOT / "data/controller-id"
+        if not installation.exists():
+            installation.write_text(uuid.uuid4().hex)
+        self.controller_id = installation.read_text().strip()
+        try:
+            self.lease = self.coordination.create_namespaced_lease(
                 self.namespace,
                 {
                     "apiVersion": "coordination.k8s.io/v1",
                     "kind": "Lease",
                     "metadata": {"name": "nexora-operation-lock"},
-                    "spec": {"holderIdentity": name},
+                    "spec": {"holderIdentity": self.controller_id + ":" + name},
                 },
                 _request_timeout=10,
             )
         except ApiException as exc:
+            self.local_lock.close()
             if exc.status == 409:
                 raise HTTPException(409, "Another deployment operation holds the cluster lock") from exc
             raise
+        except Exception:
+            self.local_lock.close()
+            raise
 
     def release(self):
-        self.coordination.delete_namespaced_lease("nexora-operation-lock", self.namespace, _request_timeout=10)
+        try:
+            self.coordination.delete_namespaced_lease(
+                "nexora-operation-lock",
+                self.namespace,
+                body={"preconditions": {"uid": self.lease.metadata.uid}},
+                _request_timeout=10,
+            )
+        finally:
+            self.local_lock.close()
+
+    @operation("kubernetes.smoke")
+    def smoke(self, name):
+        import json
+
+        response = self.core.connect_get_namespaced_service_proxy_with_path(
+            name + ":http", self.namespace, "health", _preload_content=False, _request_timeout=10
+        )
+        # Keep raw bytes: the SDK's str decoder stringifies JSON dictionaries.
+        if response.status != 200:
+            raise RuntimeError("Application smoke endpoint returned a non-200 status")
+        payload = json.loads(response.data)
+        if not isinstance(payload, dict) or payload.get("status") != "ok":
+            raise RuntimeError("Application health endpoint did not confirm status=ok")
+        return {"path": "/health", "status": "ok"}
+
+    def failure_details(self, name):
+        from backend.core.security import redact
+
+        try:
+            pods = self.pods(name)
+            return [
+                {
+                    "pod": p["name"],
+                    "phase": p["phase"],
+                    "containers": [
+                        {"name": c.get("name"), "state": redact(str(c.get("state", {})))[:1000]}
+                        for c in p["containers"]
+                    ],
+                }
+                for p in pods
+            ]
+        except Exception:
+            return [{"message": "Pod diagnostics unavailable; verify API access and namespace permissions"}]

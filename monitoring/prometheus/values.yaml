@@ -1,5 +1,6 @@
 grafana:
-  service: {type: ClusterIP}
+  service:
+    type: ClusterIP
   sidecar:
     dashboards:
       enabled: true
@@ -10,4 +11,10 @@ prometheus:
     serviceMonitorNamespaceSelector: {}
     retention: 2d
 alertmanager:
-  enabled: false
+  enabled: true
+  alertmanagerSpec:
+    image:
+      registry: docker.io
+      repository: prom/alertmanager
+      tag: v0.34.2
+      sha: 39d8bb3966c694a124428a3a88fbcffd40bd069129ecd47c059f8a3f17c55f3b

@@ -304,3 +304,8 @@ KUBECONFIG="$PWD/data/admin-kubeconfig" minikube stop -p nexora
 colima stop nexora
 ```
 Stop managed development processes with `.venv/bin/python -m scripts.local_runtime stop`. The manager records process start times and leaves unrelated processes untouched. No login-time service was installed.
+
+
+## Reliability and operations upgrade
+
+See [the operations guide](docs/OPERATIONS.md) for generation jobs, latency targets, tracing, monitoring installation, release preflight/reconciliation, lock recovery, role configuration, backups and offline restore. Workspace tools now provides backup/audit/request investigation; Monitoring includes 12 application/platform metrics, 30-minute trends and active-alert inspection. The sidebar routes keep their original URLs; implementation files now live under `frontend/views` so fresh deep links initialize the grouped navigation correctly.

@@ -1,0 +1,171 @@
+"""Bounded labels and correlation IDs; request payloads and credentials are never logged."""
+
+import contextvars
+import logging
+import time
+import uuid
+import re
+from contextlib import contextmanager
+from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
+from fastapi import Response
+
+request_id = contextvars.ContextVar("request_id", default="")
+TARGETS = Gauge("nexora_latency_target_seconds", "Initial latency target", ["operation"])
+REQUESTS = Counter("nexora_api_requests_total", "API responses", ["route", "method", "status"])
+LATENCY = Histogram(
+    "nexora_api_duration_seconds",
+    "API duration",
+    ["route", "method", "status"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 15, 60, 180),
+)
+MODEL_TIME = Histogram(
+    "nexora_model_duration_seconds",
+    "Model inference duration",
+    ["model", "outcome"],
+    buckets=(1, 5, 15, 30, 60, 120, 180, 300),
+)
+OUTCOMES = Counter("nexora_operation_results_total", "Operation results", ["operation", "outcome"])
+
+
+def record_span(name, outcome, duration):
+    if not request_id.get():
+        return
+    try:
+        from backend.core.database import SessionLocal
+        from backend.models.tables import TraceSpan
+
+        with SessionLocal() as db:
+            db.add(
+                TraceSpan(
+                    trace_id=request_id.get(),
+                    span_id=uuid.uuid4().hex[:16],
+                    operation=name,
+                    outcome=outcome,
+                    duration_seconds=duration,
+                )
+            )
+            db.commit()
+    except Exception:
+        log.debug("Trace storage unavailable")
+
+
+OPERATIONS = Histogram(
+    "nexora_operation_duration_seconds",
+    "Operation duration",
+    ["operation", "outcome"],
+    buckets=(0.1, 0.5, 1, 5, 15, 30, 60, 120, 300),
+)
+logger = logging.getLogger("nexora")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+log = logging.getLogger("nexora.operations")
+
+
+@contextmanager
+def operation(name, model="none"):
+    start = time.monotonic()
+    outcome = "success"
+    try:
+        yield
+    except BaseException:
+        outcome = "error"
+        raise
+    finally:
+        duration = time.monotonic() - start
+        OPERATIONS.labels(name, outcome).observe(duration)
+        OUTCOMES.labels(name, outcome).inc()
+        if model != "none":
+            MODEL_TIME.labels(model, outcome).observe(duration)
+        record_span(name, outcome, duration)
+        log.info("operation=%s outcome=%s duration=%.3f request_id=%s", name, outcome, duration, request_id.get())
+
+
+def instrument(app):
+    from backend.core.config import settings
+
+    TARGETS.labels("api").set(settings().api_latency_target_seconds)
+    TARGETS.labels("generation").set(settings().generation_target_seconds)
+
+    @app.middleware("http")
+    async def observe(request, call_next):
+        incoming = request.headers.get("traceparent", "")
+        identifier = (
+            incoming.split("-")[1]
+            if re.fullmatch(r"00-[a-f0-9]{32}-[a-f0-9]{16}-0[01]", incoming) and incoming.split("-")[1] != "0" * 32
+            else uuid.uuid4().hex
+        )
+        token = request_id.set(identifier)
+        start = time.monotonic()
+        status = 500
+        try:
+            from backend.core.security import workspace_write
+            from backend.core.database import get_db
+
+            from backend.core.config import settings
+
+            if settings().access_users_json != "{}" and request.url.path.startswith("/api/"):
+                from backend.core.security import identity
+
+                actor, role = identity(request.headers.get("authorization", ""))
+                request.state.actor, request.state.role = actor, role
+            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                workspace_write(request, request.headers.get("authorization", ""))
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = identifier
+            response.headers["traceparent"] = f"00-{identifier}-{uuid.uuid4().hex[:16]}-01"
+            return response
+        except Exception as exc:
+            from fastapi import HTTPException
+
+            if isinstance(exc, HTTPException):
+                from fastapi.responses import JSONResponse
+
+                status = exc.status_code
+                return JSONResponse({"detail": exc.detail}, status_code=status, headers={"X-Request-ID": identifier})
+            raise
+        finally:
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            if route != "/metrics":
+                LATENCY.labels(route, request.method, str(status)).observe(time.monotonic() - start)
+                REQUESTS.labels(route, request.method, str(status)).inc()
+                log.info(
+                    "request_id=%s route=%s method=%s status=%s duration=%.3f",
+                    identifier,
+                    route,
+                    request.method,
+                    status,
+                    time.monotonic() - start,
+                )
+                from backend.core.database import get_db
+
+                if get_db not in app.dependency_overrides:
+                    record_span(request.method + " " + route, str(status), time.monotonic() - start)
+                    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                        try:
+                            from backend.core.database import SessionLocal
+                            from backend.models.tables import AuditEvent
+
+                            with SessionLocal() as db:
+                                db.add(
+                                    AuditEvent(
+                                        actor=getattr(request.state, "actor", "local-unauthenticated"),
+                                        role=getattr(request.state, "role", "local"),
+                                        action=request.method + " " + route,
+                                        resource=request.url.path[:250],
+                                        outcome=str(status),
+                                        trace_id=identifier,
+                                    )
+                                )
+                                db.commit()
+                        except Exception:
+                            log.exception("Audit storage failed")
+            request_id.reset(token)
+
+    @app.get("/metrics", include_in_schema=False)
+    def metrics():
+        return Response(generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})

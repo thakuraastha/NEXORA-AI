@@ -8,8 +8,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 left, right = st.columns([1, 1])
-left.page_link("pages/2_AI_Generator.py", label="Create your next app", icon=":material/auto_awesome:")
-right.page_link("pages/1_Overview.py", label="Explore your projects", icon=":material/folder_open:")
+left.page_link("views/2_AI_Generator.py", label="Create your next app", icon=":material/auto_awesome:")
+right.page_link("views/1_Overview.py", label="Explore your projects", icon=":material/folder_open:")
 st.markdown(
     '<div class="section-label"><h3>One workspace. Every step.</h3><span>FROM FIRST IDEA TO LIVE APP</span></div>',
     unsafe_allow_html=True,
@@ -32,14 +32,14 @@ if projects:
         unsafe_allow_html=True,
     )
     cols = st.columns(min(3, len(projects)))
-    for col, project in zip(cols, projects[-3:][::-1]):
+    for col, project in zip(cols, projects[:3]):
         name = html.escape(project["name"])
         description = html.escape(project.get("description") or "Your next idea, ready for its next step.")
         col.markdown(
             f'<div class="project-card"><span class="project-icon">⌘</span><h3>{name}</h3><p>{description[:160]}</p><span class="tag">{"Ready for review" if project.get("files") else "New project"}</span></div>',
             unsafe_allow_html=True,
         )
-        col.page_link("pages/1_Overview.py", label="Open workspace →")
+        col.page_link("views/1_Overview.py", label="Open workspace →")
 with st.expander("Connection details"):
     health = api("GET", "/health")
     if health is not None:

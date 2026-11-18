@@ -1,0 +1,18 @@
+# Apply only after the capacity preflight passes and metrics-server is available.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: nexora-app, namespace: nexora}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: nexora-app}
+  minReplicas: 2
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource: {name: cpu, target: {type: Utilization, averageUtilization: 70}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: nexora-app, namespace: nexora}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: nexora-app}}

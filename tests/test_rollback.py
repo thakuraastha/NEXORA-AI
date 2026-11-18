@@ -31,6 +31,9 @@ BASE = {
 
 
 class FakeCluster:
+    def smoke(self, name):
+        return {"status": "ok"}
+
     namespace = "nexora"
 
     def __init__(self):

@@ -20,8 +20,14 @@ def valid_name(value):
     return bool(re.fullmatch(NAME_PATTERN, value))
 
 
-def authorized():
-    return bool(st.session_state.get("admin_token", "").strip())
+def authorized(required="developer"):
+    token = st.session_state.get("admin_token", "").strip()
+    access = st.session_state.get("workspace.access")
+    if access and access.get("token_hash") == fingerprint(token):
+        return {"viewer": 0, "developer": 1, "operator": 2}.get(access["role"], -1) >= {"developer": 1, "operator": 2}[
+            required
+        ]
+    return bool(token)
 
 
 def error_detail(response):
@@ -53,6 +59,7 @@ def api(method, path, **kwargs):
     try:
         with st.spinner("Contacting NEXORA AI…"):
             response = httpx.request(method, BASE + path, headers=headers, timeout=timeout, **kwargs)
+            st.session_state["api.last_request_id"] = response.headers.get("X-Request-ID", "")
             response.raise_for_status()
             return response.json() if response.content else {"status": "completed"}
     except httpx.HTTPStatusError as exc:
@@ -97,7 +104,7 @@ def snapshot_note(record):
 
 def need_admin():
     if not authorized():
-        st.info("Enter your admin token in the sidebar to enable sensitive actions.")
+        st.info("Open Workspace access in the sidebar to unlock this action with your workspace token.")
 
 
 def steps(active=0):
@@ -151,11 +158,22 @@ def setup(title):
         )
         with st.expander("Workspace access", expanded=False):
             st.text_input(
-                "Admin token",
+                "Workspace token",
                 type="password",
                 key="admin_token",
                 persist_state="session",
                 help="Your local workspace token unlocks approvals and deployment actions.",
             )
-            st.caption("Administrator access" if authorized() else "Browsing mode · approvals are locked")
+            if st.button("Check workspace access"):
+                access = api("GET", "/api/access")
+                if access:
+                    st.session_state["workspace.access"] = {
+                        **access,
+                        "token_hash": fingerprint(st.session_state.get("admin_token", "").strip()),
+                    }
+            access = st.session_state.get("workspace.access")
+            if access and access.get("token_hash") == fingerprint(st.session_state.get("admin_token", "").strip()):
+                st.caption(access["actor"] + " · " + access["role"])
+            else:
+                st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
             st.caption("Backend: " + BASE)

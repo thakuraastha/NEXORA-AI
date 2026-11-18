@@ -9,13 +9,20 @@ def complete_json(instruction, data, schema=None, model_name=None):
     from langchain_ollama import ChatOllama
 
     cfg = settings()
+    import uuid
+    from backend.core.telemetry import request_id
+
+    trace = request_id.get() or uuid.uuid4().hex
     model = ChatOllama(
         model=model_name or cfg.ollama_model,
         base_url=cfg.ollama_url,
         temperature=0,
         format=schema or "json",
         num_predict=4096,
-        client_kwargs={"timeout": 180},
+        client_kwargs={
+            "timeout": 180,
+            "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},
+        },
     )
     prompt = ChatPromptTemplate.from_messages(
         [
@@ -26,7 +33,10 @@ def complete_json(instruction, data, schema=None, model_name=None):
             ("human", "{data}"),
         ]
     )
-    response = (prompt | model).invoke({"data": redact(json.dumps(data))})
+    from backend.core.telemetry import operation
+
+    with operation("ollama_generation", model_name or cfg.ollama_model):
+        response = (prompt | model).invoke({"data": redact(json.dumps(data))})
     result = json.loads(response.content)
     if not isinstance(result, dict):
         raise ValueError("Expected a structured JSON object from the model")

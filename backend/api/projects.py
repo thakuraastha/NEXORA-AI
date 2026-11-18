@@ -70,3 +70,88 @@ def remove(project_id: int, db: Session = Depends(get_db)):
         db.execute(update(model).where(model.project_id == project_id).values(project_id=None))
     db.delete(project)
     db.commit()
+
+
+@router.get("/{project_id}/journey")
+def journey(project_id: int, db: Session = Depends(get_db)):
+    from backend.core.security import content_hash
+    from backend.services.github_service import GitHubService
+    from backend.services.kubernetes_service import KubernetesService, healthy
+    from backend.models.tables import OperationReceipt, PipelineRun
+    from sqlalchemy import select
+    import re
+
+    project = fetch(db, project_id)
+    exact = bool(project.files) and project.approved_hash == content_hash(project.files)
+    result = {
+        "project_id": project_id,
+        "name": project.name,
+        "generation": "saved" if project.files else "not generated",
+        "review": "approved exact source" if exact else "review required",
+        "pull_request": project.repository_url or None,
+        "ci": "not yet linked",
+        "release": "not yet linked",
+        "monitoring": "not yet linked",
+        "errors": [],
+    }
+    if not project.repository_url:
+        return result
+    try:
+        gh = GitHubService()
+        prefix = f"https://github.com/{gh.repo}/pull/"
+        number = project.repository_url.removeprefix(prefix)
+        if not project.repository_url.startswith(prefix) or not re.fullmatch(r"\d+", number):
+            raise ValueError("Project pull request does not match configured repository")
+        pr = gh.request("GET", f"pulls/{number}")
+        if not pr.get("merged"):
+            result["ci"] = (
+                "pull request awaiting merge" if pr.get("state") == "open" else "pull request closed without merge"
+            )
+            return result
+        sha = pr["merge_commit_sha"]
+        result["commit_sha"] = sha
+        result["image"] = f"ghcr.io/{gh.repo.lower()}:{sha}"
+        runs = gh.request(
+            "GET",
+            "actions/workflows/ci.yml/runs",
+            params={"head_sha": sha, "branch": "main", "event": "push", "per_page": 10},
+        )["workflow_runs"]
+        matching = [run for run in runs if run["head_sha"] == sha]
+        if matching:
+            run = matching[0]
+            result["ci"] = run.get("conclusion") or run["status"]
+            result["ci_url"] = run["html_url"]
+        else:
+            result["ci"] = "awaiting main CI"
+        attempts = list(
+            db.scalars(
+                select(PipelineRun)
+                .where(PipelineRun.image_reference == result["image"], PipelineRun.github_run_id.like("delivery:%"))
+                .order_by(PipelineRun.id.desc())
+            )
+        )
+        if attempts:
+            attempt = attempts[0]
+            result["release"] = attempt.status
+            receipt = db.get(OperationReceipt, attempt.github_run_id)
+            if receipt:
+                result["release_result"] = receipt.result
+        elif result["ci"] == "success":
+            result["release"] = "inspect prepared deliveries for this SHA"
+        try:
+            current = KubernetesService().raw("nexora-app")
+            images = [
+                container["image"]
+                for container in current["spec"]["template"]["spec"]["containers"]
+                if container["name"] == "app"
+            ]
+            result["monitoring"] = (
+                "running exact merged image"
+                if images == [result["image"]] and healthy(current)
+                else "merged image is not currently healthy on the cluster"
+            )
+        except Exception:
+            result["errors"].append("Cluster evidence unavailable")
+    except Exception:
+        result["errors"].append("GitHub lineage unavailable; verify workspace connection")
+    return result

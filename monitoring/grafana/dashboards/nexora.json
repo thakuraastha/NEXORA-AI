@@ -2,7 +2,7 @@
   "uid": "nexora",
   "title": "NEXORA AI \u2014 Kubernetes & Application Monitoring",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
   "time": {
     "from": "now-30m",
@@ -229,6 +229,251 @@
           "unit": "percentunit"
         }
       }
+    },
+    {
+      "id": 9,
+      "title": "API P95 latency",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~\"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\"}[5m])))",
+          "refId": "A",
+          "legendFormat": "{{model}}{{operation}}{{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_latency_target_seconds{operation=\"api\"}",
+          "legendFormat": "API target"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.5
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "API error ratio",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "(sum(rate(nexora_api_requests_total{status=~\"5..\"}[5m])) or (sum(rate(nexora_api_requests_total[5m])) * 0)) / clamp_min(sum(rate(nexora_api_requests_total[5m])),0.001)",
+          "refId": "A",
+          "legendFormat": "{{model}}{{operation}}{{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "title": "Generation P95 by model",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by(le,model) (rate(nexora_model_duration_seconds_bucket[15m])))",
+          "refId": "A",
+          "legendFormat": "{{model}}{{operation}}{{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "nexora_latency_target_seconds{operation=\"generation\"}",
+          "legendFormat": "Generation target"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "Deployment and recovery duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by(operation) (rate(nexora_operation_duration_seconds_sum{operation=~\"deployment|rollback\"}[15m])) / clamp_min(sum by(operation) (rate(nexora_operation_duration_seconds_count{operation=~\"deployment|rollback\"}[15m])),0.001)",
+          "refId": "A",
+          "legendFormat": "{{model}}{{operation}}{{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 120
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "Release and recovery outcomes",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "expr": "sum by(operation,outcome) (increase(nexora_operation_results_total{operation=~\"release|recovery\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{model}}{{operation}}{{outcome}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "title": "NEXORA request investigation",
+      "type": "link",
+      "url": "http://127.0.0.1:8501/Workspace_Operations",
+      "targetBlank": true,
+      "keepTime": true
     }
   ]
 }

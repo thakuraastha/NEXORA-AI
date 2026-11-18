@@ -107,20 +107,40 @@ if submitted:
     elif not model:
         st.error("Choose an installed Ollama model before generating.")
     else:
-        with st.status("Creating your app…", expanded=True) as progress:
-            st.write("Your local model is preparing the source and tests. This can take a few minutes.")
-            result = api(
-                "POST",
-                "/api/generate",
-                json={"project_name": name, "prompt": prompt, "template": template, "model": model},
-            )
-            if result is not None:
+        result = api(
+            "POST",
+            "/api/generation-jobs",
+            json={"project_name": name, "prompt": prompt, "template": template, "model": model},
+        )
+        if result:
+            st.query_params["generation_job"] = result["job_id"]
+            st.rerun()
+job_id = st.query_params.get("generation_job")
+if job_id:
+    st.caption("This generation is saved on the backend. You can refresh this page or keep its URL to return.")
+
+    @st.fragment(run_every="3s")
+    def job_progress():
+        job = api("GET", f"/api/generation-jobs/{job_id}")
+        if not job:
+            return
+        st.info(job["status"].title() + " · " + job["message"])
+        if job.get("trace_id"):
+            st.caption("Request trace: " + job["trace_id"])
+            st.link_button("Investigate this request", "/Workspace_Operations?trace_id=" + job["trace_id"])
+        if job["status"] in {"queued", "running"}:
+            if st.button("Cancel generation"):
+                api("POST", f"/api/generation-jobs/{job_id}/cancel")
+                st.rerun()
+        elif job["status"] == "completed":
+            if st.button("Open generated project", type="primary"):
+                result = job["result"]
                 st.session_state["generated"] = {**result, "approved_hash": ""}
                 st.session_state["generate.project"] = result["project_id"]
-                st.session_state.pop("generate.published", None)
-                progress.update(label="Your app is ready to review", state="complete", expanded=False)
-            else:
-                progress.update(label="Generation needs attention", state="error", expanded=True)
+                st.query_params.pop("generation_job", None)
+                st.rerun()
+
+    job_progress()
 st.divider()
 st.subheader("Your generated files")
 projects = api("GET", "/api/projects")
@@ -264,3 +284,24 @@ if result:
     if published and published["hash"] == result["content_hash"]:
         st.success("Review branch and pull request created.")
         st.link_button("Open pull request", published["result"]["pull_request_url"])
+
+if result:
+    with st.expander("Your next steps"):
+        st.write(
+            "Review these files → approve the exact version → open a pull request → merge after CI → approve a prepared release → monitor the app."
+        )
+        st.page_link("views/4_CI_CD.py", label="Continue to releases", icon=":material/rocket_launch:")
+        st.page_link("views/6_Monitoring.py", label="See app monitoring", icon=":material/monitoring:")
+
+if result:
+    if st.button("Track this project's journey"):
+        st.session_state["project.journey"] = api("GET", f"/api/projects/{result['project_id']}/journey")
+    journey = st.session_state.get("project.journey")
+    if journey and journey["project_id"] == result["project_id"]:
+        for stage in ["generation", "review", "ci", "release", "monitoring"]:
+            st.write(stage.title() + " · " + journey[stage])
+        for key, label in [("pull_request", "Open source review"), ("ci_url", "Open linked CI")]:
+            if journey.get(key):
+                st.link_button(label, journey[key])
+        for error in journey["errors"]:
+            st.warning(error)

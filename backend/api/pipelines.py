@@ -78,5 +78,20 @@ def deliveries(db: Session = Depends(get_db)):
             continue
         local = db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == f"delivery:{item['delivery_id']}"))
         item["local_status"] = local.status if local else None
+        item["started_at"] = local.started_at.isoformat() if local else None
+        item["completed_at"] = local.completed_at.isoformat() if local and local.completed_at else None
+        item["stage"] = {
+            "healthy": "healthy",
+            "deployment_failed": "failed",
+            "operation_error": "needs reconciliation",
+            "locally_approved": "deploying",
+        }.get(item["local_status"], "awaiting approval" if item["state"] == "pending" else item["state"])
+        from backend.models.tables import OperationReceipt
+
+        receipt = db.get(OperationReceipt, f"delivery:{item['delivery_id']}")
+        item["result"] = receipt.result if receipt else None
+        if receipt and receipt.result.get("recovery", {}).get("status") == "recovered":
+            item["stage"] = "failed → recovered"
+        item["ci_stage"] = "CI passed"
         result.append(item)
     return result

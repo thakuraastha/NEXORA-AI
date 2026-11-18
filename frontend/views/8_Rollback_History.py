@@ -22,7 +22,8 @@ confirm = st.checkbox(
 )
 need_admin()
 if st.button(
-    "Request manual rollback", disabled=not (confirm and authorized() and name_valid and len(reason.strip()) >= 5)
+    "Request manual rollback",
+    disabled=not (confirm and authorized("operator") and name_valid and len(reason.strip()) >= 5),
 ):
     response = api("POST", f"/api/deployments/{name}/rollback", json={"reason": reason})
     st.session_state["rollback.result"] = response
@@ -40,3 +41,26 @@ if response is not None:
     if response.get("status") == "recovered":
         st.success("Previous release restored and recovery verified.")
     st.json(response)
+
+with st.expander("Interrupted operation recovery"):
+    st.caption(
+        "Inspect the current lock and expected healthy image before clearing a lock left by this installation. Active local operations are protected."
+    )
+    if st.button("Inspect operation lock", disabled=not authorized("operator")):
+        st.session_state["recovery.lock"] = api("GET", f"/api/deployments/{name}/operation-lock")
+    details = st.session_state.get("recovery.lock")
+    if details:
+        st.json(details)
+    expected_image = st.text_input("Expected currently healthy image")
+    confirm_lock = st.checkbox("I have checked that the previous operation was interrupted")
+    if st.button(
+        "Recover matching interrupted lock",
+        disabled=not (authorized("operator") and confirm_lock and details and details.get("uid") and expected_image),
+    ):
+        response = api(
+            "POST",
+            f"/api/deployments/{name}/recover-lock",
+            params={"expected_uid": details["uid"], "expected_image": expected_image},
+        )
+        if response:
+            st.success("Matching interrupted lock cleared; no deployment was repeated.")

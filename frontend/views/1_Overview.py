@@ -39,7 +39,7 @@ if projects is not None:
                         "validation": None,
                     }
                     st.session_state["generate.project"] = project["id"]
-                    st.switch_page("pages/2_AI_Generator.py")
+                    st.switch_page("views/2_AI_Generator.py")
         with st.expander("Project records"):
             st.dataframe(
                 [{k: p[k] for k in ["id", "name", "description", "template", "created_at"]} for p in projects],

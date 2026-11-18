@@ -41,6 +41,7 @@ for name, namespace, service, port, target in [
     ("sample", "nexora", "nexora-app", 18080, 8000),
     ("prometheus", "monitoring", "nexora-monitoring-kube-pro-prometheus", 19090, 9090),
     ("grafana", "monitoring", "nexora-monitoring-grafana", 13000, 80),
+    ("metrics-bridge", "monitoring", "nexora-metrics-bridge", 19191, 9091),
 ]:
     SERVICES[name] = (
         [

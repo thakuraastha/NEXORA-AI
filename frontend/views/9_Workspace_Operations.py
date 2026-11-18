@@ -1,0 +1,71 @@
+import httpx
+import streamlit as st
+from client import setup, api, authorized, need_admin, BASE
+
+setup("Workspace operations")
+st.caption("Back up projects and release history, review access events, or inspect a request trace.")
+need_admin()
+if st.button("Create verified database backup", disabled=not authorized("operator")):
+    result = api("POST", "/api/backups")
+    if result:
+        st.session_state["operations.backup"] = result
+        st.session_state.pop("operations.backup_bytes", None)
+item = st.session_state.get("operations.backup")
+if item:
+    st.success("Backup created and integrity checked")
+    st.caption(item["contents"])
+    if st.button("Prepare backup download", disabled=not authorized("operator")):
+        try:
+            response = httpx.get(
+                BASE + f"/api/backups/{item['id']}/download",
+                headers={"Authorization": "Bearer " + st.session_state.get("admin_token", "").strip()},
+                timeout=30,
+            )
+            if response.status_code == 200:
+                st.session_state["operations.backup_bytes"] = response.content
+            else:
+                st.error("Backup download failed; verify operator access and backup integrity")
+        except (httpx.HTTPError, ValueError, UnicodeError):
+            st.error("Backup download unavailable. Verify the local connection and token.")
+    if st.session_state.get("operations.backup_bytes"):
+        st.download_button(
+            "Download database backup",
+            st.session_state["operations.backup_bytes"],
+            file_name=f"nexora-{item['id']}.sqlite",
+        )
+if st.button("Read audit history", disabled=not authorized("operator")):
+    st.session_state["operations.audit"] = api("GET", "/api/audit")
+if st.session_state.get("operations.audit") is not None:
+    st.dataframe(st.session_state["operations.audit"], hide_index=True)
+trace = st.text_input("Request trace ID", value=st.query_params.get("trace_id", ""), max_chars=32)
+if st.button("Inspect trace", disabled=len(trace) != 32):
+    result = api("GET", f"/api/traces/{trace}")
+    if result is not None:
+        st.session_state["operations.trace"] = {"id": trace, "spans": result}
+saved_trace = st.session_state.get("operations.trace")
+if saved_trace and saved_trace["id"] == trace:
+    st.dataframe(saved_trace["spans"], hide_index=True)
+st.info(
+    "Restore is an offline operation. Follow docs/OPERATIONS.md after stopping the backend and preserving the current database."
+)
+
+if st.button("Load slow operations for this time window"):
+    params = {}
+    for source, target in [("from", "start_ms"), ("to", "end_ms")]:
+        value = st.query_params.get(source, "")
+        if value.isdigit():
+            params[target] = int(value)
+    st.session_state["operations.slow"] = api("GET", "/api/traces", params=params)
+for span in (st.session_state.get("operations.slow") or [])[:8]:
+    st.link_button(
+        f"Investigate {span['operation']} · {span['duration_seconds']:.2f}s",
+        "/Workspace_Operations?trace_id=" + span["trace_id"],
+    )
+if len(trace) == 32 and st.button("Read correlated local logs"):
+    result = api("GET", f"/api/traces/{trace}/logs")
+    if result:
+        st.session_state["operations.logs"] = {"id": trace, **result}
+saved_logs = st.session_state.get("operations.logs")
+if saved_logs and saved_logs["id"] == trace:
+    st.caption(saved_logs["message"])
+    st.code("\n".join(saved_logs["lines"]) or "No matching lines in the recent log window", language="text")

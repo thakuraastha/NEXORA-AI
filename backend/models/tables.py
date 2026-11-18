@@ -75,3 +75,44 @@ class RollbackEvent(Base):
     reason: Mapped[str]
     status: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class GenerationJob(Base):
+    __tablename__ = "generation_jobs"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(default="queued")
+    request_json: Mapped[dict] = mapped_column(JSON)
+    result_json: Mapped[dict | None] = mapped_column(JSON)
+    message: Mapped[str] = mapped_column(default="Queued")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class TraceSpan(Base):
+    __tablename__ = "trace_spans"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trace_id: Mapped[str] = mapped_column(index=True)
+    span_id: Mapped[str]
+    operation: Mapped[str]
+    outcome: Mapped[str]
+    duration_seconds: Mapped[float]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class AuditEvent(Base):
+    __tablename__ = "audit_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor: Mapped[str]
+    role: Mapped[str]
+    action: Mapped[str]
+    resource: Mapped[str]
+    outcome: Mapped[str]
+    trace_id: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class OperationReceipt(Base):
+    __tablename__ = "operation_receipts"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(default=now)

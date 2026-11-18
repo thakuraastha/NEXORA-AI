@@ -2,16 +2,32 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from backend.core.database import initialize
-from backend.api import projects, generator, analysis, pipelines, deployments, diagnostics, monitoring
+from backend.core.telemetry import instrument
+from backend.api import projects, generator, analysis, pipelines, deployments, diagnostics, monitoring, operations
 
 
 @asynccontextmanager
 async def lifespan(app):
     initialize()
-    yield
+    from backend.services.job_service import start_worker
+
+    from backend.core.database import get_db
+
+    if get_db not in app.dependency_overrides:
+        start_worker()
+    from backend.core.metrics_bridge import start_bridge
+
+    bridge = start_bridge() if get_db not in app.dependency_overrides else None
+    try:
+        yield
+    finally:
+        if bridge:
+            bridge.set()
 
 
 app = FastAPI(title="NEXORA AI", version="1.0.0", lifespan=lifespan)
+
+instrument(app)
 app.include_router(projects.router)
 
 
@@ -35,3 +51,5 @@ app.include_router(deployments.router)
 app.include_router(diagnostics.router)
 
 app.include_router(monitoring.router)
+
+app.include_router(operations.router)

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy import update
 from backend.core.database import get_db
 from backend.models.tables import Project, CodeReview
 from backend.schemas.requests import GenerateRequest
@@ -16,8 +17,7 @@ def models():
     return installed_models()
 
 
-@router.post("/api/generate", status_code=201)
-def generation(body: GenerateRequest, db: Session = Depends(get_db)):
+def generation(body: GenerateRequest, db, job_id=None):
     try:
         if body.model is not None:
             from backend.services.model_service import validate_model
@@ -32,10 +32,77 @@ def generation(body: GenerateRequest, db: Session = Depends(get_db)):
         raise HTTPException(
             503, f"LLM generation unavailable ({type(exc).__name__}); check Ollama/model configuration"
         ) from exc
+    if job_id:
+        from backend.models.tables import GenerationJob
+
+        claimed = db.execute(
+            update(GenerationJob)
+            .where(GenerationJob.id == job_id, GenerationJob.status == "running")
+            .values(status="saving")
+        )
+        if claimed.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, "Generation cancelled or interrupted")
     p = Project(name=body.project_name, prompt=body.prompt, template=body.template, files=result["files"])
     db.add(p)
     db.flush()
     for path, report in result["validation"].items():
         db.add(CodeReview(project_id=p.id, file_path=path, findings_json=report))
+    output = {"project_id": p.id, **result, "file_list": list(p.files), "content_hash": content_hash(p.files)}
+    if job_id:
+        from backend.models.tables import now
+
+        job = db.get(GenerationJob, job_id)
+        job.status = "completed"
+        job.result_json = output
+        job.message = "Ready for review"
+        job.updated_at = now()
     db.commit()
-    return {"project_id": p.id, **result, "file_list": list(p.files), "content_hash": content_hash(p.files)}
+    return output
+
+
+@router.post("/api/generate", status_code=201)
+def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
+    return generation(body, db)
+
+
+@router.post("/api/generation-jobs", status_code=202)
+def create_job(body: GenerateRequest, db: Session = Depends(get_db)):
+    from backend.services.job_service import submit
+
+    return submit(body, db)
+
+
+@router.get("/api/generation-jobs/{job_id}")
+def get_job(job_id: str, db: Session = Depends(get_db)):
+    from backend.models.tables import GenerationJob
+
+    job = db.get(GenerationJob, job_id)
+    if job is None:
+        raise HTTPException(404, "Generation job not found")
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "message": job.message,
+        "result": job.result_json,
+        "trace_id": job.request_json.get("_trace_id"),
+    }
+
+
+@router.post("/api/generation-jobs/{job_id}/cancel")
+def cancel_job(job_id: str, db: Session = Depends(get_db)):
+    from backend.models.tables import GenerationJob, now
+
+    job = db.get(GenerationJob, job_id)
+    if job is None:
+        raise HTTPException(404, "Generation job not found")
+    db.execute(
+        update(GenerationJob)
+        .where(GenerationJob.id == job_id, GenerationJob.status.in_(["queued", "running"]))
+        .values(
+            status="cancelled", message="Cancelled; remaining inference results will be discarded", updated_at=now()
+        )
+    )
+    db.commit()
+    db.refresh(job)
+    return {"job_id": job.id, "status": job.status}

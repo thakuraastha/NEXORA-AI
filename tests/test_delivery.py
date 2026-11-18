@@ -73,6 +73,7 @@ class FakeGitHub:
 @pytest.fixture
 def delivery_env(monkeypatch):
     gh = FakeGitHub()
+    monkeypatch.setattr("backend.services.preflight_service.preflight", lambda *a: {"passed": True, "checks": []})
     calls = []
     monkeypatch.setattr(deployments, "GitHubService", lambda: gh)
     monkeypatch.setattr(pipelines, "GitHubService", lambda: gh)
@@ -184,3 +185,33 @@ def test_operation_error_is_durable(client, delivery_env, monkeypatch):
     assert gh.reports == ["in_progress", "error"]
     assert approve(client).status_code == 409
     assert client.get("/api/deliveries").json()[0]["local_status"] == "operation_error"
+
+
+def test_failed_preflight_never_starts_release(client, delivery_env, monkeypatch):
+    gh, calls = delivery_env
+    monkeypatch.setattr(
+        "backend.services.preflight_service.preflight",
+        lambda *a: {"passed": False, "checks": [{"check": "permissions", "passed": False}]},
+    )
+    assert approve(client).status_code == 409
+    assert calls == []
+    assert gh.reports == []
+    assert client.get("/api/deliveries").json()[0]["local_status"] is None
+
+
+def test_reconcile_repairs_reporting_without_redeploy(client, delivery_env, monkeypatch):
+    from types import SimpleNamespace
+    from tests.test_rollback import BASE
+
+    gh, calls = delivery_env
+    assert approve(client).status_code == 200
+    data = copy.deepcopy(BASE)
+    data["spec"]["template"]["spec"]["containers"][0]["image"] = "ghcr.io/test/repo:" + SHA
+    monkeypatch.setattr(deployments, "KubernetesService", lambda **kwargs: SimpleNamespace(raw=lambda name: data))
+    response = client.post("/api/deliveries/7/reconcile", headers=AUTH)
+    assert response.status_code == 200
+    assert response.json()["reconciled"]
+    assert len(calls) == 1
+    data["status"]["readyReplicas"] = 0
+    assert client.post("/api/deliveries/7/reconcile", headers=AUTH).status_code == 409
+    assert len(calls) == 1

@@ -29,6 +29,10 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata: {name: nexora-deployer, namespace: nexora}
 rules:
+  - apiGroups: ['']
+    resources: [services/proxy]
+    resourceNames: [nexora-app, "nexora-app:http"]
+    verbs: [get]
   - apiGroups: [apps]
     resources: [deployments]
     resourceNames: [nexora-app]
@@ -47,3 +51,20 @@ metadata: {name: nexora-deployer, namespace: nexora}
 subjects:
   - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-deployer}
+
+---
+# Optional capacity inspector: read-only cluster metadata required by preflight.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: nexora-capacity-reader}
+rules:
+  - apiGroups: ['']
+    resources: [nodes, pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: nexora-capacity-reader}
+subjects:
+  - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: nexora-capacity-reader}

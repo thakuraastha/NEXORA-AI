@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from backend.core.config import settings
 from backend.services.kubernetes_service import healthy
 from backend.models.tables import Deployment, RollbackEvent
+from backend.core.telemetry import operation, OUTCOMES
 
 HEALTHY_TEMPLATE = "nexora.ai/healthy-template"
 HEALTHY_REVISION = "nexora.ai/healthy-revision"
@@ -51,18 +52,22 @@ def restore(kube, name, db, reason, previous, failed, deployment_id=None):
         recovered = wait_healthy(kube, name)
         if recovered["spec"]["template"]["spec"]["containers"] != previous["spec"]["containers"]:
             raise RuntimeError("Recovered containers differ from the reviewed previous template")
+        kube.smoke(name)
         event.status = "recovered"
+        OUTCOMES.labels("recovery", "recovered").inc()
         event.restored_revision = (
             recovered["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", "")
         )
         record_deployment(db, kube, recovered, "recovered")
     except Exception as exc:
         event.status = "rollback_failed"
+        OUTCOMES.labels("recovery", "rollback_failed").inc()
         event.reason += f"; recovery verification failed: {type(exc).__name__}"
     db.commit()
     return {"rollback_event_id": event.id, "status": event.status, "restored_revision": event.restored_revision}
 
 
+@operation("rollback")
 def rollback(kube, name, db, reason):
     kube.acquire(name)
     try:
@@ -78,6 +83,7 @@ def rollback(kube, name, db, reason):
         kube.release()
 
 
+@operation("deployment")
 def deploy(kube, name, image, db, project_id=None):
     kube.acquire(name)
     try:
@@ -88,6 +94,11 @@ def deploy(kube, name, image, db, project_id=None):
         for container in template["spec"]["containers"]:
             if container["name"] == "app":
                 container["image"] = image
+                container["startupProbe"] = {
+                    "httpGet": {"path": "/health", "port": 8000},
+                    "periodSeconds": 3,
+                    "failureThreshold": 30,
+                }
         if not any(c["name"] == "app" for c in template["spec"]["containers"]):
             raise HTTPException(409, "Deployment has no app container")
         previous = before["spec"]["template"]
@@ -95,12 +106,23 @@ def deploy(kube, name, image, db, project_id=None):
             HEALTHY_TEMPLATE: json.dumps(previous),
             HEALTHY_REVISION: before["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
         }
-        kube.patch(name, {"metadata": {"annotations": annotations}, "spec": {"template": template}})
+        kube.patch(
+            name,
+            {
+                "metadata": {"annotations": annotations},
+                "spec": {
+                    "template": template,
+                    "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+                },
+            },
+        )
         try:
             current = wait_healthy(kube, name)
             if current["spec"]["template"]["spec"]["containers"] != template["spec"]["containers"]:
                 raise RuntimeError("Unexpected image during rollout verification")
+            kube.smoke(name)
             row = record_deployment(db, kube, current, "healthy", project_id)
+            OUTCOMES.labels("release", "healthy").inc()
             return {"status": "healthy", "deployment_id": row.id, "image": image}
         except Exception as exc:
             try:
@@ -109,6 +131,7 @@ def deploy(kube, name, image, db, project_id=None):
                 failed = copy.deepcopy(before)
                 failed["spec"]["template"] = template
                 failed["metadata"]["annotations"]["deployment.kubernetes.io/revision"] = "unknown"
+            diagnostics = kube.failure_details(name) if hasattr(kube, "failure_details") else []
             row = record_deployment(db, kube, failed, "failed", project_id)
             result = restore(
                 kube,
@@ -119,6 +142,14 @@ def deploy(kube, name, image, db, project_id=None):
                 failed["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
                 row.id,
             )
-            return {"status": "deployment_failed", "image": image, "recovery": result}
+            OUTCOMES.labels("release", "deployment_failed").inc()
+            details = diagnostics
+            return {
+                "status": "deployment_failed",
+                "image": image,
+                "recovery": result,
+                "cause": type(exc).__name__,
+                "diagnostics": details,
+            }
     finally:
         kube.release()

@@ -1,0 +1,89 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nexora-alerts
+  namespace: monitoring
+  labels:
+    release: nexora-monitoring
+spec:
+  groups:
+  - name: nexora.application
+    rules:
+    - alert: NexoraUnavailable
+      expr: kube_deployment_status_replicas_available{namespace="nexora"} < 1
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: NEXORA deployment has no available replicas
+    - alert: NexoraRepeatedRestarts
+      expr: increase(kube_pod_container_status_restarts_total{namespace="nexora"}[10m])
+        > 3
+      for: 2m
+      labels:
+        severity: warning
+      annotations:
+        summary: NEXORA container restarted repeatedly
+    - alert: NexoraHighLatency
+      expr: histogram_quantile(0.95, sum by(le) (rate(http_request_duration_seconds_bucket{namespace="nexora"}[5m])))
+        > 0.5
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Application P95 exceeds the initial 500ms target
+    - alert: NexoraHighErrorRate
+      expr: sum(rate(http_requests_total{namespace="nexora",status=~"5.."}[5m])) /
+        clamp_min(sum(rate(http_requests_total{namespace="nexora"}[5m])), 0.001) >
+        0.05
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: NEXORA server errors exceed 5 percent
+    - alert: NexoraLowNodeMemory
+      expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.1
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Node available memory below 10 percent
+    - alert: NexoraLowNodeDisk
+      expr: node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+        < 0.1
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Node filesystem headroom below 10 percent
+    - alert: NexoraApiHighP95
+      expr: histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve"}[5m])))
+        > 0.5
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: API P95 exceeds 500ms target
+    - alert: NexoraGenerationSlow
+      expr: histogram_quantile(0.95, sum by(le,model) (rate(nexora_model_duration_seconds_bucket[15m])))
+        > 120
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: Generation P95 exceeds initial 120 second target
+    - alert: NexoraApiErrors
+      expr: sum(rate(nexora_api_requests_total{status=~"5.."}[5m])) / clamp_min(sum(rate(nexora_api_requests_total[5m])),0.001)
+        > 0.05
+      for: 5m
+      labels:
+        severity: critical
+      annotations:
+        summary: Backend server errors exceed 5 percent
+    - alert: NexoraBackendMetricsStale
+      expr: (time() - push_time_seconds{job="nexora-backend"} > 60) or absent(push_time_seconds{job="nexora-backend"})
+      for: 2m
+      labels:
+        severity: critical
+      annotations:
+        summary: Local backend metrics have not arrived; retained samples are stale

@@ -9,6 +9,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(ROOT / ".env"), extra="ignore")
     database_url: str = f"sqlite:///{ROOT / 'data/nexora.db'}"
     admin_token: str = ""
+    access_users_json: str = "{}"
+    api_latency_target_seconds: float = 0.5
+    generation_target_seconds: float = 120
+    metrics_pushgateway_url: str = ""
+    grafana_logs_url: str = ""
+    grafana_traces_url: str = ""
     github_token: str = ""
     github_auth_mode: str = "token"
     github_repository: str = ""

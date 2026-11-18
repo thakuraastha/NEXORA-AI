@@ -32,7 +32,18 @@ class GitHubService:
         )
 
     def request(self, method, path, **kwargs):
-        response = self.client.request(method, path, **kwargs)
+        from backend.core.telemetry import operation, request_id
+
+        with operation("github"):
+            response = self.client.request(
+                method,
+                path,
+                headers={
+                    "X-Request-ID": request_id.get(),
+                    "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
+                },
+                **kwargs,
+            )
         if response.is_error:
             raise HTTPException(
                 502, f"GitHub API returned {response.status_code}: {response.json().get('message', 'request failed')}"

@@ -1,0 +1,35 @@
+# A cluster-internal bridge for the loopback-only local backend.
+# Host access uses an owned localhost port-forward; no ingress/NodePort is created.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: nexora-metrics-bridge, namespace: monitoring}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: nexora-metrics-bridge}}
+  template:
+    metadata: {labels: {app: nexora-metrics-bridge}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: pushgateway
+          image: prom/pushgateway:v1.11.4@sha256:91a56b89b97dd8a5e1e4fa8b5bbbd86dd57a87a2a3cee3a3ce3368b40ef158ef
+          ports: [{name: http, containerPort: 9091}]
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 200m, memory: 128Mi}}
+          readinessProbe: {httpGet: {path: /-/ready, port: http}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /-/healthy, port: http}, periodSeconds: 10}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nexora-metrics-bridge, namespace: monitoring, labels: {app: nexora-metrics-bridge}}
+spec:
+  selector: {app: nexora-metrics-bridge}
+  ports: [{name: http, port: 9091, targetPort: http}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata: {name: nexora-metrics-bridge, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  selector: {matchLabels: {app: nexora-metrics-bridge}}
+  endpoints: [{port: http, interval: 15s, honorLabels: true}]

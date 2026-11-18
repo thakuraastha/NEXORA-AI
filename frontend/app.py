@@ -8,21 +8,27 @@ st.logo(
 pages = {
     "WORKSPACE": [
         st.Page("home.py", title="Home", icon=":material/home:", default=True),
-        st.Page("pages/1_Overview.py", title="Projects", icon=":material/folder_open:", url_path="Overview"),
-        st.Page("pages/2_AI_Generator.py", title="Create app", icon=":material/auto_awesome:", url_path="AI_Generator"),
-        st.Page("pages/3_AST_Review.py", title="Code review", icon=":material/code:", url_path="AST_Review"),
+        st.Page("views/1_Overview.py", title="Projects", icon=":material/folder_open:", url_path="Overview"),
+        st.Page("views/2_AI_Generator.py", title="Create app", icon=":material/auto_awesome:", url_path="AI_Generator"),
+        st.Page("views/3_AST_Review.py", title="Code review", icon=":material/code:", url_path="AST_Review"),
     ],
     "DELIVERY": [
-        st.Page("pages/4_CI_CD.py", title="Releases", icon=":material/rocket_launch:", url_path="CI_CD"),
-        st.Page("pages/5_Kubernetes.py", title="Deployments", icon=":material/deployed_code:", url_path="Kubernetes"),
+        st.Page("views/4_CI_CD.py", title="Releases", icon=":material/rocket_launch:", url_path="CI_CD"),
+        st.Page("views/5_Kubernetes.py", title="Deployments", icon=":material/deployed_code:", url_path="Kubernetes"),
     ],
     "INSIGHTS": [
-        st.Page("pages/6_Monitoring.py", title="Monitoring", icon=":material/monitoring:", url_path="Monitoring"),
         st.Page(
-            "pages/7_AI_Diagnostics.py", title="Troubleshoot", icon=":material/healing:", url_path="AI_Diagnostics"
+            "views/9_Workspace_Operations.py",
+            title="Workspace tools",
+            icon=":material/settings:",
+            url_path="Workspace_Operations",
+        ),
+        st.Page("views/6_Monitoring.py", title="Monitoring", icon=":material/monitoring:", url_path="Monitoring"),
+        st.Page(
+            "views/7_AI_Diagnostics.py", title="Troubleshoot", icon=":material/healing:", url_path="AI_Diagnostics"
         ),
         st.Page(
-            "pages/8_Rollback_History.py", title="Recovery", icon=":material/history:", url_path="Rollback_History"
+            "views/8_Rollback_History.py", title="Recovery", icon=":material/history:", url_path="Rollback_History"
         ),
     ],
 }

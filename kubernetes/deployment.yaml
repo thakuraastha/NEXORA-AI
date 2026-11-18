@@ -5,6 +5,9 @@ metadata:
   namespace: nexora
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
   revisionHistoryLimit: 5
   progressDeadlineSeconds: 90
   selector:
@@ -30,6 +33,10 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 3
+            failureThreshold: 30
           readinessProbe:
             httpGet: {path: /health, port: http}
             initialDelaySeconds: 3

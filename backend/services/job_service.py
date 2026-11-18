@@ -1,0 +1,106 @@
+"""Single local generation worker. Cancellation prevents committing results; it cannot interrupt Ollama inference."""
+
+import threading
+import fcntl
+import logging
+import uuid
+from backend.core.telemetry import request_id
+from sqlalchemy import select
+from fastapi import HTTPException
+from backend.core.database import SessionLocal
+from backend.core.config import ROOT
+from backend.models.tables import GenerationJob, now
+from backend.schemas.requests import GenerateRequest
+
+_lock = threading.Lock()
+_started = False
+
+
+def start_worker():
+    global _started
+    with _lock:
+        if _started:
+            return
+        _started = True
+
+    def work():
+        worker_lock = (ROOT / "data/generation-worker.lock").open("a")
+        try:
+            fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            worker_lock.close()
+            return
+        # Keep this descriptor alive for the worker lifetime.
+        # An interrupted inference is never replayed automatically.
+        with SessionLocal() as db:
+            for job in db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["running", "saving"]))):
+                job.status = "interrupted"
+                job.message = "Server restarted. Submit a new generation after reviewing existing projects."
+            db.commit()
+        while True:
+            try:
+                identifier = None
+                with SessionLocal() as db:
+                    # Only this worker holds the process lock; any leftover running row
+                    # here belongs to a previous failed iteration, never a live inference.
+                    for stale in db.scalars(
+                        select(GenerationJob).where(GenerationJob.status.in_(["running", "saving"]))
+                    ):
+                        stale.status = "interrupted"
+                        stale.message = "Worker interrupted; inspect projects before submitting again"
+                    db.commit()
+                    job = db.scalar(
+                        select(GenerationJob).where(GenerationJob.status == "queued").order_by(GenerationJob.created_at)
+                    )
+                    if job:
+                        identifier = job.id
+                        job.status = "running"
+                        job.message = "Generating and validating source"
+                        job.updated_at = now()
+                        body = GenerateRequest(**job.request_json)
+                        trace = job.request_json.get("_trace_id", job.id)
+                        db.commit()
+                if identifier:
+                    try:
+                        from backend.api.generator import generation
+                        from backend.core.telemetry import operation
+
+                        request_id.set(trace)
+                        with SessionLocal() as db:
+                            with operation("generation_job"):
+                                # Cancellation is checked before the generation transaction commits.
+                                generation(body, db, job_id=identifier)
+                    except Exception:
+                        logging.getLogger("nexora.jobs").warning("Generation job failed: %s", identifier)
+                        with SessionLocal() as db:
+                            job = db.get(GenerationJob, identifier)
+                            if job.status != "cancelled":
+                                job.status = "failed"
+                                job.message = "Generation failed. Check model availability or refine the prompt."
+                                job.updated_at = now()
+                                db.commit()
+                else:
+                    threading.Event().wait(1)
+            except Exception:
+                logging.getLogger("nexora.jobs").exception(
+                    "Generation worker iteration failed; retrying database access"
+                )
+                threading.Event().wait(2)
+
+    threading.Thread(target=work, daemon=True, name="nexora-generation").start()
+
+
+def submit(body, db):
+    if len(list(db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["queued", "running"]))))) >= 5:
+        raise HTTPException(429, "Generation queue is full; try again later")
+    job = GenerationJob(
+        id=uuid.uuid4().hex,
+        request_json={
+            **body.model_dump(),
+            "_trace_id": request_id.get(),
+        },
+        result_json=None,
+    )
+    db.add(job)
+    db.commit()
+    return {"job_id": job.id, "status": job.status}

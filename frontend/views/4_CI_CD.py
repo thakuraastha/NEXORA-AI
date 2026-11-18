@@ -21,12 +21,20 @@ if pending:
     item = choices[selected]
     st.code(item["image"], language="text")
     st.link_button("Inspect successful CI", item["ci_url"])
+    if st.button("Check release readiness", disabled=not authorized("operator")):
+        st.session_state["ci.preflight"] = api(
+            "POST", "/api/deployments/nexora-app/preflight", json={"image": item["image"]}
+        )
+    checks = st.session_state.get("ci.preflight")
+    if checks and checks.get("image") == item["image"]:
+        for check in checks["checks"]:
+            st.write(("✓ " if check["passed"] else "⚠ ") + check["check"] + " · " + check["detail"])
     approve = st.checkbox(
         "I approve deploying this exact tested image to local Minikube",
         key=f"ci.delivery.approve.{selected}.{item['commit_sha']}",
     )
     need_admin()
-    if st.button("Approve and deploy locally", type="primary", disabled=not (approve and authorized())):
+    if st.button("Approve and deploy locally", type="primary", disabled=not (approve and authorized("operator"))):
         response = api(
             "POST", f"/api/deliveries/{selected}/approve", json={"commit_sha": item["commit_sha"], "approved": True}
         )
@@ -52,6 +60,21 @@ if st.session_state.get("ci.delivery.result"):
 if deliveries:
     with st.expander("Delivery request history — preparation is separate from rollout"):
         st.dataframe(deliveries, width="stretch", hide_index=True)
+for delivery in deliveries:
+    if delivery.get("local_status"):
+        with st.expander(f"Release {delivery['delivery_id']} · {delivery.get('stage', delivery['local_status'])}"):
+            st.write("CI passed → awaiting approval → deploying → " + delivery.get("stage", delivery["local_status"]))
+            st.code(delivery["image"], language="text")
+            if delivery.get("result"):
+                st.json(delivery["result"])
+            st.caption(f"Started: {delivery.get('started_at')} · Completed: {delivery.get('completed_at')}")
+            if st.button(
+                "Reconcile actual cluster result", key=f"reconcile.{delivery['delivery_id']}", disabled=not authorized()
+            ):
+                response = api("POST", f"/api/deliveries/{delivery['delivery_id']}/reconcile")
+                if response:
+                    st.success("Exact image verified healthy and GitHub status synchronized.")
+                    st.json(response)
 st.divider()
 refresh = st.button("Refresh workflow runs")
 record = snapshot("ci.runs", "/api/pipelines", refresh)

@@ -3,240 +3,156 @@ kind: ConfigMap
 metadata:
   name: nexora-grafana-dashboard
   namespace: monitoring
-  labels: {grafana_dashboard: "1"}
+  labels:
+    grafana_dashboard: '1'
 data:
-  nexora.json: |
-    {
-      "uid": "nexora",
-      "title": "NEXORA AI \u2014 Kubernetes & Application Monitoring",
-      "schemaVersion": 39,
-      "version": 1,
-      "refresh": "15s",
-      "time": {
-        "from": "now-30m",
-        "to": "now"
-      },
-      "templating": {
-        "list": [
-          {
-            "name": "datasource",
-            "type": "datasource",
-            "query": "prometheus",
-            "current": {
-              "text": "Prometheus",
-              "value": "prometheus"
-            }
-          }
-        ]
-      },
-      "panels": [
-        {
-          "id": 1,
-          "title": "CPU usage (cores)",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"nexora\",container=\"app\"}[5m]))",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 0,
-            "y": 0,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "cores"
-            }
-          }
-        },
-        {
-          "id": 2,
-          "title": "Memory working set",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "sum(container_memory_working_set_bytes{namespace=\"nexora\",container=\"app\"})",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 12,
-            "y": 0,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "bytes"
-            }
-          }
-        },
-        {
-          "id": 3,
-          "title": "Ready pods",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "sum(kube_pod_status_ready{namespace=\"nexora\",condition=\"true\"})",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 0,
-            "y": 8,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            }
-          }
-        },
-        {
-          "id": 4,
-          "title": "Container restarts",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "sum(kube_pod_container_status_restarts_total{namespace=\"nexora\"})",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 12,
-            "y": 8,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            }
-          }
-        },
-        {
-          "id": 5,
-          "title": "HTTP request count",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "sum(http_requests_total{namespace=\"nexora\"})",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 0,
-            "y": 16,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "short"
-            }
-          }
-        },
-        {
-          "id": 6,
-          "title": "HTTP server error rate (5xx)",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "(sum(rate(http_requests_total{namespace=\"nexora\",status=~\"5..\"}[5m])) or (sum(rate(http_requests_total{namespace=\"nexora\"}[5m])) * 0)) / clamp_min(sum(rate(http_requests_total{namespace=\"nexora\"}[5m])), 0.000001)",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 12,
-            "y": 16,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit"
-            }
-          }
-        },
-        {
-          "id": 7,
-          "title": "P95 request latency",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "histogram_quantile(0.95, sum by(le) (rate(http_request_duration_seconds_bucket{namespace=\"nexora\"}[5m])))",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 0,
-            "y": 24,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "s"
-            }
-          }
-        },
-        {
-          "id": 8,
-          "title": "Deployment availability",
-          "type": "timeseries",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "${datasource}"
-          },
-          "targets": [
-            {
-              "expr": "kube_deployment_status_replicas_available{namespace=\"nexora\"} / kube_deployment_spec_replicas{namespace=\"nexora\"}",
-              "refId": "A"
-            }
-          ],
-          "gridPos": {
-            "x": 12,
-            "y": 24,
-            "w": 12,
-            "h": 8
-          },
-          "fieldConfig": {
-            "defaults": {
-              "unit": "percentunit"
-            }
-          }
-        }
-      ]
-    }
+  nexora.json: "{\n  \"uid\": \"nexora\",\n  \"title\": \"NEXORA AI \\u2014 Kubernetes\
+    \ & Application Monitoring\",\n  \"schemaVersion\": 39,\n  \"version\": 2,\n \
+    \ \"refresh\": \"15s\",\n  \"time\": {\n    \"from\": \"now-30m\",\n    \"to\"\
+    : \"now\"\n  },\n  \"templating\": {\n    \"list\": [\n      {\n        \"name\"\
+    : \"datasource\",\n        \"type\": \"datasource\",\n        \"query\": \"prometheus\"\
+    ,\n        \"current\": {\n          \"text\": \"Prometheus\",\n          \"value\"\
+    : \"prometheus\"\n        }\n      }\n    ]\n  },\n  \"panels\": [\n    {\n  \
+    \    \"id\": 1,\n      \"title\": \"CPU usage (cores)\",\n      \"type\": \"timeseries\"\
+    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
+    : \"sum(rate(container_cpu_usage_seconds_total{namespace=\\\"nexora\\\",container=\\\
+    \"app\\\"}[5m]))\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"\
+    gridPos\": {\n        \"x\": 0,\n        \"y\": 0,\n        \"w\": 12,\n     \
+    \   \"h\": 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n  \
+    \        \"unit\": \"cores\"\n        }\n      }\n    },\n    {\n      \"id\"\
+    : 2,\n      \"title\": \"Memory working set\",\n      \"type\": \"timeseries\"\
+    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
+    : \"sum(container_memory_working_set_bytes{namespace=\\\"nexora\\\",container=\\\
+    \"app\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
+    : {\n        \"x\": 12,\n        \"y\": 0,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
+    unit\": \"bytes\"\n        }\n      }\n    },\n    {\n      \"id\": 3,\n     \
+    \ \"title\": \"Ready pods\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
+    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
+    \     },\n      \"targets\": [\n        {\n          \"expr\": \"sum(kube_pod_status_ready{namespace=\\\
+    \"nexora\\\",condition=\\\"true\\\"})\",\n          \"refId\": \"A\"\n       \
+    \ }\n      ],\n      \"gridPos\": {\n        \"x\": 0,\n        \"y\": 8,\n  \
+    \      \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\": {\n    \
+    \    \"defaults\": {\n          \"unit\": \"short\"\n        }\n      }\n    },\n\
+    \    {\n      \"id\": 4,\n      \"title\": \"Container restarts\",\n      \"type\"\
+    : \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n        {\n\
+    \          \"expr\": \"sum(kube_pod_container_status_restarts_total{namespace=\\\
+    \"nexora\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
+    : {\n        \"x\": 12,\n        \"y\": 8,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
+    unit\": \"short\"\n        }\n      }\n    },\n    {\n      \"id\": 5,\n     \
+    \ \"title\": \"HTTP request count\",\n      \"type\": \"timeseries\",\n      \"\
+    datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
+    \n      },\n      \"targets\": [\n        {\n          \"expr\": \"sum(http_requests_total{namespace=\\\
+    \"nexora\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
+    : {\n        \"x\": 0,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
+    unit\": \"short\"\n        }\n      }\n    },\n    {\n      \"id\": 6,\n     \
+    \ \"title\": \"HTTP server error rate (5xx)\",\n      \"type\": \"timeseries\"\
+    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
+    : \"(sum(rate(http_requests_total{namespace=\\\"nexora\\\",status=~\\\"5..\\\"\
+    }[5m])) or (sum(rate(http_requests_total{namespace=\\\"nexora\\\"}[5m])) * 0))\
+    \ / clamp_min(sum(rate(http_requests_total{namespace=\\\"nexora\\\"}[5m])), 0.000001)\"\
+    ,\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n   \
+    \     \"x\": 12,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\": 8\n \
+    \     },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
+    : \"percentunit\"\n        }\n      }\n    },\n    {\n      \"id\": 7,\n     \
+    \ \"title\": \"P95 request latency\",\n      \"type\": \"timeseries\",\n     \
+    \ \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
+    \n      },\n      \"targets\": [\n        {\n          \"expr\": \"histogram_quantile(0.95,\
+    \ sum by(le) (rate(http_request_duration_seconds_bucket{namespace=\\\"nexora\\\
+    \"}[5m])))\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
+    : {\n        \"x\": 0,\n        \"y\": 24,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
+    unit\": \"s\"\n        }\n      }\n    },\n    {\n      \"id\": 8,\n      \"title\"\
+    : \"Deployment availability\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
+    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
+    \     },\n      \"targets\": [\n        {\n          \"expr\": \"kube_deployment_status_replicas_available{namespace=\\\
+    \"nexora\\\"} / kube_deployment_spec_replicas{namespace=\\\"nexora\\\"}\",\n \
+    \         \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n      \
+    \  \"x\": 12,\n        \"y\": 24,\n        \"w\": 12,\n        \"h\": 8\n    \
+    \  },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
+    \ \"percentunit\"\n        }\n      }\n    },\n    {\n      \"id\": 9,\n     \
+    \ \"title\": \"API P95 latency\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
+    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
+    \     },\n      \"targets\": [\n        {\n          \"expr\": \"histogram_quantile(0.95,\
+    \ sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~\\\"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\\\
+    \"}[5m])))\",\n          \"refId\": \"A\",\n          \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\
+    \n        },\n        {\n          \"refId\": \"B\",\n          \"expr\": \"nexora_latency_target_seconds{operation=\\\
+    \"api\\\"}\",\n          \"legendFormat\": \"API target\"\n        }\n      ],\n\
+    \      \"gridPos\": {\n        \"x\": 0,\n        \"y\": 32,\n        \"w\": 12,\n\
+    \        \"h\": 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n\
+    \          \"unit\": \"s\",\n          \"thresholds\": {\n            \"mode\"\
+    : \"absolute\",\n            \"steps\": [\n              {\n                \"\
+    color\": \"green\",\n                \"value\": null\n              },\n     \
+    \         {\n                \"color\": \"red\",\n                \"value\": 0.5\n\
+    \              }\n            ]\n          }\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {\n        \"tooltip\": {\n          \"mode\"\
+    : \"multi\"\n        }\n      }\n    },\n    {\n      \"id\": 10,\n      \"title\"\
+    : \"API error ratio\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
+    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
+    \     },\n      \"targets\": [\n        {\n          \"expr\": \"(sum(rate(nexora_api_requests_total{status=~\\\
+    \"5..\\\"}[5m])) or (sum(rate(nexora_api_requests_total[5m])) * 0)) / clamp_min(sum(rate(nexora_api_requests_total[5m])),0.001)\"\
+    ,\n          \"refId\": \"A\",\n          \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\
+    \n        }\n      ],\n      \"gridPos\": {\n        \"x\": 12,\n        \"y\"\
+    : 32,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\":\
+    \ {\n        \"defaults\": {\n          \"unit\": \"percentunit\",\n         \
+    \ \"thresholds\": {\n            \"mode\": \"absolute\",\n            \"steps\"\
+    : [\n              {\n                \"color\": \"green\",\n                \"\
+    value\": null\n              },\n              {\n                \"color\": \"\
+    red\",\n                \"value\": 0.05\n              }\n            ]\n    \
+    \      }\n        },\n        \"overrides\": []\n      },\n      \"options\":\
+    \ {\n        \"tooltip\": {\n          \"mode\": \"multi\"\n        }\n      }\n\
+    \    },\n    {\n      \"id\": 11,\n      \"title\": \"Generation P95 by model\"\
+    ,\n      \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\"\
+    : \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\"\
+    : [\n        {\n          \"expr\": \"histogram_quantile(0.95, sum by(le,model)\
+    \ (rate(nexora_model_duration_seconds_bucket[15m])))\",\n          \"refId\":\
+    \ \"A\",\n          \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\n\
+    \        },\n        {\n          \"refId\": \"B\",\n          \"expr\": \"nexora_latency_target_seconds{operation=\\\
+    \"generation\\\"}\",\n          \"legendFormat\": \"Generation target\"\n    \
+    \    }\n      ],\n      \"gridPos\": {\n        \"x\": 0,\n        \"y\": 40,\n\
+    \        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\": {\n  \
+    \      \"defaults\": {\n          \"unit\": \"s\",\n          \"thresholds\":\
+    \ {\n            \"mode\": \"absolute\",\n            \"steps\": [\n         \
+    \     {\n                \"color\": \"green\",\n                \"value\": null\n\
+    \              },\n              {\n                \"color\": \"red\",\n    \
+    \            \"value\": 120\n              }\n            ]\n          }\n   \
+    \     },\n        \"overrides\": []\n      },\n      \"options\": {\n        \"\
+    tooltip\": {\n          \"mode\": \"multi\"\n        }\n      }\n    },\n    {\n\
+    \      \"id\": 12,\n      \"title\": \"Deployment and recovery duration\",\n \
+    \     \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\": \"\
+    prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\"\
+    : [\n        {\n          \"expr\": \"sum by(operation) (rate(nexora_operation_duration_seconds_sum{operation=~\\\
+    \"deployment|rollback\\\"}[15m])) / clamp_min(sum by(operation) (rate(nexora_operation_duration_seconds_count{operation=~\\\
+    \"deployment|rollback\\\"}[15m])),0.001)\",\n          \"refId\": \"A\",\n   \
+    \       \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\n        }\n \
+    \     ],\n      \"gridPos\": {\n        \"x\": 12,\n        \"y\": 40,\n     \
+    \   \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\": {\n       \
+    \ \"defaults\": {\n          \"unit\": \"s\",\n          \"thresholds\": {\n \
+    \           \"mode\": \"absolute\",\n            \"steps\": [\n              {\n\
+    \                \"color\": \"green\",\n                \"value\": null\n    \
+    \          },\n              {\n                \"color\": \"red\",\n        \
+    \        \"value\": 120\n              }\n            ]\n          }\n       \
+    \ },\n        \"overrides\": []\n      },\n      \"options\": {\n        \"tooltip\"\
+    : {\n          \"mode\": \"multi\"\n        }\n      }\n    },\n    {\n      \"\
+    id\": 13,\n      \"title\": \"Release and recovery outcomes\",\n      \"type\"\
+    : \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n        {\n\
+    \          \"expr\": \"sum by(operation,outcome) (increase(nexora_operation_results_total{operation=~\\\
+    \"release|recovery\\\"}[1h]))\",\n          \"refId\": \"A\",\n          \"legendFormat\"\
+    : \"{{model}}{{operation}}{{outcome}}\"\n        }\n      ],\n      \"gridPos\"\
+    : {\n        \"x\": 0,\n        \"y\": 48,\n        \"w\": 12,\n        \"h\"\
+    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
+    unit\": \"short\",\n          \"thresholds\": {\n            \"mode\": \"absolute\"\
+    ,\n            \"steps\": [\n              {\n                \"color\": \"green\"\
+    ,\n                \"value\": null\n              }\n            ]\n         \
+    \ }\n        },\n        \"overrides\": []\n      },\n      \"options\": {\n \
+    \       \"tooltip\": {\n          \"mode\": \"multi\"\n        }\n      }\n  \
+    \  }\n  ],\n  \"links\": [\n    {\n      \"title\": \"NEXORA request investigation\"\
+    ,\n      \"type\": \"link\",\n      \"url\": \"http://127.0.0.1:8501/Workspace_Operations\"\
+    ,\n      \"targetBlank\": true,\n      \"keepTime\": true\n    }\n  ]\n}"

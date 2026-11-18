@@ -50,7 +50,7 @@ valid_image = bool(re.fullmatch(IMAGE_PATTERN, image))
 if image and not valid_image:
     st.warning("Enter a lowercase GHCR image reference with its full 40-character commit SHA.")
 need_admin()
-if st.button("Deploy and verify; recover on failure", disabled=not (authorized() and valid_image)):
+if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image)):
     response = api("POST", "/api/deployments/nexora-app/release", json={"image": image})
     st.session_state["kube.release"] = response
     st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
