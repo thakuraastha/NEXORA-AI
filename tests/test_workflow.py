@@ -287,3 +287,12 @@ def test_assistant_facts_distinguish_decorators_and_nested_bodies():
     assert "Handles GET /greet" in facts[0]
     assert "app.get" not in facts[0] and "dangerous" not in facts[0]
     assert "Returns: {'message': 'hello'}" in facts[0]
+
+
+def test_scope_rejects_routes_without_explicit_method():
+    from backend.api.workflow import ScopeFeature
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ScopeFeature(id="feature", description="Greeting", routes=["/salute"])
+    assert ScopeFeature(id="feature", description="Greeting", routes=["GET /salute"]).routes == ["GET /salute"]

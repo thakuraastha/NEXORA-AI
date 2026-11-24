@@ -17,6 +17,7 @@ def complete_json(instruction, data, schema=None, model_name=None):
         model=model_name or cfg.ollama_model,
         base_url=cfg.ollama_url,
         temperature=0,
+        num_thread=cfg.ollama_num_thread,
         format=schema or "json",
         num_predict=4096,
         keep_alive="15m",

@@ -5,6 +5,7 @@ import time
 import uuid
 import zipfile
 import json
+from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
@@ -25,7 +26,7 @@ router = APIRouter(tags=["Connected project workflow"])
 class ScopeFeature(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,50}$")
     description: str = Field(min_length=1, max_length=1000)
-    routes: list[str] = Field(max_length=20)
+    routes: list[Annotated[str, Field(pattern=r"^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) /[^\s]*$")]] = Field(max_length=20)
 
 
 class ScopePlan(BaseModel):
