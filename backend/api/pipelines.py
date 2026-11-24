@@ -60,7 +60,9 @@ def publish(project_id: int, body: PublishRequest, db: Session = Depends(get_db)
     from backend.api.workflow import require_runtime
 
     require_runtime(db, project)
-    result = GitHubService().publish(project, body)
+    from backend.services.github_connections import project_service
+
+    result = project_service(db, project_id).publish(project, body)
     project.repository_url = result["pull_request_url"]
     db.commit()
     return result

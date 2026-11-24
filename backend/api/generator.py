@@ -135,3 +135,31 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(job)
     return {"job_id": job.id, "status": job.status}
+
+
+@router.get("/api/generation-capabilities")
+def capabilities():
+    return {
+        "profiles": [
+            {
+                "id": "fastapi-web",
+                "name": "Browser application",
+                "stack": "HTML, CSS, JavaScript and Python FastAPI",
+                "validation": "Python static checks, JavaScript syntax, isolated tests, HTTP startup, connected local assets and approved HTTP examples",
+            },
+            {
+                "id": "fastapi-hello",
+                "name": "Custom Python API",
+                "stack": "FastAPI, Pydantic and Python standard library",
+                "validation": "Python static checks, isolated tests and approved HTTP examples",
+            },
+        ],
+        "domain_scope": "Prompts can describe different application domains; generated behavior remains subject to scope review and independent validation.",
+        "unavailable_profiles": [
+            "Native iOS/Android",
+            "React/Next.js build toolchains",
+            "Java/.NET/Go/Rust services",
+            "Arbitrary dependency installation",
+        ],
+        "limits": "No system guarantees a correct running app for every prompt. Unsupported runtime requirements must be disclosed rather than silently translated to another stack.",
+    }

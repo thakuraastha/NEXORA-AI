@@ -171,9 +171,13 @@ def ui(client, monkeypatch):
 
     monkeypatch.setattr(
         "backend.api.workflow.complete_json",
-        lambda *a, **kw: {
+        lambda instruction, data, *a, **kw: {
             "requirements": [
-                {"id": "tasks", "description": "Task API", "routes": routes(starter_files("fastapi-tasks"))}
+                {
+                    "id": "tasks",
+                    "description": "Task API",
+                    "routes": routes(starter_files("fastapi-web" if data.get("browser_app") else "fastapi-tasks")),
+                }
             ],
             "proposed_additions": [],
             "limitations": [],
@@ -461,7 +465,7 @@ def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, mo
                 "branch": body.branch,
             }
 
-    monkeypatch.setattr("backend.api.pipelines.GitHubService", GitHub)
+    monkeypatch.setattr("backend.services.github_connections.project_service", lambda db, project_id: GitHub())
     monkeypatch.setattr(
         "backend.services.artifact_validation.validate_runtime",
         lambda files: {"status": "passed", "executor": "kubernetes", "detail": "test double"},
@@ -647,3 +651,9 @@ def test_dead_code_management_review_and_proposal_flow(ui, monkeypatch):
     button(view, "Check source version and static validation").click().run()
     clean(view)
     assert any("applicable_not_behaviorally_tested" in item.value for item in view.json)
+
+
+def test_embedded_dead_code_empty_state_does_not_hide_github_tab(ui):
+    view = page("3_AST_Review.py")
+    clean(view)
+    assert any("GitHub credentials stay on the backend" in item.value for item in view.info)

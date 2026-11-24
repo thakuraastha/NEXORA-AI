@@ -104,3 +104,17 @@ with st.expander("Verified runtime topology and service links"):
             st.warning(topology["cluster_error"])
         for label, url in topology["links"].items():
             st.link_button(label, url)
+
+with st.expander("Workspace, GitHub and Grafana access guide"):
+    from pathlib import Path
+
+    guide = Path(__file__).resolve().parents[2] / "docs/ACCESS_GUIDE.md"
+    if guide.is_file():
+        st.download_button(
+            "Download access and credential guide",
+            guide.read_text(),
+            file_name="NEXORA-access-guide.md",
+            mime="text/markdown",
+        )
+    else:
+        st.info("The access guide is available in the project documentation.")

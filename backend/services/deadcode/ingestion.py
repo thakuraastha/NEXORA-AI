@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from contextlib import contextmanager
-from backend.core.config import ROOT, settings
+from backend.core.config import ROOT
 
 EXCLUDE = {
     ".git",
@@ -49,7 +49,7 @@ def git_metadata(directory):
 
 
 @contextmanager
-def inputs(config, project_files=None):
+def inputs(config, project_files=None, github_service=None):
     mode = config["mode"]
     if mode == "project":
         from backend.core.security import content_hash
@@ -74,8 +74,8 @@ def inputs(config, project_files=None):
     elif mode == "github":
         from backend.services.github_service import GitHubService
 
-        gh = GitHubService()
-        repository = settings().github_repository
+        gh = github_service or GitHubService()
+        repository = gh.repo
         import re
 
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):

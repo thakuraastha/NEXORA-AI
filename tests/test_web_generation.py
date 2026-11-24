@@ -1,0 +1,48 @@
+"""Browser app contracts are checked before executing any generated source."""
+
+import pytest
+from backend.services.project_context import starter_files, routes
+from backend.services.web_contract import validate_web
+from backend.services.generator_service import generate, validate_routing_contract
+from backend.core.config import settings
+
+
+def test_browser_starter_has_connected_full_project():
+    files = starter_files("fastapi-web")
+    validate_web(files)
+    validate_routing_contract(files)
+    assert "GET /assets" in routes(files)
+    assert "web/assets/app.js" in files and "COPY web ./web" in files["Dockerfile"]
+
+
+@pytest.mark.parametrize(
+    "reference", ["https://attacker.invalid/script.js", "/assets/missing.js", "/assets/../missing.js"]
+)
+def test_unapproved_or_missing_browser_dependencies_are_rejected(reference):
+    files = starter_files("fastapi-web")
+    files["web/index.html"] = f'<script src="{reference}"></script>'
+    with pytest.raises(ValueError):
+        validate_web(files)
+
+
+def test_inline_script_cannot_bypass_javascript_syntax_checks():
+    files = starter_files("fastapi-web")
+    files["web/index.html"] += "<script>doSomething()</script>"
+    with pytest.raises(ValueError, match="scripts"):
+        validate_web(files)
+
+
+def test_custom_browser_generation_requires_actual_frontend(monkeypatch):
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    base = starter_files("fastapi-web")
+    monkeypatch.setattr(
+        "backend.services.generator_service.complete_json",
+        lambda *a, **kw: {"files": {p: base[p] for p in ["app/main.py", "tests/test_main.py"]}},
+    )
+    with pytest.raises(ValueError, match="browser files"):
+        generate("Build a browser timer with pause and reset", "fastapi-web")
+
+
+def test_validation_harness_compiles_without_running_source():
+    from backend.services.artifact_validation import HARNESS
+    compile(HARNESS, "trusted-web-validation", "exec")

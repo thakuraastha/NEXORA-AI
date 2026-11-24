@@ -191,3 +191,46 @@ class DeadPatch(Base):
     modified_files: Mapped[dict] = mapped_column(JSON)
     validation: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class GitHubConnection(Base):
+    __tablename__ = "github_connections"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    repository: Mapped[str] = mapped_column(String(220))
+    default_branch: Mapped[str] = mapped_column(String(200))
+    credential_ref: Mapped[str] = mapped_column(String(40))
+    account: Mapped[str] = mapped_column(String(100), default="")
+    permissions: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(100), default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ProjectGitHubBinding(Base):
+    __tablename__ = "project_github_bindings"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("github_connections.id"))
+
+
+class RepositoryChange(Base):
+    __tablename__ = "repository_changes"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("github_connections.id"))
+    base_branch: Mapped[str] = mapped_column(String(200))
+    base_commit: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict] = mapped_column(JSON)
+    before_files: Mapped[dict] = mapped_column(JSON)
+    diff: Mapped[str] = mapped_column(Text)
+    approval_hash: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(default="review_required")
+    pull_request_url: Mapped[str] = mapped_column(default="")
+    publication_commit: Mapped[str] = mapped_column(default="")
+    branch: Mapped[str] = mapped_column(default="")
+    approved_by: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadCodeRepositoryPublication(Base):
+    __tablename__ = "dead_code_repository_publications"
+    patch_id: Mapped[str] = mapped_column(ForeignKey("dead_patches.id"), primary_key=True)
+    change_id: Mapped[str] = mapped_column(ForeignKey("repository_changes.id"))

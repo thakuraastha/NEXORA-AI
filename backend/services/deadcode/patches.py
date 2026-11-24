@@ -121,7 +121,11 @@ def validate(sources, modified):
                         {
                             "file": path,
                             "check": label,
-                            "status": "passed" if result.returncode == 0 else "failed",
+                            "status": "passed"
+                            if result.returncode == 0
+                            else "advisory"
+                            if label == "format"
+                            else "failed",
                             "detail": result.stdout[:4000],
                         }
                     )

@@ -93,7 +93,7 @@ def test_runtime_and_publication_require_exact_human_approval(client, artifact, 
             assert p.approved_hash == version
             return {"pull_request_url": "https://github.com/test/repo/pull/1"}
 
-    monkeypatch.setattr("backend.api.pipelines.GitHubService", Github)
+    monkeypatch.setattr("backend.services.github_connections.project_service", lambda db, project_id: Github())
     assert (
         client.post(endpoint + "/publish", json={"content_hash": version, "branch": "review"}, headers=AUTH).status_code
         == 201
@@ -190,8 +190,13 @@ def test_release_must_belong_to_current_project(client, artifact):
         repository_url="https://github.com/test/repo/pull/4",
     )
     import base64
-    entries = [{"path": path, "type": "blob", "mode": "100644", "size": len(source.encode()), "sha": str(index)} for index, (path, source) in enumerate(project.files.items())]
+
+    entries = [
+        {"path": path, "type": "blob", "mode": "100644", "size": len(source.encode()), "sha": str(index)}
+        for index, (path, source) in enumerate(project.files.items())
+    ]
     blobs = {str(index): source for index, source in enumerate(project.files.values())}
+
     def request(method, path, **kwargs):
         if path.startswith("pulls/"):
             return {"merged": True, "merge_commit_sha": "a" * 40}
@@ -200,6 +205,7 @@ def test_release_must_belong_to_current_project(client, artifact):
         if path.startswith("git/trees/"):
             return {"tree": entries, "truncated": False}
         return {"encoding": "base64", "content": base64.b64encode(blobs[path.rsplit("/", 1)[1]].encode()).decode()}
+
     gh = SimpleNamespace(repo="test/repo", request=request)
     verify_project_release(gh, project, "a" * 40)
     with pytest.raises(HTTPException):
@@ -212,15 +218,20 @@ def test_release_must_belong_to_current_project(client, artifact):
     assert changed.value.status_code == 409
 
 
-
 def test_optional_additions_need_developer_opt_in(client, monkeypatch):
     monkeypatch.setattr("backend.services.model_service.validate_model", lambda name: name)
     monkeypatch.setattr(
         "backend.api.workflow.complete_json",
         lambda *a, **kw: {
-            "requirements": [{"id": "duplicate", "description": "Requested greeting", "routes": [{"method": "GET", "path": "/greet"}]}],
+            "requirements": [
+                {
+                    "id": "api/greet",
+                    "description": "Requested greeting",
+                    "routes": [{"method": "GET", "path": "/greet"}],
+                }
+            ],
             "proposed_additions": [
-                {"id": "duplicate", "description": "Optional extra endpoint", "routes": ["GET /extra"]}
+                {"id": "api/greet", "description": "Optional extra endpoint", "routes": ["GET /extra"]}
             ],
             "limitations": [],
         },
@@ -319,11 +330,27 @@ def test_scope_rejects_routes_without_explicit_method():
 def test_direct_release_cannot_bypass_project_runtime_gate(client, artifact, monkeypatch):
     output, _ = artifact
     image = "ghcr.io/example/repo:" + "a" * 40
+
     def forbidden(*args, **kwargs):
         raise AssertionError("Release must stop before external calls or cluster mutation")
+
     monkeypatch.setattr("backend.api.deployments.GitHubService", forbidden)
     monkeypatch.setattr("backend.api.deployments.deploy", forbidden)
     assert client.post("/api/deployments/nexora-app/release", json={"image": image}, headers=AUTH).status_code == 409
-    result = client.post("/api/deployments/nexora-app/release", json={"image": image, "project_id": output["project_id"]}, headers=AUTH)
+    result = client.post(
+        "/api/deployments/nexora-app/release", json={"image": image, "project_id": output["project_id"]}, headers=AUTH
+    )
     assert result.status_code == 409
     assert "isolated tests" in result.json()["detail"]
+
+
+def test_model_http_examples_use_objects_not_double_encoded_json():
+    from backend.api.workflow import ModelHttpExample
+    from pydantic import ValidationError
+
+    example = ModelHttpExample(
+        method="POST", path="/api/add", status=200, request_json={"a": 2, "b": 3}, expected_json={"result": 5}
+    )
+    assert example.request_json == {"a": 2, "b": 3}
+    with pytest.raises(ValidationError):
+        ModelHttpExample(method="POST", path="/api/add", status=200, request_json="a:2,b:3")

@@ -106,12 +106,18 @@ def create_scan(body: ScanRequest, db: Session = Depends(get_db)):
             raise HTTPException(422, "Choose a directory inside NEXORA")
     if len(list(db.scalars(select(DeadScan).where(DeadScan.status.in_(["queued", "running"]))))) >= 3:
         raise HTTPException(429, "Scan queue is full")
+    repository = settings().github_repository
+    if body.mode == "github" and body.connection_id:
+        from backend.services.github_connections import connection
+
+        repository = connection(db, body.connection_id).repository
+        configuration["repository"] = repository
     policy = {key: configuration[key] for key in ["ignore", "entry_points", "public_api", "include_tests"]}
     origin = {
         "workspace": body.directory,
         "project": str(body.project_id),
         "upload": body.label,
-        "github": settings().github_repository + ":" + body.branch,
+        "github": repository + ":" + body.branch,
     }[body.mode]
     source_key = body.mode + ":" + origin + ":" + digest(json.dumps(policy, sort_keys=True))[:16]
     scan = DeadScan(id=uuid.uuid4().hex, source_key=source_key, configuration=configuration)
@@ -452,7 +458,13 @@ def validate_patch(patch_id: str, db: Session = Depends(get_db)):
             from backend.services.github_service import GitHubService
             from urllib.parse import quote
 
-            commit = GitHubService().request("GET", "commits/" + quote(scan.configuration["branch"], safe=""))["sha"]
+            if scan.configuration.get("connection_id"):
+                from backend.services.github_connections import service
+
+                gh = service(db, scan.configuration["connection_id"])
+            else:
+                gh = GitHubService()
+            commit = gh.request("GET", "commits/" + quote(scan.configuration["branch"], safe=""))["sha"]
             if commit != scan.provenance["commit"]:
                 raise ValueError("Remote branch changed since scan")
         else:
@@ -479,3 +491,68 @@ def validate_patch(patch_id: str, db: Session = Depends(get_db)):
     patch.validation = result
     db.commit()
     return patch
+
+
+class RemotePatchApproval(BaseModel):
+    approved: StrictBool
+    patch_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/patches/{patch_id}/publish", dependencies=[Depends(admin)])
+def publish_remote_patch(patch_id: str, body: RemotePatchApproval, request: Request, db: Session = Depends(get_db)):
+    from backend.models.tables import DeadCodeRepositoryPublication
+    from backend.api import repositories
+
+    patch = db.get(DeadPatch, patch_id)
+    if not patch:
+        raise HTTPException(404, "Patch not found")
+    if not body.approved or body.patch_hash != digest(patch.diff):
+        raise HTTPException(409, "Approve the exact displayed removal diff")
+    scan = db.get(DeadScan, patch.scan_id)
+    connection_id = scan.configuration.get("connection_id")
+    if scan.configuration["mode"] != "github" or not connection_id or scan.status != "completed":
+        raise HTTPException(
+            409, "Publish requires a completed scan from a named GitHub connection; connect and rescan first"
+        )
+    published = db.get(DeadCodeRepositoryPublication, patch_id)
+    if not published:
+        checked = validate_patch(patch_id, db)
+        required = {
+            "expected_source_version",
+            "patch_applicability",
+            "combined_patch_result",
+            "syntax_without_execution",
+            "ruff",
+            "bandit",
+        }
+        checks = checked.validation.get("checks", [])
+        if checked.validation.get("state") != "applicable_not_behaviorally_tested" or any(
+            not any(check["check"] == name and check["status"] == "passed" for check in checks) for name in required
+        ):
+            raise HTTPException(409, "Removal must pass fresh source and static checks before publishing a review PR")
+        change = repositories.propose(
+            connection_id,
+            repositories.ChangeRequest(
+                title="Review proposed unused-code removal",
+                base_branch=scan.configuration["branch"],
+                expected_commit=scan.provenance["commit"],
+                files=patch.modified_files,
+            ),
+            db,
+        )
+        published = DeadCodeRepositoryPublication(patch_id=patch_id, change_id=change["id"])
+        db.add(published)
+        try:
+            db.commit()
+        except __import__("sqlalchemy").exc.IntegrityError:
+            db.rollback()
+            published = db.get(DeadCodeRepositoryPublication, patch_id)
+            if not published:
+                raise HTTPException(409, "Another approval is preparing this removal") from None
+    proposal = repositories.get_change(published.change_id, db)
+    return repositories.approve(
+        published.change_id,
+        repositories.ApproveChange(approved=True, approval_hash=proposal["approval_hash"]),
+        request,
+        db,
+    )

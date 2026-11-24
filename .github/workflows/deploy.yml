@@ -51,6 +51,6 @@ jobs:
             echo '### Delivery prepared — awaiting local approval'
             echo "Deployment request: $id"
             echo "Exact tested image: ghcr.io/${REPOSITORY,,}:$TESTED_SHA"
-            echo 'Open NEXORA → CI CD → Local delivery approval to approve this exact image.'
+            echo 'Open NEXORA → Releases → Local delivery approval to approve this exact image.'
             echo 'This workflow prepares delivery only. A successful workflow does not mean the image was deployed.'
           } >> "$GITHUB_STEP_SUMMARY"

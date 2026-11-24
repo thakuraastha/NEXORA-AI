@@ -84,7 +84,6 @@ def remove(project_id: int, db: Session = Depends(get_db)):
 @router.get("/{project_id}/journey")
 def journey(project_id: int, db: Session = Depends(get_db)):
     from backend.core.security import content_hash
-    from backend.services.github_service import GitHubService
     from backend.services.kubernetes_service import KubernetesService, healthy
     from backend.models.tables import OperationReceipt, PipelineRun
     from sqlalchemy import select
@@ -106,7 +105,9 @@ def journey(project_id: int, db: Session = Depends(get_db)):
     from backend.core.config import settings
 
     cfg = settings()
-    repo = cfg.github_repository
+    from backend.services.github_connections import project_repository, project_service
+
+    repo = project_repository(db, project_id)
     result["source_hash"] = content_hash(project.files)
     result["links"] = {
         "CI workflow": f"https://github.com/{repo}/actions/workflows/ci.yml" if repo else None,
@@ -143,7 +144,7 @@ def journey(project_id: int, db: Session = Depends(get_db)):
         )
         return result
     try:
-        gh = GitHubService()
+        gh = project_service(db, project_id)
         prefix = f"https://github.com/{gh.repo}/pull/"
         number = project.repository_url.removeprefix(prefix)
         if not project.repository_url.startswith(prefix) or not re.fullmatch(r"\d+", number):

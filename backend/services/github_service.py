@@ -8,9 +8,9 @@ from backend.core.security import content_hash
 
 
 class GitHubService:
-    def __init__(self):
+    def __init__(self, repository=None, token=None):
         cfg = settings()
-        token = cfg.github_token
+        token = token or cfg.github_token
         if not token and cfg.github_auth_mode == "cli":
             try:
                 token = subprocess.run(
@@ -18,9 +18,10 @@ class GitHubService:
                 ).stdout.strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise HTTPException(503, "GitHub CLI login unavailable") from exc
-        if not token or not cfg.github_repository:
+        if not token or not (repository or cfg.github_repository):
             raise HTTPException(503, "Configure GITHUB_TOKEN (or explicit GITHUB_AUTH_MODE=cli) and GITHUB_REPOSITORY")
-        self.repo = cfg.github_repository
+        self.external_repository = bool(repository and repository.lower() != cfg.github_repository.lower())
+        self.repo = repository or cfg.github_repository
         self.client = httpx.Client(
             base_url=f"https://api.github.com/repos/{self.repo}/",
             headers={
@@ -37,7 +38,9 @@ class GitHubService:
         with operation("github"):
             response = self.client.request(
                 method,
-                path,
+                # GitHub repository metadata rejects a trailing slash. httpx
+                # appends one to base_url even for an empty relative path.
+                str(self.client.base_url).rstrip("/") if not path else path,
                 headers={
                     "X-Request-ID": request_id.get(),
                     "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
@@ -108,12 +111,13 @@ class GitHubService:
         tree_sha = self.request("GET", f"git/commits/{base}")["tree"]["sha"]
         existing_tree = self.request("GET", f"git/trees/{tree_sha}", params={"recursive": 1})["tree"]
         is_platform = any(entry["path"] == "backend/main.py" for entry in existing_tree)
-        if is_platform:
+        if is_platform or self.external_repository:
             prefix = f"generated_projects/{project.name}/"
             files = {prefix + path: source for path, source in project.files.items()}
-            files[".nexora/project.json"] = json.dumps(
-                {"path": prefix.rstrip("/"), "project_name": project.name, "project_id": project.id}
-            )
+            if is_platform:
+                files[".nexora/project.json"] = json.dumps(
+                    {"path": prefix.rstrip("/"), "project_name": project.name, "project_id": project.id}
+                )
         else:
             files = dict(project.files)
             # Trusted infrastructure is copied only to standalone app repositories.

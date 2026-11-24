@@ -52,6 +52,8 @@ def starter_files(template):
         "README.md",
         "pyproject.toml",
     }
+    if template == "fastapi-web":
+        allowed |= {"web/index.html", "web/assets/app.js", "web/assets/style.css"}
     return {path: (directory / path).read_text() for path in sorted(allowed)}
 
 
@@ -69,9 +71,9 @@ def routes(files):
                 and node.func.attr == "mount"
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value == "/metrics"
+                and node.args[0].value in {"/metrics", "/assets"}
             ):
-                found.add("GET /metrics")
+                found.add("GET " + node.args[0].value)
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)

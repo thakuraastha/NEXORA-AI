@@ -29,3 +29,19 @@ def client(monkeypatch):
         yield c
     app.dependency_overrides.clear()
     engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def unit_network_boundary(monkeypatch, request):
+    if request.node.get_closest_marker("integration"):
+        return
+    import httpx
+
+    def blocked(*args, **kwargs):
+        raise AssertionError("Unit test attempted an unmocked external network request")
+
+    async def blocked_async(*args, **kwargs):
+        raise AssertionError("Unit test attempted an unmocked external network request")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked_async)

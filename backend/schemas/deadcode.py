@@ -9,6 +9,7 @@ class ScanRequest(BaseModel):
     mode: Literal["workspace", "project", "upload", "github"] = "workspace"
     directory: str = Field(default="backend", max_length=300)
     project_id: int | None = None
+    connection_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     label: str = Field(default="uploaded-source", pattern=r"^[a-zA-Z0-9_-]{1,60}$")
     files: dict[str, str] = Field(default_factory=dict)
     branch: str = Field(default="main", pattern=r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,100}$")

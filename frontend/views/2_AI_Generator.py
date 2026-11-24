@@ -42,17 +42,23 @@ with assist:
             speed = observation.get("tokens_per_second")
             st.caption(
                 f"Observed coding microtask: {observation['passed_tasks']}/{observation['tasks']} passed"
-                + (f" · {duration}s · {speed} tokens/s" if duration is not None else " · rejected before runtime validation")
+                + (
+                    f" · {duration}s · {speed} tokens/s"
+                    if duration is not None
+                    else " · rejected before runtime validation"
+                )
             )
-            if observation['passed_tasks'] < observation['tasks']:
-                st.warning("This model failed the recorded microtask. Treat generated code as a candidate; independent validation is required.")
+            if observation["passed_tasks"] < observation["tasks"]:
+                st.warning(
+                    "This model failed the recorded microtask. Treat generated code as a candidate; independent validation is required."
+                )
             st.caption(selected["benchmark_scope"])
         if selected.get("size_bytes"):
             st.caption(f"{selected.get('family', 'Local model')} · {selected['size_bytes'] / 1024**3:.1f} GB on disk")
     else:
         st.info("Start Ollama and install a model, then refresh. Your saved projects remain available below.")
     st.markdown(
-        """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A complete Python API candidate, tests, and deployment files. Runtime checks are required before release. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; tests/ &nbsp; Dockerfile &nbsp; README</code></div>""",
+        """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A complete browser-app or Python API candidate, tests, and deployment files. Runtime checks are required before release. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; web/ &nbsp; tests/ &nbsp; deployment recipe &nbsp; README</code></div>""",
         unsafe_allow_html=True,
     )
     with st.expander("About model choices"):
@@ -62,7 +68,9 @@ with assist:
         st.caption("Hosted providers are not enabled in this workspace.")
 with config:
     st.subheader("What would you like to build?")
-    st.caption("Start with an idea")
+    st.caption(
+        "Describe the app domain, pages, user actions, data and acceptance examples. Browser apps can combine a UI with Python APIs; other framework/native runtimes require a supported profile."
+    )
     ideas = st.columns(3)
     for col, label, selected_template, example in [
         (
@@ -98,8 +106,9 @@ with config:
         name = st.text_input("Project name", "task-manager", key="generate.name", max_chars=62, persist_state="session")
         template = st.selectbox(
             "Template",
-            ["fastapi-tasks", "fastapi-notes", "fastapi-hello"],
+            ["fastapi-web", "fastapi-tasks", "fastapi-notes", "fastapi-hello"],
             format_func=lambda value: {
+                "fastapi-web": "Browser app · HTML/CSS/JavaScript + Python API",
                 "fastapi-tasks": "Task manager · organize and track",
                 "fastapi-notes": "Notes app · capture and search",
                 "fastapi-hello": "Simple API · start with the basics",

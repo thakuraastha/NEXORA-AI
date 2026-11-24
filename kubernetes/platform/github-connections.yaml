@@ -1,0 +1,20 @@
+# Initialize once; stored tokens must never be committed to manifests or SQLite.
+apiVersion: v1
+kind: Secret
+metadata: {name: nexora-github-connections, namespace: nexora}
+type: Opaque
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-github-credential-store, namespace: nexora}
+rules:
+- apiGroups: ['']
+  resources: [secrets]
+  resourceNames: [nexora-github-connections]
+  verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-github-credential-store, namespace: nexora}
+subjects: [{kind: ServiceAccount, name: nexora-deployer, namespace: nexora}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-github-credential-store}

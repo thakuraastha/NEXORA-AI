@@ -26,7 +26,9 @@ router = APIRouter(tags=["Connected project workflow"])
 class ScopeFeature(BaseModel):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,50}$")
     description: str = Field(min_length=1, max_length=1000)
-    routes: list[Annotated[str, Field(pattern=r"^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) /[^\s]*$")]] = Field(max_length=20)
+    routes: list[Annotated[str, Field(pattern=r"^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) /[^\s]*$")]] = Field(
+        max_length=20
+    )
 
 
 class ScopePlan(BaseModel):
@@ -40,8 +42,8 @@ class ModelHttpExample(BaseModel):
     method: str = Field(pattern=r"^(GET|POST|PUT|PATCH|DELETE)$")
     path: str
     status: int
-    request_json: str = Field(default="", max_length=4000)
-    expected_json: str = Field(default="", max_length=4000)
+    request_json: dict | None = None
+    expected_json: dict | None = None
 
 
 class ModelRoute(BaseModel):
@@ -77,6 +79,7 @@ def ask_model(instruction, data, schema, model_name):
 def plan(body: GenerateRequest, db: Session = Depends(get_db)):
     started = time.perf_counter()
     files = starter_files(body.template)
+    browser_app = body.template == "fastapi-web"
     context = scoped_context(files, body.prompt)
     if body.strategy == "starter":
         proposal = ScopePlan(
@@ -97,16 +100,23 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
         if body.model:
             validate_model(body.model)
         raw = ask_model(
-            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as objects with method (uppercase HTTP verb) and path (literal /path with {item_id} where needed). For example a route object with method GET and path /salute. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be JSON-encoded object strings, or an empty string if unspecified. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. Do not imply a web frontend is included. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
-            {"request": body.prompt, "retrieved_starter_context": context},
+            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as objects with method (uppercase HTTP verb) and path (literal /path with {item_id} where needed). For example a route object with method GET and path /salute. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be actual JSON objects, or null if unspecified. Never encode an object inside a string. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. For the fastapi-web profile a complete HTML/CSS/JavaScript browser UI is included; for API profiles do not imply a frontend is included. Native mobile, desktop applications and framework-specific Java/React/Swift requests require another supported execution profile; state those limitations instead of promising the wrong stack. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
+            {"request": body.prompt, "browser_app": browser_app, "retrieved_starter_context": context},
             ModelScopePlan.model_json_schema(),
             body.model,
         )
-        for feature in raw.get("requirements", []) + raw.get("proposed_additions", []):
-            feature["routes"] = [
-                route["method"] + " " + route["path"] if isinstance(route, dict) else route
-                for route in feature.get("routes", [])
-            ]
+        for prefix, items in [
+            ("requirement", raw.get("requirements", [])),
+            ("addition", raw.get("proposed_additions", [])),
+        ]:
+            for index, feature in enumerate(items, 1):
+                # Model identifiers are display metadata, never approval authority.
+                # Replace them before validating the public server-owned schema.
+                feature["id"] = f"{prefix}-{index}"
+                feature["routes"] = [
+                    route["method"] + " " + route["path"] if isinstance(route, dict) else route
+                    for route in feature.get("routes", [])
+                ]
         for example in raw.get("acceptance_checks", []):
             for field in ["request_json", "expected_json"]:
                 if isinstance(example.get(field), str):
@@ -300,13 +310,22 @@ def verify_project_release(gh, project, sha):
     entries = tree.get("tree", [])
     platform = any(entry["path"] == "backend/main.py" for entry in entries)
     prefix = f"generated_projects/{project.name}/" if platform else ""
-    candidates = {entry["path"][len(prefix):]: entry for entry in entries if entry["path"].startswith(prefix) and entry["type"] != "tree"}
+    candidates = {
+        entry["path"][len(prefix) :]: entry
+        for entry in entries
+        if entry["path"].startswith(prefix) and entry["type"] != "tree"
+    }
     if platform and set(candidates) != set(project.files):
         raise HTTPException(409, "Merged project file set differs from the reviewed source; revalidate it")
     for path, source in project.files.items():
         entry = candidates.get(path)
         expected = source.encode()
-        if not entry or entry.get("type") != "blob" or entry.get("mode") != "100644" or entry.get("size") != len(expected):
+        if (
+            not entry
+            or entry.get("type") != "blob"
+            or entry.get("mode") != "100644"
+            or entry.get("size") != len(expected)
+        ):
             raise HTTPException(409, "Merged source metadata differs from the reviewed project; revalidate it")
         blob = gh.request("GET", "git/blobs/" + entry["sha"])
         if blob.get("encoding") != "base64":
@@ -318,7 +337,9 @@ def verify_project_release(gh, project, sha):
         if hashlib.sha256(remote).digest() != hashlib.sha256(expected).digest():
             raise HTTPException(409, "Merged source differs from the approved runtime-tested version; revalidate it")
     if platform:
-        selector = next((entry for entry in entries if entry["path"] == ".nexora/project.json" and entry["type"] == "blob"), None)
+        selector = next(
+            (entry for entry in entries if entry["path"] == ".nexora/project.json" and entry["type"] == "blob"), None
+        )
         if not selector:
             raise HTTPException(409, "Merged CI application selector is missing")
         blob = gh.request("GET", "git/blobs/" + selector["sha"])

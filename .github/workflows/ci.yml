@@ -61,10 +61,21 @@ jobs:
           for arch in amd64 arm64; do
             docker buildx build --platform "linux/$arch" --load -t "$IMAGE-$arch" "$APP_ROOT"
           done
+      - name: Check browser JavaScript without executing it
+        run: |
+          set -euo pipefail
+          if [ -d "$APP_ROOT/web" ]; then
+            while IFS= read -r -d '' file; do
+              docker run --rm -i --network=none --read-only --cap-drop ALL --security-opt no-new-privileges \
+                node:24-bookworm-slim@sha256:221646a62126710eec41d5acdb3e220ce1f16fa0a5ae223ebe339853a78b4824 \
+                node --check --input-type=module < "$file"
+            done < <(find "$APP_ROOT/web" -type f -name '*.js' -print0)
+          fi
       - name: Verify container health
         env:
           IMAGE: ${{ steps.image.outputs.tag }}
         run: |
+          set -euo pipefail
           for arch in amd64 arm64; do
           id=$(docker run -d --memory=256m --cpus=1 --pids-limit=64 --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m --cap-drop ALL --security-opt no-new-privileges "$IMAGE-$arch")
           trap 'docker logs "$id"; docker rm -f "$id"' EXIT
@@ -77,6 +88,12 @@ jobs:
             sleep 1
           done
           test "$healthy" = true
+          if [ -f "$APP_ROOT/NEXORA_SCOPE.json" ]; then
+            checks=$(python -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["approved_scope"].get("acceptance_checks", [])))' "$APP_ROOT/NEXORA_SCOPE.json")
+          else
+            checks='[]'
+          fi
+          docker exec -i -e "NEXORA_APPROVED_CHECKS=$checks" "$id" python - < scripts/container_smoke.py
           docker rm -f "$id"
           trap - EXIT
           done

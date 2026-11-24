@@ -48,8 +48,14 @@ def run_scan(identifier, factory):
             db.commit()
 
     try:
+        github_service = None
+        if config["mode"] == "github" and config.get("connection_id"):
+            from backend.services.github_connections import service
+
+            with factory() as db:
+                github_service = service(db, config["connection_id"])
         ingestion = time.monotonic()
-        with inputs(config, project_files) as (files, provenance):
+        with inputs(config, project_files, github_service=github_service) as (files, provenance):
             # Saved projects include support files; only Python files enter this adapter.
             from .ingestion import EXCLUDE
 

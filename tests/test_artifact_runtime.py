@@ -8,7 +8,7 @@ from backend.services.artifact_validation import validate_runtime
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.parametrize("template", ["fastapi-hello", "fastapi-tasks", "fastapi-notes"])
+@pytest.mark.parametrize("template", ["fastapi-hello", "fastapi-tasks", "fastapi-notes", "fastapi-web"])
 def test_trusted_artifact_starts_in_kubernetes_job(template):
     result = validate_runtime(starter_files(template))
     assert result["status"] == "passed", result
@@ -68,3 +68,11 @@ def test_job_cannot_read_cluster_token_or_reach_model_service():
     result = validate_runtime(files)
     assert result['status'] == 'passed', result
     assert result['executor'] == 'kubernetes'
+
+
+def test_broken_browser_javascript_is_rejected_in_kubernetes():
+    files = starter_files("fastapi-web")
+    files["web/assets/app.js"] = "const broken = ;"
+    result = validate_runtime(files)
+    assert result["status"] == "failed", result
+    assert "JavaScript syntax failed" in result["output"]

@@ -13,6 +13,7 @@ pages = {
         st.Page("views/3_AST_Review.py", title="Code review", icon=":material/code:", url_path="AST_Review"),
     ],
     "DELIVERY": [
+        st.Page("views/11_GitHub_Workspace.py", title="GitHub workspace", icon=":material/folder_data:", url_path="GitHub_Workspace"),
         st.Page("views/4_CI_CD.py", title="Releases", icon=":material/rocket_launch:", url_path="CI_CD"),
         st.Page("views/5_Kubernetes.py", title="Deployments", icon=":material/deployed_code:", url_path="Kubernetes"),
     ],

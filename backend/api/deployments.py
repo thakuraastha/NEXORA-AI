@@ -67,7 +67,9 @@ def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
 
     project = fetch(db, body.project_id)
     require_runtime(db, project)
-    gh = GitHubService()
+    from backend.services.github_connections import project_service
+
+    gh = project_service(db, body.project_id)
     gh.verify_image(body.image)
     verify_project_release(gh, project, body.image.rsplit(":", 1)[1])
     kube = KubernetesService(write=True)

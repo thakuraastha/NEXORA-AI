@@ -183,6 +183,7 @@ def setup(title):
                 st.caption(access["actor"] + " · " + access["role"])
             else:
                 st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
+            st.caption("Workspace tokens unlock NEXORA. GitHub tokens belong in GitHub workspace, not this field.")
             st.caption("Backend: " + BASE)
 
 

@@ -12,6 +12,13 @@ from backend.core.security import safe_path, content_hash, redact
 
 HARNESS = r"""
 import json, subprocess, sys, time, urllib.request
+from pathlib import Path
+from html.parser import HTMLParser
+for source in sorted(Path('web').rglob('*.js')) if Path('web').is_dir() else []:
+    checked = subprocess.run(['node', '--check', '--input-type=module'], input=source.read_text(), capture_output=True, text=True, timeout=8)
+    if checked.returncode:
+        print('Browser JavaScript syntax failed: ' + str(source) + '\n' + checked.stderr[-2000:], flush=True)
+        sys.exit(1)
 tests = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider'], capture_output=True, text=True, timeout=50)
 print(tests.stdout[-10000:] + tests.stderr[-2000:], flush=True)
 if tests.returncode: sys.exit(1)
@@ -30,6 +37,21 @@ try:
             if server.poll() is not None: raise RuntimeError('Application process exited')
             time.sleep(.1)
     else: raise RuntimeError('Application startup timed out')
+    if Path('web/index.html').is_file():
+        with urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3) as response:
+            assert response.status == 200 and 'text/html' in response.headers.get('Content-Type', '')
+            page = response.read().decode()
+        class Assets(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                values = dict(attrs)
+                if tag in {'script', 'link', 'img', 'source'}:
+                    reference = values.get('src') or values.get('href')
+                    if reference:
+                        assert reference.startswith('/assets/') and '..' not in reference and not reference.startswith('//'), 'External or escaped browser asset'
+                        with urllib.request.urlopen('http://127.0.0.1:8080' + reference, timeout=3) as response:
+                            assert response.status == 200 and response.read(), 'Missing browser asset'
+        Assets().feed(page)
+        print('NEXORA_WEB_ASSETS_PASSED', flush=True)
     cases = json.loads(sys.argv[1])
     for case in cases:
         import urllib.error

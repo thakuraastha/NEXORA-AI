@@ -17,7 +17,9 @@ if not record:
     st.stop()
 p = record["project"]
 version = p["content_hash"]
-source_tab, assistant_tab, dead_tab = st.tabs(["Source & validation", "Developer assistant", "Dead-code review"])
+source_tab, assistant_tab, dead_tab, github_tab = st.tabs(
+    ["Source & validation", "Developer assistant", "Dead-code review", "GitHub changes"]
+)
 with source_tab:
     st.caption("Original request")
     st.write(p["prompt"])
@@ -183,3 +185,6 @@ with dead_tab:
         runpy.run_path(str(Path(__file__).with_name("10_Dead_Code.py")))
     finally:
         st.session_state.pop("review.embedded.project", None)
+
+with github_tab:
+    runpy.run_path(str(Path(__file__).with_name("11_GitHub_Workspace.py")), init_globals={"EMBEDDED_PROJECT": pid})

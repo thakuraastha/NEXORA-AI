@@ -1,6 +1,6 @@
 # Connected project workflow
 
-NEXORA currently generates Python 3.13 FastAPI APIs, with application modules, tests,
+NEXORA generates Python 3.13 FastAPI APIs and browser apps with local HTML/CSS/JavaScript, application modules and tests,
 pinned dependencies, Dockerfile, README and a scope manifest. It does not generate
 arbitrary frontend frameworks or silently install model-selected dependencies.
 
@@ -11,8 +11,8 @@ arbitrary frontend frameworks or silently install model-selected dependencies.
 2. The durable job saves files and static findings and queues a project dead-code
    scan. Open the result; the active project follows same-tab links into **Code review**,
    **Releases**, and **Monitoring**. URLs retain project IDs across browser refreshes.
-3. **Code review** contains Source & validation, Developer assistant and Dead-code
-   review. Download a complete ZIP here or in Create app. The API also provides
+3. **Code review** contains Source & validation, Developer assistant, Dead-code
+   review and GitHub changes. Download a complete ZIP here or in Create app. The API also provides
    `GET /api/projects/{id}/bundle`, including a source hash header.
 4. Review the source against the approved requirements. Static/security checks must
    pass before source approval. Explicitly authorize isolated execution to run tests
@@ -30,7 +30,8 @@ arbitrary frontend frameworks or silently install model-selected dependencies.
 Candidates are uncertain static findings, not proof a function is unused. Confirm
 selected candidates, generate a deterministic removal diff, inspect it, then approve
 applying that exact diff to the saved generated project. Workspace and uploaded scans
-cannot mutate host or remote source. Applying invalidates prior approvals, runtime
+cannot mutate host source. Named private GitHub scans can propose an exact removal
+diff for a separately approved branch and PR; they never merge the default branch. Applying invalidates prior approvals, runtime
 results and the old source-PR link. Review and validate the changed project, then
 explicitly publish it using the Code review GitHub controls. GitHub publication opens
 an auditable PR; it never auto-merges into the default branch. Replayed, stale or
@@ -81,7 +82,11 @@ workspace backup flow before upgrades. Credentials remain in ignored .env/runtim
 configuration. The shared workspace still requires local access controls; this change
 does not introduce multi-tenant project isolation.
 
-## Verification on 24 November 2026
+## Historical verification before Kubernetes migration
+
+The following records an earlier environment, not the current Kubernetes topology.
+
+### 24 November 2026
 
 The non-integration suite passed 141 tests. A subsequent targeted run passed 47 tests,
 including one new regression for parser-derived assistant facts (142 distinct unit/UI
@@ -103,3 +108,7 @@ function facts. GitHub and release approval boundaries were regression-tested wi
 explicitly mocked external services; no generated application PR was published and
 no Kubernetes release was approved during this verification. Cluster monitoring
 services were stopped, and the UI displayed unavailable metric states.
+
+## Current development verification
+
+The browser profile adds local asset connectivity and independent JavaScript syntax checks. Eight real restricted Kubernetes runtime integration checks passed. Private repository connections store explicit tokens only in a named Kubernetes Secret; connection metadata, exact base commits and human-approved PR proposals are durable in SQLite. See [Access guide](ACCESS_GUIDE.md), [technical guide](NEXORA_TECHNICAL_GUIDE.md), and [observed results](OBSERVED_RESULTS.md).
