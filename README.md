@@ -4,6 +4,15 @@ Build Smarter. Deploy Faster. Recover Intelligently.
 
 An intermediate-level academic modular monolith: a Streamlit dashboard calls a FastAPI backend that stores projects and operational records in SQLite. Generate, review, publish, test, deploy, monitor, diagnose and recover using real integrations.
 
+## Current verified runtime
+
+As of 24 November 2026, the active installation runs NEXORA, Ollama, generated-code
+validation and monitoring in **K3s with containerd**, using Lima on this Mac. Start
+loopback access with `.venv/bin/python -m scripts.kubernetes_runtime start` and open
+http://127.0.0.1:8501. See [observed verification and recovery](docs/KUBERNETES_VERIFICATION.md)
+for Table V, actual model results and runtime boundaries. Older Compose/Minikube
+sections below describe alternative historical setups, not the active installation.
+
 ## Problem and objectives
 Developers often inspect generation, source quality, CI, cluster health and failure logs in separate tools. NEXORA AI connects these steps while keeping human review and deterministic deployment decisions explicit. Its goal is an understandable, reproducible local DevOps demonstration, without paid cloud services.
 

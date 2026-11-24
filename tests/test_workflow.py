@@ -189,10 +189,28 @@ def test_release_must_belong_to_current_project(client, artifact):
         approved_hash=output["content_hash"],
         repository_url="https://github.com/test/repo/pull/4",
     )
-    gh = SimpleNamespace(repo="test/repo", request=lambda *a: {"merged": True, "merge_commit_sha": "a" * 40})
+    import base64
+    entries = [{"path": path, "type": "blob", "mode": "100644", "size": len(source.encode()), "sha": str(index)} for index, (path, source) in enumerate(project.files.items())]
+    blobs = {str(index): source for index, source in enumerate(project.files.values())}
+    def request(method, path, **kwargs):
+        if path.startswith("pulls/"):
+            return {"merged": True, "merge_commit_sha": "a" * 40}
+        if path.startswith("git/commits/"):
+            return {"tree": {"sha": "tree"}}
+        if path.startswith("git/trees/"):
+            return {"tree": entries, "truncated": False}
+        return {"encoding": "base64", "content": base64.b64encode(blobs[path.rsplit("/", 1)[1]].encode()).decode()}
+    gh = SimpleNamespace(repo="test/repo", request=request)
     verify_project_release(gh, project, "a" * 40)
     with pytest.raises(HTTPException):
         verify_project_release(gh, project, "b" * 40)
+    # Same PR and SHA cannot authorize remotely changed source, even if its
+    # encoded length still matches the original metadata.
+    blobs["0"] = "x" * len(blobs["0"])
+    with pytest.raises(HTTPException) as changed:
+        verify_project_release(gh, project, "a" * 40)
+    assert changed.value.status_code == 409
+
 
 
 def test_optional_additions_need_developer_opt_in(client, monkeypatch):
@@ -200,7 +218,7 @@ def test_optional_additions_need_developer_opt_in(client, monkeypatch):
     monkeypatch.setattr(
         "backend.api.workflow.complete_json",
         lambda *a, **kw: {
-            "requirements": [{"id": "duplicate", "description": "Requested greeting", "routes": ["GET /greet"]}],
+            "requirements": [{"id": "duplicate", "description": "Requested greeting", "routes": [{"method": "GET", "path": "/greet"}]}],
             "proposed_additions": [
                 {"id": "duplicate", "description": "Optional extra endpoint", "routes": ["GET /extra"]}
             ],
@@ -296,3 +314,16 @@ def test_scope_rejects_routes_without_explicit_method():
     with pytest.raises(ValidationError):
         ScopeFeature(id="feature", description="Greeting", routes=["/salute"])
     assert ScopeFeature(id="feature", description="Greeting", routes=["GET /salute"]).routes == ["GET /salute"]
+
+
+def test_direct_release_cannot_bypass_project_runtime_gate(client, artifact, monkeypatch):
+    output, _ = artifact
+    image = "ghcr.io/example/repo:" + "a" * 40
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Release must stop before external calls or cluster mutation")
+    monkeypatch.setattr("backend.api.deployments.GitHubService", forbidden)
+    monkeypatch.setattr("backend.api.deployments.deploy", forbidden)
+    assert client.post("/api/deployments/nexora-app/release", json={"image": image}, headers=AUTH).status_code == 409
+    result = client.post("/api/deployments/nexora-app/release", json={"image": image, "project_id": output["project_id"]}, headers=AUTH)
+    assert result.status_code == 409
+    assert "isolated tests" in result.json()["detail"]

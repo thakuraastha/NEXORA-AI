@@ -79,12 +79,19 @@ async def collect(range_seconds=0, project_id=None):
             values.clear()
             failures.clear()
             await asyncio.gather(*(query(name, expression) for name, expression in scoped_queries.items()))
+    from urllib.parse import urlencode
+
+    grafana_url = settings().grafana_url
+    if project_id is not None:
+        grafana_url += ("&" if "?" in grafana_url else "?") + urlencode(
+            {"var-namespace": settings().kube_namespace, "var-service": f"project-{project_id}-preview"}
+        )
     return {
         "status": "partial" if failures else "connected",
         "metrics": values,
         "failures": failures,
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
-        "grafana_url": settings().grafana_url,
+        "grafana_url": grafana_url,
         "note": "Empty series mean no matching data; they are not zero values.",
         "scope": {
             "project_id": project_id,

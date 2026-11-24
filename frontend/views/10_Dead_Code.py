@@ -115,7 +115,7 @@ st.query_params["scan_id"] = selected
 scan = api("GET", f"/api/dead-code/scans/{selected}")
 if not scan:
     st.stop()
-st.caption("Analysis version: Python graph v1 · " + scan["source_key"])
+st.caption("Analysis version: " + scan.get("analyzer_version", "not recorded") + " · " + scan["source_key"])
 if scan["status"] in {"queued", "running"}:
 
     @st.fragment(run_every="2s")

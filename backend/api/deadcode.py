@@ -45,6 +45,7 @@ def finding_or_404(db, identifier):
 def scan_view(scan):
     return {
         "id": scan.id,
+        "analyzer_version": scan.analysis.get("analyzer_version", "not recorded"),
         "source_key": scan.source_key,
         "status": scan.status,
         "progress": scan.progress,

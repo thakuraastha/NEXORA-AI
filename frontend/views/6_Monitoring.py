@@ -71,13 +71,14 @@ if result is not None:
     for metric, message in result.get("failures", {}).items():
         st.warning(f"{metric}: {message}")
     st.caption(result["note"])
+    history_key = "monitor.history." + str(active["id"] if active else "all")
     if st.button("Load last 30 minutes"):
         from client import api
 
-        st.session_state["monitor.history"] = api(
+        st.session_state[history_key] = api(
             "GET", "/api/monitoring/history" + ("?project_id=" + str(active["id"]) if active else "")
         )
-    history = st.session_state.get("monitor.history")
+    history = st.session_state.get(history_key)
     if history:
         import pandas as pd
 

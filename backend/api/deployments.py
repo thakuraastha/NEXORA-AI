@@ -60,10 +60,21 @@ def undo(name: str, body: RollbackRequest, db: Session = Depends(get_db)):
 
 @router.post("/api/deployments/{name}/release", dependencies=[Depends(admin)])
 def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
-    if body.project_id is not None:
-        fetch(db, body.project_id)
-    GitHubService().verify_image(body.image)
-    result = external(lambda: deploy(KubernetesService(write=True), name, body.image, db, body.project_id))
+    if body.project_id is None:
+        raise HTTPException(409, "Select a reviewed project before authorizing a direct release")
+    from backend.api.workflow import require_runtime, verify_project_release
+    from backend.services.preflight_service import preflight
+
+    project = fetch(db, body.project_id)
+    require_runtime(db, project)
+    gh = GitHubService()
+    gh.verify_image(body.image)
+    verify_project_release(gh, project, body.image.rsplit(":", 1)[1])
+    kube = KubernetesService(write=True)
+    checks = preflight(gh, kube, name, body.image)
+    if not checks["passed"]:
+        raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
+    result = external(lambda: deploy(kube, name, body.image, db, body.project_id))
     if result["status"] == "deployment_failed":
         raise HTTPException(502, detail=result)
     return result

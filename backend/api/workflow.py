@@ -5,7 +5,7 @@ import time
 import uuid
 import zipfile
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool
@@ -44,8 +44,21 @@ class ModelHttpExample(BaseModel):
     expected_json: str = Field(default="", max_length=4000)
 
 
+class ModelRoute(BaseModel):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
+    path: str = Field(pattern=r"^/[^\s]*$", max_length=200)
+
+
+class ModelScopeFeature(BaseModel):
+    id: str
+    description: str
+    routes: list[ModelRoute] = Field(max_length=20)
+
+
 class ModelScopePlan(ScopePlan):
-    # Strings avoid unrestricted JSON-object grammars unsupported by some Ollama versions.
+    # Enum method fields avoid relying on model adherence to string patterns.
+    requirements: list[ModelScopeFeature] = Field(min_length=1, max_length=20)
+    proposed_additions: list[ModelScopeFeature] = Field(max_length=10)
     acceptance_checks: list[ModelHttpExample] = Field(default_factory=list, max_length=20)
 
 
@@ -84,11 +97,16 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
         if body.model:
             validate_model(body.model)
         raw = ask_model(
-            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists literal METHOD /path routes with {item_id} where needed. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be JSON-encoded object strings, or an empty string if unspecified. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. Do not imply a web frontend is included. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
+            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as objects with method (uppercase HTTP verb) and path (literal /path with {item_id} where needed). For example a route object with method GET and path /salute. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be JSON-encoded object strings, or an empty string if unspecified. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. Do not imply a web frontend is included. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
             {"request": body.prompt, "retrieved_starter_context": context},
             ModelScopePlan.model_json_schema(),
             body.model,
         )
+        for feature in raw.get("requirements", []) + raw.get("proposed_additions", []):
+            feature["routes"] = [
+                route["method"] + " " + route["path"] if isinstance(route, dict) else route
+                for route in feature.get("routes", [])
+            ]
         for example in raw.get("acceptance_checks", []):
             for field in ["request_json", "expected_json"]:
                 if isinstance(example.get(field), str):
@@ -270,6 +288,46 @@ def verify_project_release(gh, project, sha):
     pr = gh.request("GET", f"pulls/{number}")
     if not pr.get("merged") or pr.get("merge_commit_sha") != sha:
         raise HTTPException(409, "Selected image is not the merged release of this project")
+    # A PR may have changed remotely after local publication. Verify the merged
+    # files, not just its merge SHA, against the locally approved/tested version.
+    import base64
+    import hashlib
+
+    commit = gh.request("GET", f"git/commits/{sha}")
+    tree = gh.request("GET", "git/trees/" + commit["tree"]["sha"], params={"recursive": 1})
+    if tree.get("truncated"):
+        raise HTTPException(409, "Merged source tree is incomplete; release verification cannot proceed")
+    entries = tree.get("tree", [])
+    platform = any(entry["path"] == "backend/main.py" for entry in entries)
+    prefix = f"generated_projects/{project.name}/" if platform else ""
+    candidates = {entry["path"][len(prefix):]: entry for entry in entries if entry["path"].startswith(prefix) and entry["type"] != "tree"}
+    if platform and set(candidates) != set(project.files):
+        raise HTTPException(409, "Merged project file set differs from the reviewed source; revalidate it")
+    for path, source in project.files.items():
+        entry = candidates.get(path)
+        expected = source.encode()
+        if not entry or entry.get("type") != "blob" or entry.get("mode") != "100644" or entry.get("size") != len(expected):
+            raise HTTPException(409, "Merged source metadata differs from the reviewed project; revalidate it")
+        blob = gh.request("GET", "git/blobs/" + entry["sha"])
+        if blob.get("encoding") != "base64":
+            raise HTTPException(409, "Cannot verify merged source encoding")
+        try:
+            remote = base64.b64decode("".join(blob["content"].split()), validate=True)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, "Cannot decode merged source") from exc
+        if hashlib.sha256(remote).digest() != hashlib.sha256(expected).digest():
+            raise HTTPException(409, "Merged source differs from the approved runtime-tested version; revalidate it")
+    if platform:
+        selector = next((entry for entry in entries if entry["path"] == ".nexora/project.json" and entry["type"] == "blob"), None)
+        if not selector:
+            raise HTTPException(409, "Merged CI application selector is missing")
+        blob = gh.request("GET", "git/blobs/" + selector["sha"])
+        try:
+            selected = json.loads(base64.b64decode(blob["content"]))
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, "Merged CI application selector is unreadable") from exc
+        if selected.get("path") != prefix.rstrip("/") or selected.get("project_id") != project.id:
+            raise HTTPException(409, "Merged CI selector does not target this reviewed project")
 
 
 class ChatRequest(BaseModel):
