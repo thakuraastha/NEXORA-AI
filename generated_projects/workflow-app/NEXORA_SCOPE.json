@@ -1,0 +1,66 @@
+{
+  "request": "Create a task management API",
+  "approved_scope": {
+    "plan_id": "66cc4407760041ea93023dd949368d8a",
+    "features": [
+      {
+        "id": "requirement-1",
+        "description": "Unmodified trusted starter only: fastapi-tasks",
+        "routes": [
+          "DELETE /tasks/{item_id}",
+          "GET /",
+          "GET /health",
+          "GET /metrics",
+          "GET /tasks",
+          "POST /tasks",
+          "PUT /tasks/{item_id}"
+        ]
+      }
+    ],
+    "limitations": [
+      "Starter mode does not customize the code to arbitrary prompt requirements.",
+      "CRUD starters use process memory; persistence and authentication require a custom scope."
+    ],
+    "references": [
+      {
+        "id": "app/main.py:1",
+        "path": "app/main.py",
+        "line": 1,
+        "excerpt": "from fastapi import HTTPException\nfrom pydantic import BaseModel, Field\nfrom fastapi import FastAPI\nfrom prometheus_client import Counter, Histogram, make_asgi_app\nfrom time import perf_counter\n\napp = FastAPI(title=\"NEXORA AI Generated API\")\nREQUESTS = Counter(\"http_requests_total\", \"HTTP requests\", [\"method\", \"path\", \"status\"])\nLATENCY = Histogram(\"http_request_duration_seconds\", \"Request latency\", [\"method\", \"path\"])\napp.mount(\"/metrics\", make_asgi_app())\n\n@app.middleware(\"http\")\nasync def metrics(request, call_next):\n    \"\"\"Measure bounded route labels and HTTP status.\"\"\"\n    start = perf_counter()\n    response = await call_next(request)\n    route = request.scope.get(\"route\")\n    path = getattr(route, \"path\", \"unmatched\")\n    REQUESTS.labels(request.method, path, str(response.status_code)).inc()\n    LATENCY.labels(request.method, path).observe(perf_counter() - start)\n    return response\n\n@app.get(\"/health\")\ndef health():\n    \"\"\"Return application readiness.\"\"\"\n    return {\"status\": \"ok\"}\n\n@app.get(\"/\")\ndef root():\n    \"\"\"Greet the caller.\"\"\"\n    return {\"message\": \"Hello from NEXORA AI\"}\n\n\nclass Item(BaseModel):\n    \"\"\"Validated input record.\"\"\"\n    title: str = Field(min_length=1, max_length=200)\n    content: str = Field(default=\"\", max_length=5000)\n\nitems: dict[int, dict] = {}\nnext_id = 1\n\n@app.post(\"/tasks\", status_code=201)\ndef create_item(item: Item):\n    \"\"\"Create a record in this demo process's memory.\"\"\"\n    global next_id\n    item_id = next_id\n    next_id += 1\n    items[item_id] = {\"id\": item_id, **item.model_dump()}\n    return items[item_id]\n\n@app.get(\"/tasks\")\ndef list_items():\n    \"\"\"List records held by this process.\"\"\"\n    return list(items.values())\n\n@app.put(\"/tasks/{item_id}\")\ndef update_item(item_id: int, item: Item):\n    \"\"\"Replace an existing record.\"\"\"\n    if item_id not in items:\n        raise HTTPException(404, \"Record not found\")\n    items[item_id] = {\"id\": item_id, **item.model_dump()}\n    return items[item_id]\n\n@app.delete(\"/tasks/{item_id}\", status_code=204)\ndef delete_item(item_id: int):"
+      },
+      {
+        "id": "app/main.py:56",
+        "path": "app/main.py",
+        "line": 56,
+        "excerpt": "@app.put(\"/tasks/{item_id}\")\ndef update_item(item_id: int, item: Item):\n    \"\"\"Replace an existing record.\"\"\"\n    if item_id not in items:\n        raise HTTPException(404, \"Record not found\")\n    items[item_id] = {\"id\": item_id, **item.model_dump()}\n    return items[item_id]\n\n@app.delete(\"/tasks/{item_id}\", status_code=204)\ndef delete_item(item_id: int):\n    \"\"\"Delete a record.\"\"\"\n    if item_id not in items:\n        raise HTTPException(404, \"Record not found\")\n    del items[item_id]"
+      },
+      {
+        "id": "tests/test_main.py:1",
+        "path": "tests/test_main.py",
+        "line": 1,
+        "excerpt": "from fastapi.testclient import TestClient\nfrom app.main import app\nclient = TestClient(app)\n\ndef test_health():\n    assert client.get(\"/health\").json() == {\"status\": \"ok\"}\n\ndef test_root():\n    assert client.get(\"/\").status_code == 200\n\ndef test_crud():\n    created = client.post(\"/tasks\", json={\"title\":\"Example\"})\n    assert created.status_code == 201\n    item_id = created.json()[\"id\"]\n    assert any(i[\"id\"] == item_id for i in client.get(\"/tasks\").json())\n    assert client.put(f\"/tasks/{item_id}\", json={\"title\":\"Updated\"}).json()[\"title\"] == \"Updated\"\n    assert client.delete(f\"/tasks/{item_id}\").status_code == 204\n    assert client.put(f\"/tasks/{item_id}\", json={\"title\":\"Missing\"}).status_code == 404\n    assert client.post(\"/tasks\", json={\"title\":\"\"}).status_code == 422"
+      },
+      {
+        "id": "Dockerfile:1",
+        "path": "Dockerfile",
+        "line": 1,
+        "excerpt": "FROM python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5\nRUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*\nWORKDIR /app\nCOPY requirements.txt .\nRUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home appuser && python -m pip uninstall -y pip && python -c \"import shutil, sysconfig; shutil.rmtree(sysconfig.get_path('stdlib') + '/ensurepip', ignore_errors=True)\"\nCOPY app ./app\nUSER 10001\nEXPOSE 8000\nCMD [\"uvicorn\", \"app.main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]"
+      },
+      {
+        "id": "README.md:1",
+        "path": "README.md",
+        "line": 1,
+        "excerpt": "# NEXORA AI \u2014 Tasks API\n\nHealth: `/health`; docs: `/docs`; metrics: `/metrics/`.\n\nRecords are stored in process memory. Use one replica for CRUD demos; data resets on restart. Add persistence before scaling."
+      },
+      {
+        "id": ".dockerignore:1",
+        "path": ".dockerignore",
+        "line": 1,
+        "excerpt": ".git\n.env\n__pycache__\n.venv"
+      }
+    ],
+    "approved_additions": [],
+    "acceptance_checks": []
+  },
+  "status": "requires human review and isolated runtime validation"
+}
