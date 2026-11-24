@@ -1,8 +1,11 @@
 """Discover installed local models without accepting user-supplied network endpoints."""
 
 import httpx
+import json
+from backend.core.config import ROOT
 from fastapi import HTTPException
 from backend.core.config import settings
+from backend.services.model_catalog import MODEL_GUIDANCE
 
 
 def installed_models():
@@ -12,6 +15,12 @@ def installed_models():
         response.raise_for_status()
         data = response.json()
         models = []
+        evidence_file = ROOT / "data/model-benchmarks.json"
+        try:
+            observed = json.loads(evidence_file.read_text())
+        except (OSError, ValueError):
+            observed = {}
+        evidence = {row["model"]: row for row in observed.get("rows", [])}
         for item in data.get("models", []):
             name = item.get("name")
             if isinstance(name, str) and name:
@@ -25,10 +34,24 @@ def installed_models():
                         "name": name,
                         "size_bytes": item.get("size", 0),
                         "family": item.get("details", {}).get("family", ""),
+                        "digest": item.get("digest"),
+                        "observed": {
+                            key: evidence.get(name, {}).get(key)
+                            for key in ["tasks", "passed_tasks", "generation_seconds", "tokens_per_second"]
+                        },
+                        "benchmark_scope": observed.get("scope", "No observed benchmark recorded"),
+                        **MODEL_GUIDANCE.get(
+                            name,
+                            {
+                                "profile": "Installed model",
+                                "reason": "No local recommendation or observed benchmark is recorded for this model.",
+                            },
+                        ),
                     }
                 )
         return {
             "provider": "ollama",
+            "runtime": "kubernetes" if __import__("os").getenv("KUBERNETES_SERVICE_HOST") else "local",
             "connected": True,
             "default_model": cfg.ollama_model,
             "models": sorted(models, key=lambda item: item["name"]),

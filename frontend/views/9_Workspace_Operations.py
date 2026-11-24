@@ -69,3 +69,38 @@ saved_logs = st.session_state.get("operations.logs")
 if saved_logs and saved_logs["id"] == trace:
     st.caption(saved_logs["message"])
     st.code("\n".join(saved_logs["lines"]) or "No matching lines in the recent log window", language="text")
+
+with st.expander("Observed ablation experiments — Table V"):
+    st.caption(
+        "Controlled, isolated Kubernetes experiments. These counts are not estimates of production failure probability."
+    )
+    if st.button("Load observed ablation report"):
+        st.session_state["operations.ablation"] = api("GET", "/api/experiments/latest")
+    observed = st.session_state.get("operations.ablation")
+    if observed and observed.get("status") == "observed":
+        st.caption("Run: " + observed["run_id"] + " · namespace: " + observed["namespace"])
+        st.dataframe(observed["table"], hide_index=True, width="stretch")
+        st.json(observed["definitions"])
+        import json
+
+        st.download_button(
+            "Download complete observed evidence",
+            json.dumps(observed, indent=2),
+            file_name="nexora-ablation-" + observed["run_id"] + ".json",
+            mime="application/json",
+        )
+    elif observed:
+        st.info(observed.get("detail", "No completed run is available."))
+
+with st.expander("Verified runtime topology and service links"):
+    if st.button("Refresh Kubernetes topology"):
+        st.session_state["operations.topology"] = api("GET", "/api/operations/topology")
+    topology = st.session_state.get("operations.topology")
+    if topology:
+        st.caption("Observed at " + topology["observed_at"] + " · " + topology["execution"])
+        st.dataframe(topology["components"], hide_index=True)
+        st.dataframe(topology["nodes"], hide_index=True)
+        if topology.get("cluster_error"):
+            st.warning(topology["cluster_error"])
+        for label, url in topology["links"].items():
+            st.link_button(label, url)

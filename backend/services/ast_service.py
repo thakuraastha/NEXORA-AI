@@ -30,7 +30,9 @@ def analyze(source, file_path="app/main.py", tools=True):
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             counts["functions"] += 1
-            if ast.get_docstring(node) is None:
+            if ast.get_docstring(node) is None and not (
+                file_path.startswith("tests/") and node.name.startswith("test_")
+            ):
                 issue(
                     node.lineno,
                     "docstring",
@@ -80,10 +82,12 @@ def analyze(source, file_path="app/main.py", tools=True):
                     data = json.loads(proc.stdout)
                     reports[name] = {"status": "completed", "exit_code": proc.returncode}
                     for item in data if key is None else data[key]:
+                        if key == "results" and file_path.startswith("tests/") and item.get("test_id") == "B101":
+                            continue
                         line = item["location"]["row"] if key is None else item["line_number"]
                         description = item["message"] if key is None else item["issue_text"]
                         severity = (
-                            "warning"
+                            ("error" if item.get("code", "").startswith(("F821", "F822", "F823", "E9")) else "warning")
                             if key is None
                             else ("error" if item["issue_severity"] in {"HIGH", "MEDIUM"} else "warning")
                         )

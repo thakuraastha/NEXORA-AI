@@ -19,6 +19,7 @@ def complete_json(instruction, data, schema=None, model_name=None):
         temperature=0,
         format=schema or "json",
         num_predict=4096,
+        keep_alive="15m",
         client_kwargs={
             "timeout": 180,
             "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},

@@ -11,6 +11,10 @@ class ProjectCreate(BaseModel):
 class GenerateRequest(ProjectCreate):
     model: str | None = Field(default=None, min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9._:/-]+$")
     prompt: str = Field(min_length=10, max_length=12000)
+    plan_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    approved_additions: list[str] = Field(default_factory=list, max_length=10)
+    scope_approved: StrictBool = False
+    strategy: str = Field(default="custom", pattern=r"^(custom|starter)$")
 
 
 class AnalyzeRequest(BaseModel):
@@ -60,3 +64,4 @@ class ProjectUpdate(BaseModel):
 class DeliveryApproval(BaseModel):
     commit_sha: str = Field(pattern=r"^[a-f0-9]{40}$")
     approved: StrictBool
+    project_id: int | None = None

@@ -91,19 +91,31 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
             raise HTTPException(409, "This delivery was already attempted; inspect its recorded result")
         gh = GitHubService()
         item = verify_delivery(gh, delivery_id, body.commit_sha)
+        if body.project_id is not None:
+            from backend.api.workflow import require_runtime, verify_project_release
+
+            project = fetch(db, body.project_id)
+            require_runtime(db, project)
+            verify_project_release(gh, project, body.commit_sha)
         from backend.services.preflight_service import preflight
 
         checks = preflight(gh, KubernetesService(write=True), "nexora-app", item["image"])
         if not checks["passed"]:
             raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
         row = PipelineRun(
-            github_run_id=key, commit_sha=body.commit_sha, image_reference=item["image"], status="locally_approved"
+            github_run_id=key,
+            commit_sha=body.commit_sha,
+            image_reference=item["image"],
+            status="locally_approved",
+            project_id=body.project_id,
         )
         db.add(row)
         db.commit()
         try:
             report(gh, delivery_id, "in_progress", "Local administrator approved exact tested image; verifying rollout")
-            result = external(lambda: deploy(KubernetesService(write=True), "nexora-app", item["image"], db))
+            result = external(
+                lambda: deploy(KubernetesService(write=True), "nexora-app", item["image"], db, body.project_id)
+            )
             from backend.models.tables import OperationReceipt
 
             db.merge(OperationReceipt(id=key, result=result))

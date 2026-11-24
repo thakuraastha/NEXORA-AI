@@ -102,7 +102,7 @@ if projects:
                 st.session_state["overview.notice"] = "Project details saved."
                 st.rerun()
         confirmed = st.checkbox(
-            "Delete this project and its source; retain unlinked operational history",
+            "Delete this project; scan snapshots and operational history remain",
             key=f"overview.delete.{selected_id}",
         )
         if st.button("Delete project", disabled=not (confirmed and authorized())):

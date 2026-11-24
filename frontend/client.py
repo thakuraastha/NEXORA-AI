@@ -157,11 +157,18 @@ def setup(title):
             unsafe_allow_html=True,
         )
         with st.expander("Workspace access", expanded=False):
+            if "workspace.token.input" not in st.session_state:
+                st.session_state["workspace.token.input"] = st.session_state.get("admin_token", "")
+
+            def remember_workspace_token():
+                st.session_state["admin_token"] = st.session_state.get("workspace.token.input", "")
+
             st.text_input(
                 "Workspace token",
                 type="password",
-                key="admin_token",
+                key="workspace.token.input",
                 persist_state="session",
+                on_change=remember_workspace_token,
                 help="Your local workspace token unlocks approvals and deployment actions.",
             )
             if st.button("Check workspace access"):
@@ -177,3 +184,49 @@ def setup(title):
             else:
                 st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
             st.caption("Backend: " + BASE)
+
+
+def activate_project(project_id):
+    st.session_state["active.project"] = int(project_id)
+    st.query_params["project_id"] = str(project_id)
+
+
+def project_flow(stage):
+    """One project identity shared by Create, Review, Release and Monitor URLs."""
+    projects = api("GET", "/api/projects") or []
+    choices = {p["id"]: p for p in projects if p.get("files")}
+    requested = st.query_params.get("project_id", st.session_state.get("active.project"))
+    try:
+        requested = int(requested)
+    except (TypeError, ValueError):
+        requested = None
+    if not choices:
+        steps(stage)
+        st.caption("Create an app to start a connected project journey.")
+        return None
+    current = requested if requested in choices else next(iter(choices))
+    # A URL explicitly selecting a project wins over a previous page widget value.
+    if st.session_state.get(f"workflow.url.{stage}") != requested and requested in choices:
+        st.session_state[f"workflow.project.{stage}"] = requested
+        st.session_state[f"workflow.url.{stage}"] = requested
+    if st.session_state.get(f"workflow.project.{stage}") not in choices:
+        st.session_state.pop(f"workflow.project.{stage}", None)
+    selected = st.selectbox(
+        "Active project",
+        list(choices),
+        index=list(choices).index(current),
+        format_func=lambda pid: f"{choices[pid]['name']} · {pid}",
+        key=f"workflow.project.{stage}",
+    )
+    activate_project(selected)
+    project = choices[selected]
+    st.caption(f"{project['name']} · source {project['content_hash'][:12]} · project selection follows each step")
+    links = [
+        ("Create app", "views/2_AI_Generator.py"),
+        ("Code review", "views/3_AST_Review.py"),
+        ("Releases", "views/4_CI_CD.py"),
+        ("Monitoring", "views/6_Monitoring.py"),
+    ]
+    for index, (col, (label, path)) in enumerate(zip(st.columns(4), links)):
+        col.page_link(path, label=f"{index + 1:02} {label}", query_params={"project_id": selected}, width="stretch")
+    return project

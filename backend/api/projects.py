@@ -46,6 +46,15 @@ def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)
     p = fetch(db, project_id)
     if not p.files or body.content_hash != content_hash(p.files):
         raise HTTPException(409, "Content changed or no generated files; review again")
+    from backend.services.ast_service import analyze
+
+    reports = [analyze(source, path) for path, source in p.files.items() if path.endswith(".py")]
+    if not reports or any(
+        not report["valid"]
+        or any(report.get("tools", {}).get(tool, {}).get("status") != "completed" for tool in ["ruff", "bandit"])
+        for report in reports
+    ):
+        raise HTTPException(409, "Current source must pass static syntax and security checks before approval")
     p.approved_hash = body.content_hash
     db.commit()
     return {"approved": True, "content_hash": p.approved_hash}
@@ -94,7 +103,44 @@ def journey(project_id: int, db: Session = Depends(get_db)):
         "monitoring": "not yet linked",
         "errors": [],
     }
+    from backend.core.config import settings
+
+    cfg = settings()
+    repo = cfg.github_repository
+    result["source_hash"] = content_hash(project.files)
+    result["links"] = {
+        "CI workflow": f"https://github.com/{repo}/actions/workflows/ci.yml" if repo else None,
+        "CD workflow": f"https://github.com/{repo}/actions/workflows/deploy.yml" if repo else None,
+        "Kubernetes workload": f"/Kubernetes?project_id={project_id}",
+        "Project monitoring": f"/Monitoring?project_id={project_id}",
+        "Grafana dashboard": cfg.grafana_url
+        + "?var-namespace="
+        + cfg.kube_namespace
+        + "&var-service=project-"
+        + str(project_id)
+        + "-preview",
+        "Prometheus targets": "/Workspace_Operations?section=monitoring",
+    }
+    try:
+        kube = KubernetesService()
+        preview = kube.raw(f"project-{project_id}-preview")
+        annotations = preview["metadata"].get("annotations", {})
+        matches = annotations.get("nexora.ai/source-hash") == result["source_hash"]
+        result["preview"] = {
+            "deployment": preview["metadata"]["name"],
+            "namespace": cfg.kube_namespace,
+            "source_matches": matches,
+            "status": "healthy" if healthy(preview) and matches else "not_verified",
+            "images": [c["image"] for c in preview["spec"]["template"]["spec"]["containers"]],
+        }
+        if matches and healthy(preview):
+            result["monitoring"] = "healthy Kubernetes preview of this exact source; CI release remains separate"
+    except Exception:
+        result["preview"] = None
     if not project.repository_url:
+        result["next_action"] = (
+            "Review and validate this source, then explicitly publish a GitHub pull request. Repository workflow links do not imply this draft has passed CI."
+        )
         return result
     try:
         gh = GitHubService()
@@ -104,9 +150,19 @@ def journey(project_id: int, db: Session = Depends(get_db)):
             raise ValueError("Project pull request does not match configured repository")
         pr = gh.request("GET", f"pulls/{number}")
         if not pr.get("merged"):
-            result["ci"] = (
-                "pull request awaiting merge" if pr.get("state") == "open" else "pull request closed without merge"
+            sha = pr.get("head", {}).get("sha")
+            result["commit_sha"] = sha
+            records = gh.request("GET", "actions/runs", params={"head_sha": sha, "per_page": 20}).get(
+                "workflow_runs", []
             )
+            ci = next(
+                (item for item in records if item.get("name") == "NEXORA CI" and item.get("head_sha") == sha), None
+            )
+            result["ci"] = (ci.get("conclusion") or ci["status"]) if ci else "awaiting PR CI"
+            if ci:
+                result["ci_url"] = ci["html_url"]
+            result["release"] = "awaiting reviewed PR merge" if pr.get("state") == "open" else "PR closed without merge"
+            result["next_action"] = "Inspect PR CI and approve merge before an immutable main release can be prepared."
             return result
         sha = pr["merge_commit_sha"]
         result["commit_sha"] = sha
@@ -123,6 +179,13 @@ def journey(project_id: int, db: Session = Depends(get_db)):
             result["ci_url"] = run["html_url"]
         else:
             result["ci"] = "awaiting main CI"
+        cd_runs = gh.request("GET", "actions/workflows/deploy.yml/runs", params={"per_page": 20}).get(
+            "workflow_runs", []
+        )
+        cd = next((item for item in cd_runs if item.get("head_sha") == sha), None)
+        if cd:
+            result["cd"] = cd.get("conclusion") or cd["status"]
+            result["cd_url"] = cd["html_url"]
         attempts = list(
             db.scalars(
                 select(PipelineRun)

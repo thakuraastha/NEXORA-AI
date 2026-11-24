@@ -18,6 +18,66 @@ from backend.models.tables import AuditEvent, TraceSpan
 router = APIRouter(tags=["Operations"])
 
 
+@router.get("/api/operations/topology")
+def topology():
+    from backend.services.kubernetes_service import KubernetesService
+    import httpx
+
+    cfg = settings()
+    result = {
+        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "execution": "Kubernetes workloads",
+        "components": [],
+        "nodes": [],
+        "links": {
+            "Studio": "http://127.0.0.1:8501",
+            "Grafana": cfg.grafana_url,
+            "Prometheus targets": "http://127.0.0.1:19090/targets",
+            "Repository CI": f"https://github.com/{cfg.github_repository}/actions/workflows/ci.yml",
+            "Repository CD": f"https://github.com/{cfg.github_repository}/actions/workflows/deploy.yml",
+        },
+    }
+    try:
+        kube = KubernetesService()
+        result["workloads"] = kube.deployments()
+        result["nodes"] = [
+            {
+                "name": node.metadata.name,
+                "runtime": node.status.node_info.container_runtime_version,
+                "kubernetes": node.status.node_info.kubelet_version,
+            }
+            for node in kube.core.list_node(_request_timeout=8).items
+        ]
+    except Exception:
+        result["workloads"] = []
+        result["cluster_error"] = "Kubernetes evidence unavailable"
+    for name, url in [
+        ("Ollama", cfg.ollama_url + "/api/tags"),
+        ("Prometheus", cfg.prometheus_url + "/-/ready"),
+        ("Grafana", "http://nexora-monitoring-grafana.monitoring.svc/api/health"),
+    ]:
+        try:
+            response = httpx.get(url, timeout=5)
+            result["components"].append(
+                {
+                    "component": name,
+                    "status": "healthy" if response.status_code == 200 else "failed",
+                    "http_status": response.status_code,
+                }
+            )
+        except httpx.HTTPError:
+            result["components"].append({"component": name, "status": "unavailable"})
+    return result
+
+
+@router.get("/api/experiments/latest")
+def experiment_results():
+    path = ROOT / "data/experiments/latest.json"
+    if not path.exists():
+        return {"status": "not_run", "detail": "No completed observed ablation run is recorded"}
+    return {"status": "observed", **json.loads(path.read_text())}
+
+
 @router.get("/api/operations/targets")
 def targets():
     cfg = settings()

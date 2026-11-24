@@ -3,7 +3,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from backend.core.database import initialize
 from backend.core.telemetry import instrument
-from backend.api import projects, generator, analysis, pipelines, deployments, diagnostics, monitoring, operations
+from backend.api import (
+    projects,
+    generator,
+    analysis,
+    pipelines,
+    deployments,
+    diagnostics,
+    monitoring,
+    operations,
+    deadcode,
+    workflow,
+)
 
 
 @asynccontextmanager
@@ -15,6 +26,10 @@ async def lifespan(app):
 
     if get_db not in app.dependency_overrides:
         start_worker()
+        from backend.services.deadcode.scans import recover_scans
+        from backend.core.database import SessionLocal
+
+        recover_scans(SessionLocal)
     from backend.core.metrics_bridge import start_bridge
 
     bridge = start_bridge() if get_db not in app.dependency_overrides else None
@@ -53,3 +68,6 @@ app.include_router(diagnostics.router)
 app.include_router(monitoring.router)
 
 app.include_router(operations.router)
+
+app.include_router(deadcode.router)
+app.include_router(workflow.router)

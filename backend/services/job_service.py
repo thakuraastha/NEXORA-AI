@@ -70,13 +70,19 @@ def start_worker():
                             with operation("generation_job"):
                                 # Cancellation is checked before the generation transaction commits.
                                 generation(body, db, job_id=identifier)
-                    except Exception:
+                    except Exception as exc:
                         logging.getLogger("nexora.jobs").warning("Generation job failed: %s", identifier)
                         with SessionLocal() as db:
                             job = db.get(GenerationJob, identifier)
                             if job.status != "cancelled":
                                 job.status = "failed"
-                                job.message = "Generation failed. Check model availability or refine the prompt."
+                                from backend.core.security import redact
+
+                                job.message = (
+                                    redact(str(exc))[:400]
+                                    if isinstance(exc, ValueError)
+                                    else "Generation failed. Check model availability or refine the prompt."
+                                )
                                 job.updated_at = now()
                                 db.commit()
                 else:

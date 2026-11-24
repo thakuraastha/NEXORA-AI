@@ -16,6 +16,12 @@ BODY = {"project_name": "durable-demo", "prompt": "Create a simple hello API", "
 AUTH = {"Authorization": "Bearer test-secret"}
 
 
+@pytest.fixture(autouse=True)
+def queue_without_model_inference(monkeypatch):
+    # Queue durability/roles tests exercise deterministic starters, not scope planning.
+    monkeypatch.setattr(settings(), "generation_mode", "template")
+
+
 def test_queued_job_survives_poll_and_cancel(client):
     response = client.post("/api/generation-jobs", json=BODY)
     assert response.status_code == 202
@@ -113,7 +119,11 @@ def test_monitoring_batch_is_one_request_and_keeps_missing_series(monkeypatch):
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(request), **kwargs)
     )
-    result = asyncio.run(monitoring.collect())
+    result = asyncio.run(monitoring.collect(project_id=14))
+    query = calls[0].url.params["query"]
+    assert 'deployment="project-14-preview"' in query
+    assert 'service="project-14-preview"' in query
+    assert 'pod=~"project-14-preview-.+"' in query
     assert len(calls) == 1
     assert result["metrics"]["cpu_cores"][0]["value"][1] == "0.2"
     assert result["metrics"]["memory_bytes"] == []

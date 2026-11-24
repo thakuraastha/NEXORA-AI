@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     prometheus_url: str = "http://localhost:9090"
     grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"
     rollout_timeout: int = 120
+    validation_namespace: str = "nexora-validation"
+    validation_image: str = ""
+    validation_kubeconfig: str = ""
+    validation_timeout_seconds: int = 140
 
 
 @lru_cache

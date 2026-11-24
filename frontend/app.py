@@ -2,7 +2,7 @@ import streamlit as st
 
 st.set_page_config(page_title="NEXORA · Studio", page_icon="✦", layout="wide")
 st.logo(
-    """<svg xmlns="http://www.w3.org/2000/svg" width="240" height="48" viewBox="0 0 240 48"><rect x="1" y="7" width="34" height="34" rx="10" fill="#9c82f5"/><path d="M9 30V17h4l10 13V17h4v13h-4L13 17v13" stroke="white" stroke-width="2" fill="none"/><text x="47" y="32" font-family="Arial,sans-serif" font-size="23" font-weight="700" letter-spacing="2" fill="#e9e5fa">NEXORA</text><text x="176" y="32" font-family="Arial,sans-serif" font-size="13" fill="#aa98e2">STUDIO</text></svg>""",
+    """<svg xmlns="http://www.w3.org/2000/svg" width="240" height="48" viewBox="0 0 240 48"><rect x="1" y="7" width="34" height="34" rx="10" fill="#D5B893"/><path d="M9 30V17h4l10 13V17h4v13h-4L13 17v13" stroke="#0e1621" stroke-width="2" fill="none"/><text x="47" y="32" font-family="Arial,sans-serif" font-size="23" font-weight="700" letter-spacing="2" fill="#cdd6e4">NEXORA</text><text x="176" y="32" font-family="Arial,sans-serif" font-size="13" fill="#617891">STUDIO</text></svg>""",
     size="large",
 )
 pages = {

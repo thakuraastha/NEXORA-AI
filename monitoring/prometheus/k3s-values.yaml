@@ -1,0 +1,28 @@
+kubeEtcd: {enabled: false}
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+alertmanager:
+  enabled: true
+  alertmanagerSpec:
+    resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+grafana:
+  persistence: {enabled: true, size: 1Gi}
+  service: {type: ClusterIP}
+  resources: {requests: {cpu: 25m, memory: 96Mi}, limits: {memory: 512Mi}}
+  sidecar:
+    dashboards: {enabled: true, searchNamespace: ALL}
+prometheus:
+  prometheusSpec:
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorNamespaceSelector: {}
+    retention: 2d
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 512Mi}}
+prometheusOperator:
+  resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 192Mi}}
+kube-state-metrics:
+  resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+prometheus-node-exporter:
+  resources: {requests: {cpu: 10m, memory: 24Mi}, limits: {memory: 96Mi}}

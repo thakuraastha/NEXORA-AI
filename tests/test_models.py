@@ -74,14 +74,28 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
         }
 
     monkeypatch.setattr("backend.services.generator_service.complete_json", complete)
+    from backend.services.project_context import routes, starter_files
+
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json",
+        lambda *a, **kw: {
+            "requirements": [
+                {"id": "tasks", "description": "Task API", "routes": routes(starter_files("fastapi-tasks"))}
+            ],
+            "proposed_additions": [],
+            "limitations": [],
+        },
+    )
+    request = {
+        "project_name": "model-test",
+        "prompt": "Create a task API",
+        "template": "fastapi-tasks",
+        "model": "coder:latest",
+    }
+    plan = client.post("/api/generation-plans", json=request).json()
     result = client.post(
         "/api/generate",
-        json={
-            "project_name": "model-test",
-            "prompt": "Create a task API",
-            "template": "fastapi-tasks",
-            "model": "coder:latest",
-        },
+        json={**request, "plan_id": plan["plan_id"], "scope_approved": True},
     )
     assert result.status_code == 201
     assert result.json()["model_used"] == "coder:latest"

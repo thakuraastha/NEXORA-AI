@@ -33,3 +33,6 @@ def initialize():
     from backend.models import tables  # noqa: F401
 
     Base.metadata.create_all(engine)
+    from scripts.migrate_dead_code import upgrade
+
+    upgrade(engine)

@@ -1,0 +1,16 @@
+[
+ {"query":"The pod repeatedly exits and is backing off restarting; I need the previous container logs and exit reason.","expected":"kubernetes_errors.md#CrashLoopBackOff"},
+ {"query":"The registry rejects our immutable image with unauthorized and the worker cannot pull the manifest.","expected":"kubernetes_errors.md#ImagePullBackOff"},
+ {"query":"The last container termination was exit 137 after memory usage reached its configured limit.","expected":"kubernetes_errors.md#OOMKilled"},
+ {"query":"The scheduler cannot place a workload because every node has insufficient CPU and its PVC is not bound.","expected":"kubernetes_errors.md#Pending pods"},
+ {"query":"The new application has zero ready replicas because its HTTP health URL returns 404. Do not bypass its readiness checks.","expected":"kubernetes_errors.md#Readiness probe failures"},
+ {"query":"A slow boot is followed by repeated liveness failures and container restarts. How should startup probes help?","expected":"kubernetes_errors.md#Liveness probe failures"},
+ {"query":"Python fails to import a required module. Which interpreter and pinned distribution should I check?","expected":"python_errors.md#ModuleNotFoundError and dependency installation"},
+ {"query":"A source file has unmatched parentheses and incorrect indentation; can the parser identify the failing line without running it?","expected":"python_errors.md#SyntaxError"},
+ {"query":"Pip cannot resolve two incompatible package constraints for this Python version.","expected":"python_errors.md#Package version conflict"},
+ {"query":"CI fails on an assertion diff in a pytest fixture. Should I weaken the assertion to publish the container?","expected":"github_actions_errors.md#Failed unit tests"},
+ {"query":"GitHub Actions cannot publish to GHCR because packages write permission is absent; a dispatch response is not evidence of success.","expected":"github_actions_errors.md#Workflow failure"},
+ {"query":"After a failed release, restore the exact previous healthy pod template and verify the resulting rollout before reporting recovery.","expected":"deployment_runbooks.md#Verified recovery"},
+ {"query":"The controller process crashed while it held the namespace operation Lease. What should an administrator inspect before deleting a stale lock?","expected":"deployment_runbooks.md#Stale operation lock"},
+ {"query":"The image build fails at a COPY instruction because the file is outside the build context or excluded from it.","expected":"docker_errors.md#Docker build failure"}
+]

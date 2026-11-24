@@ -29,13 +29,20 @@ class KubernetesService:
         from kubernetes import client, config
 
         cfg = settings()
-        if write and not cfg.kube_write_config:
+        import os
+
+        in_cluster = bool(os.getenv("KUBERNETES_SERVICE_HOST"))
+        if write and not cfg.kube_write_config and not in_cluster:
             raise HTTPException(503, "KUBE_WRITE_CONFIG is required for authorized mutations")
         try:
             path = cfg.kube_write_config if write else (cfg.kube_read_config or cfg.kubeconfig)
-            if not path:
+            if in_cluster:
+                config.load_incluster_config()
+                api_client = client.ApiClient()
+            elif not path:
                 raise HTTPException(503, "Set an explicit read-only KUBE_READ_CONFIG for dashboard queries")
-            api_client = config.new_client_from_config(config_file=path or None)
+            else:
+                api_client = config.new_client_from_config(config_file=path)
             self.apps = client.AppsV1Api(api_client)
             self.core = client.CoreV1Api(api_client)
             self.coordination = client.CoordinationV1Api(api_client)
@@ -119,13 +126,15 @@ class KubernetesService:
         import uuid
         from backend.core.config import ROOT
 
-        self.local_lock = (ROOT / "data/cluster-operation.lock").open("a")
+        lock_root = getattr(self, "operation_root", ROOT / "data")
+        lock_root.mkdir(parents=True, exist_ok=True)
+        self.local_lock = (lock_root / "cluster-operation.lock").open("a")
         try:
             fcntl.flock(self.local_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             self.local_lock.close()
             raise HTTPException(409, "Another local cluster operation is running") from exc
-        installation = ROOT / "data/controller-id"
+        installation = lock_root / "controller-id"
         if not installation.exists():
             installation.write_text(uuid.uuid4().hex)
         self.controller_id = installation.read_text().strip()

@@ -19,11 +19,17 @@ def models():
 
 def generation(body: GenerateRequest, db, job_id=None):
     try:
+        from backend.api.workflow import approved_scope
+
         if body.model is not None:
             from backend.services.model_service import validate_model
 
             validate_model(body.model)
-        result = generate(body.prompt, body.template, model_name=body.model)
+        scope = approved_scope(body, db)
+        options = {"model_name": body.model}
+        if scope:
+            options.update(scope=scope, strategy=body.strategy)
+        result = generate(body.prompt, body.template, **options)
     except HTTPException:
         raise
     except ValueError:
@@ -48,6 +54,18 @@ def generation(body: GenerateRequest, db, job_id=None):
     db.flush()
     for path, report in result["validation"].items():
         db.add(CodeReview(project_id=p.id, file_path=path, findings_json=report))
+    from backend.models.tables import ArtifactCheck
+    import uuid
+
+    db.add(
+        ArtifactCheck(
+            id=uuid.uuid4().hex,
+            project_id=p.id,
+            content_hash=content_hash(p.files),
+            kind="generation",
+            result={key: result.get(key) for key in ["scope", "timing", "model_used", "generation_mode"]},
+        )
+    )
     output = {"project_id": p.id, **result, "file_list": list(p.files), "content_hash": content_hash(p.files)}
     if job_id:
         from backend.models.tables import now
@@ -58,6 +76,15 @@ def generation(body: GenerateRequest, db, job_id=None):
         job.message = "Ready for review"
         job.updated_at = now()
     db.commit()
+    # Project review immediately includes a durable static scan of this saved version.
+    from backend.api.deadcode import create_scan
+    from backend.schemas.deadcode import ScanRequest
+
+    try:
+        create_scan(ScanRequest(mode="project", project_id=p.id, public_api=False), db)
+    except HTTPException:
+        # A full scan queue does not discard a successfully generated project.
+        pass
     return output
 
 
@@ -69,7 +96,9 @@ def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
 @router.post("/api/generation-jobs", status_code=202)
 def create_job(body: GenerateRequest, db: Session = Depends(get_db)):
     from backend.services.job_service import submit
+    from backend.api.workflow import approved_scope
 
+    approved_scope(body, db)
     return submit(body, db)
 
 

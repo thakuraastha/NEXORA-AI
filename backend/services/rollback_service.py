@@ -12,7 +12,7 @@ HEALTHY_REVISION = "nexora.ai/healthy-revision"
 
 
 def wait_healthy(kube, name):
-    deadline = time.monotonic() + settings().rollout_timeout
+    deadline = time.monotonic() + getattr(kube, "rollout_timeout", settings().rollout_timeout)
     while time.monotonic() < deadline:
         current = kube.raw(name)
         if healthy(current):

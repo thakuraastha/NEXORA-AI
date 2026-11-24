@@ -1,14 +1,26 @@
 import re
 import streamlit as st
-from client import setup, api, snapshot, snapshot_note, authorized, need_admin, IMAGE_PATTERN
+from client import setup, api, snapshot, snapshot_note, authorized, need_admin, IMAGE_PATTERN, project_flow
 
 setup("Kubernetes deployments")
+active = project_flow(2)
 refresh = st.button("Refresh deployments and pods")
 record = snapshot("kube.deployments", "/api/deployments", refresh)
 snapshot_note(record)
 if record["value"] == []:
     st.info("No deployments exist in the configured namespace.")
-for dep in record["value"] or []:
+rows = record["value"] or []
+if active:
+    selected_name = f"project-{active['id']}-preview"
+    platform_rows = [row for row in rows if row["name"] != selected_name]
+    rows = [row for row in rows if row["name"] == selected_name]
+    with st.expander("Kubernetes platform services — separate from the selected project"):
+        st.dataframe(platform_rows, hide_index=True)
+    if not rows:
+        st.info(
+            "No Kubernetes preview exists for this project. Validate and publish its source; other platform pods are not evidence that this app is running."
+        )
+for dep in rows:
     name = dep["name"]
     st.subheader(name)
     cols = st.columns(3)

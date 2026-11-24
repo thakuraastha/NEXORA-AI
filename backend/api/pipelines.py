@@ -57,6 +57,9 @@ def trigger(body: TriggerRequest, db: Session = Depends(get_db)):
 @router.post("/api/projects/{project_id}/publish", dependencies=[Depends(admin)], status_code=201)
 def publish(project_id: int, body: PublishRequest, db: Session = Depends(get_db)):
     project = fetch(db, project_id)
+    from backend.api.workflow import require_runtime
+
+    require_runtime(db, project)
     result = GitHubService().publish(project, body)
     project.repository_url = result["pull_request_url"]
     db.commit()

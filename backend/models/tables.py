@@ -88,6 +88,24 @@ class GenerationJob(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class GenerationPlan(Base):
+    __tablename__ = "generation_plans"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    request_json: Mapped[dict] = mapped_column(JSON)
+    plan: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ArtifactCheck(Base):
+    __tablename__ = "artifact_checks"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    content_hash: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class TraceSpan(Base):
     __tablename__ = "trace_spans"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -116,3 +134,60 @@ class OperationReceipt(Base):
     id: Mapped[str] = mapped_column(primary_key=True)
     result: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadScan(Base):
+    __tablename__ = "dead_scans"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    source_key: Mapped[str] = mapped_column(index=True)
+    configuration: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(default="queued")
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    sources: Mapped[dict] = mapped_column(JSON, default=dict)
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    completed_at: Mapped[datetime | None]
+
+
+class DeadFinding(Base):
+    __tablename__ = "dead_findings"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    source_key: Mapped[str] = mapped_column(index=True)
+    symbol_identity: Mapped[str]
+    status: Mapped[str] = mapped_column(default="open")
+    owner: Mapped[str] = mapped_column(default="")
+    resolution: Mapped[str] = mapped_column(default="")
+    first_seen: Mapped[datetime] = mapped_column(default=now)
+    last_seen: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadOccurrence(Base):
+    __tablename__ = "dead_occurrences"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("dead_scans.id"), index=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("dead_findings.id"), index=True)
+    evidence: Mapped[dict] = mapped_column(JSON)
+
+
+class DeadReviewEvent(Base):
+    __tablename__ = "dead_review_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("dead_findings.id"), index=True)
+    actor: Mapped[str]
+    status: Mapped[str]
+    reason: Mapped[str]
+    owner: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadPatch(Base):
+    __tablename__ = "dead_patches"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("dead_scans.id"), index=True)
+    finding_ids: Mapped[list] = mapped_column(JSON)
+    diff: Mapped[str] = mapped_column(Text)
+    modified_files: Mapped[dict] = mapped_column(JSON)
+    validation: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
