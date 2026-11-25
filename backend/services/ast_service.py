@@ -68,7 +68,7 @@ def analyze(source, file_path="app/main.py", tools=True):
             path = Path(directory) / "source.py"
             path.write_text(source)
             for name, args, key in [
-                ("ruff", ["check", "--isolated", "--select", "E4,E7,E9,F", "--output-format=json"], None),
+                ("ruff", ["check", "--no-cache", "--isolated", "--select", "E4,E7,E9,F", "--output-format=json"], None),
                 ("bandit", ["-q", "-f", "json"], "results"),
             ]:
                 try:

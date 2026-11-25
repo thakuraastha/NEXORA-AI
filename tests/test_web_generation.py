@@ -85,3 +85,14 @@ def test_model_repair_remains_bounded_and_keeps_admission_gate(monkeypatch):
     with pytest.raises(ValueError):
         generate("Controlled invalid browser repair test", "fastapi-web")
     assert len(calls) == 2
+
+
+def test_static_checks_do_not_require_a_writable_ruff_cache(tmp_path, monkeypatch):
+    from backend.services.ast_service import analyze
+
+    blocked = tmp_path / "cache-is-a-file"
+    blocked.write_text("not a directory")
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(blocked))
+    result = analyze("x = 1\n")
+    assert result["tools"]["ruff"]["status"] == "completed"
+    assert result["valid"]

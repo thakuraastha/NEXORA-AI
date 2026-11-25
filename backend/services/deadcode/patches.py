@@ -108,8 +108,12 @@ def validate(sources, modified):
         except (SyntaxError, ValueError) as exc:
             checks.append({"file": path, "check": "syntax_without_execution", "status": "failed", "detail": str(exc)})
         for label, module, args in [
-            ("ruff", "ruff", ["check", "--isolated", "--output-format", "json", "--stdin-filename", path, "-"]),
-            ("format", "ruff", ["format", "--isolated", "--check", "--stdin-filename", path, "-"]),
+            (
+                "ruff",
+                "ruff",
+                ["check", "--no-cache", "--isolated", "--output-format", "json", "--stdin-filename", path, "-"],
+            ),
+            ("format", "ruff", ["format", "--no-cache", "--isolated", "--check", "--stdin-filename", path, "-"]),
             ("bandit", "bandit", ["-q", "-f", "json", "-"]),
         ]:
             if importlib.util.find_spec(module):

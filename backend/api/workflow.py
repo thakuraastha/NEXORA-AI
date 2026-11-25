@@ -238,6 +238,13 @@ def review(project_id: int, db: Session = Depends(get_db)):
         )
     )
     static = next((row for row in checks if row.kind == "static_current"), None)
+    if static and any(
+        report.get("tools", {}).get(tool, {}).get("status") != "completed"
+        for report in static.result.get("reports", {}).values()
+        for tool in ["ruff", "bandit"]
+    ):
+        # Tool availability can recover without changing project source.
+        static = None
     if static is None:
         from backend.services.ast_service import analyze
 
