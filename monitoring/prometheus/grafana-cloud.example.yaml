@@ -1,0 +1,31 @@
+# Template only. Do not apply before approval and replacing the endpoint.
+# Merge the remoteWrite entry with existing entries; never overwrite other destinations.
+# Token belongs only in monitoring/nexora-grafana-cloud Secret.
+prometheus:
+  prometheusSpec:
+    externalLabels:
+      cluster: nexora-local
+    remoteWrite:
+    - name: nexora-grafana-cloud
+      url: REPLACE_WITH_STACK_REMOTE_WRITE_URL
+      basicAuth:
+        username:
+          name: nexora-grafana-cloud
+          key: username
+        password:
+          name: nexora-grafana-cloud
+          key: password
+      queueConfig:
+        minShards: 1
+        maxShards: 2
+        capacity: 2500
+        maxSamplesPerSend: 500
+        batchSendDeadline: 10s
+      writeRelabelConfigs:
+      - sourceLabels:
+        - __name__
+        - namespace
+        regex: (up|ALERTS|nexora_.*|http_requests_total|http_request_duration_seconds_.*|kube_deployment_.*|kube_pod_status_ready|kube_pod_container_status_restarts_total|container_cpu_usage_seconds_total|container_memory_working_set_bytes);nexora|(node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_filesystem_avail_bytes|node_filesystem_size_bytes|up|ALERTS);
+        action: keep
+      - regex: instance|uid|pod_uid|container_id|image_id
+        action: labeldrop

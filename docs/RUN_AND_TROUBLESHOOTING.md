@@ -173,10 +173,12 @@ Do not bypass a scanner or approval gate to turn a workflow green.
 
 ## 6. Grafana accounts and alerts
 
-Local Grafana is the Kubernetes instance at port 13000. An existing Grafana Cloud
-or university-managed account is a separate server/organization. Your BMU email
-alone does not identify its stack URL or grant the local Grafana instance access.
-Use the URL of your existing stack and sign in through its normal login flow.
+Local Grafana is the Kubernetes instance at port 13000. Your Grafana Cloud stack
+is https://patientpumpkin3514.grafana.net, signed in through the BMU account
+aastha.thakur.23cse@bmu.edu.in. The provisioned Prometheus datasource UID is
+`grafanacloud-prom`, tenant `3800856`. Cloud sign-in and datasource presence have
+been verified. Metrics ingestion is pending approval and installation of a
+metrics-write-only access token; it is not yet a verified cloud monitoring feed.
 Do not reuse the workspace token or GitHub PAT as a Grafana password.
 
 Connecting a cloud dashboard link does not configure its Prometheus datasource or
@@ -184,6 +186,18 @@ ship local metrics. That requires the actual stack URL and an explicitly configu
 datasource/remote-write connection. Keep the local dashboard until that connection
 has been verified. No cloud connection or external alert notification is claimed
 solely because an account exists.
+
+Prepared cloud assets are `monitoring/grafana/cloud-dashboard.json` (datasource
+UID `grafanacloud-prom`) and `monitoring/prometheus/grafana-cloud.example.yaml`.
+The remote-write file is a template, not an active deployment. Use the stack
+remote-write endpoint, not its internal query URL. Merge this destination into
+existing Prometheus remote-write settings. Create the referenced Secret only
+after approval, with tenant username `3800856` and the metrics-write token.
+Token expiry will stop ingestion; rotate it in the Secret before its 30-day expiry.
+Verify fresh NEXORA samples in Cloud Explore before changing the application
+Grafana link or pausing local Grafana. Keep Prometheus and Alertmanager running.
+The filter sends NEXORA application/namespace metrics, node memory/disk,
+up and alerts; it excludes prompts, source files and application logs.
 
 Alertmanager runs locally; external notification delivery still needs a receiver
 and a test. Watchdog is intentionally firing as a monitoring heartbeat. Deliberately

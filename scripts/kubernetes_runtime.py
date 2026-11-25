@@ -1,10 +1,13 @@
-"""Only loopback port forwards live on the host; all NEXORA workloads run in Kubernetes."""
+"""Owned loopback forwards only; application workloads run in Kubernetes."""
 
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from scripts.local_runtime import identity, owned, listening
 from backend.core.config import ROOT
 
@@ -17,86 +20,121 @@ SERVICES = {
     "grafana": ("monitoring", "nexora-monitoring-grafana", 13000, 80),
     "ollama": ("nexora", "ollama", 11435, 11434),
 }
+HEALTH = {"frontend": "/_stcore/health", "prometheus": "/-/ready", "grafana": "/api/health", "ollama": "/api/tags"}
 
 
-def main():
-    action = sys.argv[1] if len(sys.argv) > 1 else "status"
-    runtime = ROOT / "data/runtime"
-    runtime.mkdir(exist_ok=True)
-    path = runtime / "kubernetes-forwards.json"
-    state = json.loads(path.read_text()) if path.exists() else {}
-    for name, (ns, svc, port, target) in SERVICES.items():
+def responding(name, port):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}" + HEALTH.get(name, "/health"), timeout=2) as response:
+            return response.status == 200
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return False
+
+
+def stop_owned(record):
+    if owned(record):
+        try:
+            os.kill(record["pid"], 15)
+        except ProcessLookupError:
+            pass
+
+
+def ensure_forward(name, service, state, runtime):
+    ns, svc, port, target = service
+    for _ in range(2):
         record = state.get(name)
-        if action == "start" and name == "ollama":
-            result = subprocess.run(
+        if owned(record) and listening(port) and responding(name, port):
+            return True
+        stop_owned(record)
+        state.pop(name, None)
+        # Let an owned stale listener exit before considering the port occupied.
+        deadline = time.monotonic() + 1
+        while owned(record) and listening(port) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if listening(port):
+            print(name + ": port occupied; left untouched")
+            return False
+        with (runtime / ("k8s-" + name + ".log")).open("a") as log:
+            process = subprocess.Popen(
                 [
                     "kubectl",
                     "--kubeconfig=" + str(ROOT / "data/k3s-kubeconfig"),
                     "-n",
                     ns,
-                    "get",
-                    "deployment",
-                    "ollama",
-                    "-o",
-                    "jsonpath={.spec.replicas}",
+                    "port-forward",
+                    "--address",
+                    "127.0.0.1",
+                    "service/" + svc,
+                    f"{port}:{target}",
                 ],
-                capture_output=True,
-                text=True,
-                timeout=8,
-                check=False,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
             )
-            if result.returncode == 0 and result.stdout.strip() == "0":
-                if owned(record):
-                    os.kill(record["pid"], 15)
-                state.pop(name, None)
-                print("ollama: paused to save resources · start models when needed")
-                continue
-        if action == "start" and owned(record) and not listening(port):
-            os.kill(record["pid"], 15)
-            state.pop(name, None)
-            record = None
-        if action == "start" and not owned(record):
-            if listening(port):
-                print(name + ": port occupied; left untouched")
-                continue
-            with (runtime / ("k8s-" + name + ".log")).open("a") as log:
-                p = subprocess.Popen(
+        state[name] = {"pid": process.pid, "identity": identity(process.pid), "port": port}
+        deadline = time.monotonic() + 3
+        while process.poll() is None and not listening(port) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if process.poll() is None and responding(name, port):
+            return True
+    return False
+
+
+def operate(action, runtime):
+    path = runtime / "kubernetes-forwards.json"
+    state = json.loads(path.read_text()) if path.exists() else {}
+    for name, service in SERVICES.items():
+        ns, svc, port, target = service
+        if action == "start" and name == "ollama":
+            try:
+                result = subprocess.run(
                     [
                         "kubectl",
                         "--kubeconfig=" + str(ROOT / "data/k3s-kubeconfig"),
                         "-n",
                         ns,
-                        "port-forward",
-                        "--address",
-                        "127.0.0.1",
-                        "service/" + svc,
-                        f"{port}:{target}",
+                        "get",
+                        "deployment",
+                        "ollama",
+                        "-o",
+                        "jsonpath={.spec.replicas}",
                     ],
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                    start_new_session=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=8,
+                    check=False,
                 )
-            state[name] = {"pid": p.pid, "identity": identity(p.pid), "port": port}
-            deadline = time.monotonic() + 3
-            while p.poll() is None and not listening(port) and time.monotonic() < deadline:
-                time.sleep(0.1)
-        elif action == "stop" and owned(record):
-            os.kill(record["pid"], 15)
-            state.pop(name, None)
-        print(
-            name
-            + ": "
-            + (
-                "forwarded"
-                if owned(state.get(name)) and listening(port)
-                else "starting"
-                if owned(state.get(name))
-                else "not forwarded"
-            )
-            + f" · localhost:{port} → Kubernetes/{ns}/{svc}"
-        )
-    path.write_text(json.dumps(state, indent=2))
+            except (OSError, subprocess.TimeoutExpired):
+                result = None
+            if result and result.returncode == 0 and result.stdout.strip() == "0":
+                stop_owned(state.pop(name, None))
+                print("ollama: paused to save resources · start models when needed")
+                continue
+        if action == "start":
+            ready = ensure_forward(name, service, state, runtime)
+        elif action == "stop":
+            stop_owned(state.pop(name, None))
+            ready = False
+        else:
+            ready = owned(state.get(name)) and listening(port)
+        status = "forwarded" if ready else "starting" if owned(state.get(name)) else "not forwarded"
+        print(f"{name}: {status} · localhost:{port} → Kubernetes/{ns}/{svc}")
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, indent=2))
+    temp.replace(path)
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if action not in {"start", "stop", "status"}:
+        raise SystemExit("Choose start, stop or status")
+    runtime = ROOT / "data/runtime"
+    runtime.mkdir(exist_ok=True)
+    with (runtime / "kubernetes-forward.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        operate(action, runtime)
 
 
 if __name__ == "__main__":
