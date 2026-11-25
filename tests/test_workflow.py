@@ -354,3 +354,39 @@ def test_model_http_examples_use_objects_not_double_encoded_json():
     assert example.request_json == {"a": 2, "b": 3}
     with pytest.raises(ValidationError):
         ModelHttpExample(method="POST", path="/api/add", status=200, request_json="a:2,b:3")
+
+
+def test_developer_authored_scope_still_requires_exact_input_approval(client):
+    request = {
+        "project_name": "manual-calculator",
+        "template": "fastapi-web",
+        "model": "test-model",
+        "prompt": "Build a browser calculator with an add API",
+    }
+    scope = {
+        "requirements": [
+            {
+                "id": "human",
+                "description": "Browser calculator and API",
+                "routes": ["GET /", "GET /health", "POST /api/add"],
+            }
+        ],
+        "proposed_additions": [],
+        "limitations": [],
+        "acceptance_checks": [
+            {
+                "method": "POST",
+                "path": "/api/add",
+                "status": 200,
+                "request_json": {"a": 2, "b": 3},
+                "expected_json": {"result": 5},
+            }
+        ],
+    }
+    result = client.post("/api/generation-plans/manual", json={"request": request, "scope": scope})
+    assert result.status_code == 201
+    plan = result.json()
+    assert plan["authoring"] == "developer" and plan["requirements"][0]["id"] == "requirement-1"
+    assert client.post("/api/generation-jobs", json={**request, "plan_id": plan["plan_id"]}).status_code == 409
+    invalid = {**scope, "requirements": []}
+    assert client.post("/api/generation-plans/manual", json={"request": request, "scope": invalid}).status_code == 422

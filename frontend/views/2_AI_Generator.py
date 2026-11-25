@@ -1,3 +1,4 @@
+import json
 import streamlit as st
 from client import setup, api, valid_name, snapshot, project_flow, activate_project
 
@@ -99,6 +100,11 @@ with config:
         "Build mode", ["Custom app · local AI", "Instant starter · unchanged template"], horizontal=True
     )
     strategy_value = "starter" if strategy.startswith("Instant") else "custom"
+    authoring = (
+        st.radio("Scope authoring", ["Local AI plan", "Developer JSON"], horizontal=True)
+        if strategy_value == "custom"
+        else "Local AI plan"
+    )
     st.caption(
         "Instant starters target 2–5 seconds. Custom multi-file generation depends on model speed and request size; validation runs separately."
     )
@@ -126,8 +132,22 @@ with config:
             placeholder="A task manager for my team, with priorities and due dates…",
         )
         st.caption("Be specific about what people should be able to do. You can review every file before release.")
+        manual_json = ""
+        if authoring == "Developer JSON":
+            st.caption(
+                "Write requirements with id, description and routes such as POST /api/add. Add concrete acceptance_checks with method, path, status, request_json and expected_json. Include GET / and GET /health. Saving scope does not approve generation or execution."
+            )
+            manual_json = st.text_area(
+                "Developer-authored scope JSON",
+                '{"requirements":[],"proposed_additions":[],"limitations":[],"acceptance_checks":[]}',
+                height=230,
+                max_chars=16000,
+            )
         submitted = st.form_submit_button(
-            "Review app scope", type="primary", width="stretch", icon=":material/auto_awesome:"
+            "Save developer scope" if authoring == "Developer JSON" else "Review app scope",
+            type="primary",
+            width="stretch",
+            icon=":material/auto_awesome:",
         )
 if submitted:
     if not valid_name(name):
@@ -144,7 +164,19 @@ if submitted:
             "model": model,
             "strategy": strategy_value,
         }
-        plan = api("POST", "/api/generation-plans", json=request)
+        if authoring == "Developer JSON":
+            try:
+                scope = json.loads(manual_json)
+            except ValueError:
+                st.error("Scope must be valid JSON. No model or generation job was started.")
+                scope = None
+            plan = (
+                api("POST", "/api/generation-plans/manual", json={"request": request, "scope": scope})
+                if isinstance(scope, dict)
+                else None
+            )
+        else:
+            plan = api("POST", "/api/generation-plans", json=request)
         if plan:
             st.session_state["generate.scope"] = {"request": request, "plan": plan}
 scoped = st.session_state.get("generate.scope")

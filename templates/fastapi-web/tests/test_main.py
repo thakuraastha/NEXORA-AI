@@ -12,3 +12,10 @@ def test_web_assets_are_connected():
     assert "/assets/app.js" in page.text
     assert client.get("/assets/app.js").status_code == 200
     assert client.get("/assets/style.css").status_code == 200
+
+
+def test_browser_greeting_api():
+    response = client.post("/api/greet", json={"name": "developer"})
+    assert response.status_code == 200
+    assert response.json() == {"message": "Hello, developer!"}
+    assert client.post("/api/greet", json={"name": ""}).status_code == 422

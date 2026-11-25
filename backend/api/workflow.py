@@ -75,6 +75,37 @@ def ask_model(instruction, data, schema, model_name):
         ) from exc
 
 
+class ManualPlanRequest(BaseModel):
+    request: GenerateRequest
+    scope: ScopePlan
+
+
+@router.post("/api/generation-plans/manual", dependencies=[Depends(workspace_write)], status_code=201)
+def manual_plan(body: ManualPlanRequest, db: Session = Depends(get_db)):
+    """Save developer-authored scope data; this grants no execution or release approval."""
+    if body.request.strategy != "custom":
+        raise HTTPException(422, "Developer-authored scope is for custom generation")
+    context = scoped_context(starter_files(body.request.template), body.request.prompt)
+    scope = body.scope.model_copy(deep=True)
+    for prefix, items in [("requirement", scope.requirements), ("addition", scope.proposed_additions)]:
+        for index, item in enumerate(items, 1):
+            item.id = f"{prefix}-{index}"
+    row = GenerationPlan(
+        id=uuid.uuid4().hex,
+        request_json=body.request.model_dump(),
+        plan={
+            **scope.model_dump(),
+            "references": context["references"],
+            "retrieval": context["retrieval"],
+            "duration_seconds": 0,
+            "authoring": "developer",
+        },
+    )
+    db.add(row)
+    db.commit()
+    return {"plan_id": row.id, **row.plan}
+
+
 @router.post("/api/generation-plans", dependencies=[Depends(workspace_write)], status_code=201)
 def plan(body: GenerateRequest, db: Session = Depends(get_db)):
     started = time.perf_counter()

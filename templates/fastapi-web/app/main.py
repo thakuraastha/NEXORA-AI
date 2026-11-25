@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 from prometheus_client import Counter, Histogram, make_asgi_app
 from time import perf_counter
 
@@ -30,3 +31,13 @@ def health():
 def root():
     """Serve the browser interface."""
     return FileResponse("web/index.html")
+
+
+class GreetingRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+@app.post("/api/greet")
+def greet(body: GreetingRequest):
+    """Return a greeting for the connected browser form."""
+    return {"message": f"Hello, {body.name.strip() or 'developer'}!"}

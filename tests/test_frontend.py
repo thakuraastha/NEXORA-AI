@@ -657,3 +657,39 @@ def test_embedded_dead_code_empty_state_does_not_hide_github_tab(ui):
     view = page("3_AST_Review.py")
     clean(view)
     assert any("GitHub credentials stay on the backend" in item.value for item in view.info)
+
+
+def test_developer_scope_editor_avoids_model_planning(ui, monkeypatch):
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json", lambda *a, **kw: pytest.fail("Manual scope must not call a model")
+    )
+    view = page("2_AI_Generator.py")
+    next(item for item in view.radio if item.label == "Scope authoring").set_value("Developer JSON").run()
+    next(item for item in view.text_area if item.label == "Developer-authored scope JSON").input(
+        json.dumps(
+            {
+                "requirements": [
+                    {
+                        "id": "browser",
+                        "description": "Browser calculator and Add API",
+                        "routes": ["GET /", "GET /health", "POST /api/add"],
+                    }
+                ],
+                "proposed_additions": [],
+                "limitations": [],
+                "acceptance_checks": [
+                    {
+                        "method": "POST",
+                        "path": "/api/add",
+                        "status": 200,
+                        "request_json": {"a": 2, "b": 3},
+                        "expected_json": {"result": 5},
+                    }
+                ],
+            }
+        )
+    )
+    button(view, "Save developer scope").click().run()
+    clean(view)
+    assert any(call[1] == "/api/generation-plans/manual" for call in ui.calls)
+    assert button(view, "Generate approved app").disabled

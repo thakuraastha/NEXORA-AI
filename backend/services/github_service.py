@@ -47,11 +47,12 @@ class GitHubService:
                 },
                 **kwargs,
             )
-        if response.is_error:
-            raise HTTPException(
-                502, f"GitHub API returned {response.status_code}: {response.json().get('message', 'request failed')}"
-            )
-        return response.json() if response.content else {}
+            if response.is_error:
+                raise HTTPException(
+                    502,
+                    f"GitHub API returned {response.status_code}: {response.json().get('message', 'request failed')}",
+                )
+            return response.json() if response.content else {}
 
     def runs(self):
         return self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]

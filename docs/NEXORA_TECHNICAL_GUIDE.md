@@ -56,7 +56,7 @@ prompt, name, template, model or strategy invalidate a previously approved plan.
 
 There are two build modes. An instant starter returns an unchanged trusted example;
 it does not pretend to implement arbitrary prompt details. Custom generation asks
-Ollama to produce connected source and tests for the approved scope. Browser mode
+Ollama to produce connected source and tests for the approved scope. Developers can enter their own validated JSON scope to bypass model planning. A model contract error permits one bounded repair using the same approved scope; it never authorizes new dependencies, routes or support-file changes. Browser mode
 also requires actual HTML, CSS and JavaScript files, rather than returning an API
 and calling it a full-stack application.
 
@@ -277,3 +277,5 @@ They do not establish that every prompt produces a correct app, that all vulnera
 are absent, or that the local single-node installation has production availability.
 See the access guide for credential setup and the verification document for raw
 experiment locations and recovery procedures.
+
+The browser starter uses a real POST /api/greet request from its form, with loading, retry and input-validation states; it is not presented as custom prompt implementation. The current local suite passed 177 non-integration checks and eight real restricted Kubernetes integration checks. CI run 45506218311 passed for commit 4198042; subsequent changes require their own CI result.

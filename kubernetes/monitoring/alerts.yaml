@@ -80,10 +80,10 @@ spec:
         severity: critical
       annotations:
         summary: Backend server errors exceed 5 percent
-    - alert: NexoraBackendMetricsStale
-      expr: (time() - push_time_seconds{job="nexora-backend"} > 60) or absent(push_time_seconds{job="nexora-backend"})
+    - alert: NexoraBackendMetricsUnavailable
+      expr: (up{namespace="nexora",service="nexora-backend"} == 0) or absent(up{namespace="nexora",service="nexora-backend"})
       for: 2m
       labels:
         severity: critical
       annotations:
-        summary: Local backend metrics have not arrived; retained samples are stale
+        summary: Kubernetes backend metrics target cannot be scraped

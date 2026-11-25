@@ -45,4 +45,43 @@ def test_custom_browser_generation_requires_actual_frontend(monkeypatch):
 
 def test_validation_harness_compiles_without_running_source():
     from backend.services.artifact_validation import HARNESS
+
     compile(HARNESS, "trusted-web-validation", "exec")
+
+
+def test_model_repair_cannot_change_scope_or_trusted_dependencies(monkeypatch):
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    base = starter_files("fastapi-web")
+    names = ["app/main.py", "tests/test_main.py", "web/index.html", "web/assets/app.js", "web/assets/style.css"]
+    good = {name: base[name] for name in names}
+    calls = []
+
+    def model(instruction, data, *args, **kwargs):
+        calls.append(data)
+        return (
+            {"files": {**good, "requirements.txt": "unapproved-dependency==1.0"}}
+            if len(calls) == 1
+            else {"files": good}
+        )
+
+    monkeypatch.setattr("backend.services.generator_service.complete_json", model)
+    result = generate("Controlled bounded browser repair test", "fastapi-web")
+    assert len(calls) == 2 and "requirements.txt" in calls[1]["validation_feedback"]
+    assert calls[0]["request"] == calls[1]["request"]
+    assert calls[0]["approved_scope"] == calls[1]["approved_scope"]
+    assert result["files"]["requirements.txt"] == base["requirements.txt"]
+    assert result["timing"]["admission_attempts"] == 2
+
+
+def test_model_repair_remains_bounded_and_keeps_admission_gate(monkeypatch):
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    calls = []
+
+    def model(*args, **kwargs):
+        calls.append(True)
+        return {"files": {"app/main.py": "def broken("}}
+
+    monkeypatch.setattr("backend.services.generator_service.complete_json", model)
+    with pytest.raises(ValueError):
+        generate("Controlled invalid browser repair test", "fastapi-web")
+    assert len(calls) == 2

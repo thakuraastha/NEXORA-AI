@@ -17,9 +17,9 @@ prometheus:
     serviceMonitorSelectorNilUsesHelmValues: false
     serviceMonitorNamespaceSelector: {}
     retention: 2d
-    scrapeInterval: 15s
-    evaluationInterval: 15s
-    resources: {requests: {cpu: 50m, memory: 192Mi}, limits: {memory: 512Mi}}
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 768Mi}}
 prometheusOperator:
   resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 192Mi}}
 kube-state-metrics:

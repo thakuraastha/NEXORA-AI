@@ -70,3 +70,7 @@ for each. The 1.5B result took 16.692 s and the 3B result 183.564 s. The 0.5B at
 failed before runtime; its raw source was not retained, so its failure cannot be
 classified more specifically. These observations do not establish arbitrary app
 success rates or a guaranteed 2–5 second custom generation latency.
+
+## Full-stack development checks
+
+A fresh 1.5B calculator planning call completed server-side in 292.008 seconds, after a 220-second client deadline. Its HTML-root JSON expectation needed correction. A developer-scoped attempt was rejected for an attempted trusted-support-file change. These are failed attempts, not successful app-generation evidence. Developer-authored scope and a single bounded contract repair now provide recovery paths without weakening admission, exact-source approval or runtime checks. A later attempt must be reported with its own outcome.

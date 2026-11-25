@@ -249,3 +249,21 @@ def test_repository_metadata_uses_exact_github_endpoint(monkeypatch):
     )
     assert gh.request("GET", "")["full_name"] == "owner/private"
     assert seen == ["https://api.github.com/repos/owner/private"]
+
+
+def test_github_http_errors_are_counted_as_errors():
+    import httpx
+    from fastapi import HTTPException
+    from backend.services.github_service import GitHubService
+    from backend.core.telemetry import OUTCOMES
+
+    metric = OUTCOMES.labels("github", "error")
+    before = metric._value.get()
+    gh = GitHubService(repository="owner/private", token="test-token")
+    gh.client = httpx.Client(
+        base_url="https://api.github.com/repos/owner/private/",
+        transport=httpx.MockTransport(lambda request: httpx.Response(404, json={"message": "Not Found"})),
+    )
+    with pytest.raises(HTTPException):
+        gh.request("GET", "")
+    assert metric._value.get() == before + 1
