@@ -10,8 +10,30 @@ from backend.schemas.requests import RollbackRequest, DeployRequest, DeliveryApp
 from backend.services.kubernetes_service import KubernetesService
 from backend.services.rollback_service import rollback, deploy
 from backend.services.github_service import GitHubService
+from pydantic import BaseModel, StrictBool
 
 router = APIRouter(tags=["Kubernetes"])
+
+
+class ModelPower(BaseModel):
+    enabled: StrictBool
+
+
+@router.post("/api/deployments/ollama/power", dependencies=[Depends(admin)])
+def model_power(body: ModelPower, db: Session = Depends(get_db)):
+    from backend.models.tables import GenerationJob
+
+    if not body.enabled and db.scalar(
+        select(GenerationJob).where(GenerationJob.status.in_(["queued", "running", "saving"]))
+    ):
+        raise HTTPException(409, "Finish or cancel the active generation before pausing models")
+    kube = KubernetesService(write=True)
+    external(
+        lambda: kube.apps.patch_namespaced_deployment_scale(
+            "ollama", kube.namespace, {"spec": {"replicas": 1 if body.enabled else 0}}, _request_timeout=10
+        )
+    )
+    return {"state": "starting" if body.enabled else "paused", "enabled": body.enabled}
 
 
 def external(call):

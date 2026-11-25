@@ -56,6 +56,12 @@ def topology():
         ("Prometheus", cfg.prometheus_url + "/-/ready"),
         ("Grafana", "http://nexora-monitoring-grafana.monitoring.svc/api/health"),
     ]:
+        if name == "Ollama":
+            from backend.services.model_service import models_paused
+
+            if models_paused():
+                result["components"].append({"component": name, "status": "paused to save resources"})
+                continue
         try:
             response = httpx.get(url, timeout=5)
             result["components"].append(

@@ -63,7 +63,7 @@ These small, selected fixtures do not estimate general production reliability.
 
 ## Model observations
 
-Three local choices are installed: Qwen2.5-Coder 0.5B, 1.5B and 3B. Recommendations
+The three choices evaluated on 24 November were: Qwen2.5-Coder 0.5B, 1.5B and 3B. Recommendations
 are about this machine's memory/speed tradeoff, not a claim of best global performance.
 One two-function Python microtask bundle per model yielded 0/1 independent task passes
 for each. The 1.5B result took 16.692 s and the 3B result 183.564 s. The 0.5B attempt
@@ -74,3 +74,5 @@ success rates or a guaranteed 2–5 second custom generation latency.
 ## Full-stack development checks
 
 A fresh 1.5B calculator planning call completed server-side in 292.008 seconds, after a 220-second client deadline. Its HTML-root JSON expectation needed correction. A developer-scoped attempt was rejected for an attempted trusted-support-file change. These are failed attempts, not successful app-generation evidence. Developer-authored scope and a single bounded contract repair now provide recovery paths without weakening admission, exact-source approval or runtime checks. A later attempt must be reported with its own outcome.
+
+On 25 November Qwen3.5 2B was installed as an additional evaluation choice; its availability does not extend the earlier three-model benchmark. Heavy inference was stopped at the user's request to keep the Mac light. Daily operation uses 2 CPUs/6 GiB with models on demand, so it is not the same environment as the 24 November experiments.

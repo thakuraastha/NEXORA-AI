@@ -10,7 +10,7 @@ images were built using Buildah; no Docker daemon is used by the live applicatio
 GitHub-hosted CI still builds and scans OCI images on GitHub runners. It is not
 represented as an in-cluster CI runner.
 
-The single-node VM has 4 CPUs and 8 GiB RAM on a 16 GB Mac. It is a local cluster,
+The 24 November experiment configuration used 4 CPUs and 8 GiB RAM on a 16 GB Mac. Daily operation was reduced on 25 November to 2 CPUs/6 GiB with models paused by default; see RUN_AND_TROUBLESHOOTING.md. It is a local cluster,
 not a highly available production installation. Backend replicas remain one because
 SQLite and the single generation worker require one writer. The exact-source
 project preview has two replicas. Readiness, startup and resource requests are explicit.

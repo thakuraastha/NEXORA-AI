@@ -61,7 +61,7 @@ Instant starter mode returns an unchanged trusted starter, and explicitly does n
 claim to implement arbitrary prompt additions. Its interactive generation target is
 2–5 seconds. Custom app planning and inference have separate model-dependent timings;
 arbitrary complete, tested applications are not guaranteed within 2–5 seconds. Ollama
-keeps the selected model warm for 15 minutes. A bounded in-process cache reuses exact
+keeps the selected model warm for 60 seconds in the light profile. A bounded in-process cache reuses exact
 successful prompt/model/template/scope results. Runtime validation is separate from
 creation and never hidden inside a claimed generation timing.
 

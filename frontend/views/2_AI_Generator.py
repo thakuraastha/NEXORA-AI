@@ -1,6 +1,6 @@
 import json
 import streamlit as st
-from client import setup, api, valid_name, snapshot, project_flow, activate_project
+from client import setup, api, valid_name, snapshot, project_flow, activate_project, authorized
 
 setup("AI application generator")
 active = project_flow(0)
@@ -57,7 +57,20 @@ with assist:
         if selected.get("size_bytes"):
             st.caption(f"{selected.get('family', 'Local model')} · {selected['size_bytes'] / 1024**3:.1f} GB on disk")
     else:
-        st.info("Start Ollama and install a model, then refresh. Your saved projects remain available below.")
+        st.info((catalog or {}).get("message", "Start local models, then refresh. Saved projects remain available."))
+    if st.button(
+        "Pause local models" if (catalog or {}).get("connected") else "Start local models",
+        disabled=not authorized("operator"),
+    ):
+        result = api(
+            "POST", "/api/deployments/ollama/power", json={"enabled": not bool((catalog or {}).get("connected"))}
+        )
+        if result:
+            st.session_state.pop("snapshot:models", None)
+            st.rerun()
+    st.caption(
+        "Run one model at a time. Pause models after AI work to release memory; saved projects and monitoring stay available."
+    )
     st.markdown(
         """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A complete browser-app or Python API candidate, tests, and deployment files. Runtime checks are required before release. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; web/ &nbsp; tests/ &nbsp; deployment recipe &nbsp; README</code></div>""",
         unsafe_allow_html=True,

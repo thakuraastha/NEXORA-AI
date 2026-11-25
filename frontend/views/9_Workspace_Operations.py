@@ -5,6 +5,15 @@ from client import setup, api, authorized, need_admin, BASE
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
 need_admin()
+with st.expander("Keep your Mac light", expanded=False):
+    st.write(
+        "The local cluster uses 2 CPUs and 6 GB RAM. Models run on demand with one inference thread; pause them after AI work."
+    )
+    if st.button("Pause local models to release memory", disabled=not authorized("operator")):
+        result = api("POST", "/api/deployments/ollama/power", json={"enabled": False})
+        if result:
+            st.success("Models paused. Saved projects and monitoring remain available.")
+    st.caption("To release the entire VM when finished: python -m scripts.workspace_control stop")
 if st.button("Create verified database backup", disabled=not authorized("operator")):
     result = api("POST", "/api/backups")
     if result:
@@ -109,6 +118,14 @@ with st.expander("Workspace, GitHub and Grafana access guide"):
     from pathlib import Path
 
     guide = Path(__file__).resolve().parents[2] / "docs/ACCESS_GUIDE.md"
+    run_guide = guide.with_name("RUN_AND_TROUBLESHOOTING.md")
+    if run_guide.is_file():
+        st.download_button(
+            "Download complete run and troubleshooting guide",
+            run_guide.read_text(),
+            file_name="NEXORA-run-and-troubleshooting.md",
+            mime="text/markdown",
+        )
     if guide.is_file():
         st.download_button(
             "Download access and credential guide",

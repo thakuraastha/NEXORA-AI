@@ -157,18 +157,11 @@ def setup(title):
             unsafe_allow_html=True,
         )
         with st.expander("Workspace access", expanded=False):
-            if "workspace.token.input" not in st.session_state:
-                st.session_state["workspace.token.input"] = st.session_state.get("admin_token", "")
-
-            def remember_workspace_token():
-                st.session_state["admin_token"] = st.session_state.get("workspace.token.input", "")
-
             st.text_input(
                 "Workspace token",
                 type="password",
-                key="workspace.token.input",
+                key="admin_token",
                 persist_state="session",
-                on_change=remember_workspace_token,
                 help="Your local workspace token unlocks approvals and deployment actions.",
             )
             if st.button("Check workspace access"):

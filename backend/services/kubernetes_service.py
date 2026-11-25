@@ -73,7 +73,7 @@ class KubernetesService:
             "images": [c["image"] for c in data["spec"]["template"]["spec"]["containers"]],
             "revision": data["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
             "conditions": data.get("status", {}).get("conditions", []),
-            "status": "healthy" if healthy(data) else "not_ready",
+            "status": "paused" if data["spec"].get("replicas", 1) == 0 else "healthy" if healthy(data) else "not_ready",
         }
 
     def deployments(self):

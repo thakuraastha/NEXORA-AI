@@ -17,7 +17,7 @@ from backend.core.security import admin, content_hash, workspace_write
 from backend.models.tables import ArtifactCheck, GenerationPlan
 from backend.schemas.requests import GenerateRequest
 from backend.services.llm_service import complete_json
-from backend.services.project_context import starter_files, routes, scoped_context
+from backend.services.project_context import starter_files, routes, scoped_context, inference_context
 from backend.schemas.acceptance import HttpExpectation
 
 router = APIRouter(tags=["Connected project workflow"])
@@ -132,7 +132,11 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
             validate_model(body.model)
         raw = ask_model(
             "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as objects with method (uppercase HTTP verb) and path (literal /path with {item_id} where needed). For example a route object with method GET and path /salute. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be actual JSON objects, or null if unspecified. Never encode an object inside a string. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. For the fastapi-web profile a complete HTML/CSS/JavaScript browser UI is included; for API profiles do not imply a frontend is included. Native mobile, desktop applications and framework-specific Java/React/Swift requests require another supported execution profile; state those limitations instead of promising the wrong stack. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
-            {"request": body.prompt, "browser_app": browser_app, "retrieved_starter_context": context},
+            {
+                "request": body.prompt,
+                "browser_app": browser_app,
+                "retrieved_starter_context": inference_context(context),
+            },
             ModelScopePlan.model_json_schema(),
             body.model,
         )

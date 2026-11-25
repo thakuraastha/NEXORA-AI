@@ -19,7 +19,9 @@ class Settings(BaseSettings):
     github_auth_mode: str = "token"
     github_repository: str = ""
     ollama_url: str = "http://localhost:11434"
-    ollama_num_thread: int = 2
+    ollama_num_thread: int = 1
+    ollama_num_ctx: int = 4096
+    ollama_keep_alive: str = "60s"
     ollama_model: str = "codellama:latest"
     generation_mode: str = "llm"
     chroma_path: str = str(ROOT / "data/chroma")

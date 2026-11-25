@@ -95,6 +95,15 @@ def scoped_context(files, question):
     }
 
 
+def inference_context(context):
+    """Avoid sending duplicated full-source evidence to small local models."""
+    return {
+        "content_hash": context["content_hash"],
+        "retrieval": context["retrieval"],
+        "references": [{**ref, "excerpt": ref["excerpt"][:900]} for ref in context["references"][:2]],
+    }
+
+
 def explain_symbols(files, question):
     """Parser-derived facts keep local code guidance useful when model prose is weak."""
     terms = set(re.findall(r"[a-z_][a-z_0-9]+", question.lower()))

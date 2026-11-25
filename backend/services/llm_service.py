@@ -13,14 +13,17 @@ def complete_json(instruction, data, schema=None, model_name=None):
     from backend.core.telemetry import request_id
 
     trace = request_id.get() or uuid.uuid4().hex
+    selected_model = model_name or cfg.ollama_model
     model = ChatOllama(
-        model=model_name or cfg.ollama_model,
+        model=selected_model,
         base_url=cfg.ollama_url,
         temperature=0,
         num_thread=cfg.ollama_num_thread,
+        num_ctx=cfg.ollama_num_ctx,
+        reasoning=False if selected_model.startswith("qwen3") else None,
         format=schema or "json",
         num_predict=4096,
-        keep_alive="15m",
+        keep_alive=cfg.ollama_keep_alive,
         client_kwargs={
             "timeout": 180,
             "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},

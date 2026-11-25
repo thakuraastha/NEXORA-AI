@@ -96,3 +96,30 @@ def test_static_checks_do_not_require_a_writable_ruff_cache(tmp_path, monkeypatc
     result = analyze("x = 1\n")
     assert result["tools"]["ruff"]["status"] == "completed"
     assert result["valid"]
+
+
+def test_inference_keeps_scope_but_bounds_duplicate_source_context(monkeypatch):
+    from backend.services.project_context import routes
+
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    base = starter_files("fastapi-web")
+    seen = []
+
+    def model(instruction, data, *args, **kwargs):
+        seen.append(data)
+        return {"files": base}
+
+    monkeypatch.setattr("backend.services.generator_service.complete_json", model)
+    scope = {
+        "features": [{"id": "browser", "description": "Trusted browser greeting", "routes": routes(base)}],
+        "limitations": [],
+        "approved_additions": [],
+        "acceptance_checks": [],
+        "references": [{"excerpt": "source evidence " * 2000}],
+    }
+    output = generate("Controlled bounded context browser test", "fastapi-web", scope=scope)
+    assert seen[0]["approved_scope"]["features"] == scope["features"]
+    assert "references" not in seen[0]["approved_scope"]
+    refs = seen[0]["retrieved_context"]["references"]
+    assert len(refs) <= 2 and all(len(r["excerpt"]) <= 900 for r in refs)
+    assert output["scope"] == scope

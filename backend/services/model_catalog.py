@@ -1,6 +1,11 @@
 """Hardware-aware choices, with measured performance kept separate from rationale."""
 
 MODEL_GUIDANCE = {
+    "qwen3.5:2b": {
+        "profile": "Newer small model / evaluation",
+        "reason": "Newer general-purpose instruction model with about 2.7 GB of language weights plus a vision projector. A text-only option to evaluate for connected UI/API generation within this machine's memory budget. Local correctness and speed must be established by observed checks; vendor flagship scores are not scores for this 2B model.",
+        "source": "https://ollama.com/library/qwen3.5:2b",
+    },
     "qwen2.5-coder:0.5b": {
         "profile": "Tiny / latency baseline",
         "reason": "About 398 MB of code-specialized weights. Useful for short deterministic helpers and measuring the speed/quality tradeoff. Its limited capacity is a poor default for complex apps; independent tests remain mandatory.",

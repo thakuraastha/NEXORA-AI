@@ -8,8 +8,29 @@ from backend.core.config import settings
 from backend.services.model_catalog import MODEL_GUIDANCE
 
 
+def models_paused():
+    if not __import__("os").getenv("KUBERNETES_SERVICE_HOST"):
+        return False
+    try:
+        from backend.services.kubernetes_service import KubernetesService
+
+        return KubernetesService().raw("ollama")["spec"].get("replicas", 1) == 0
+    except Exception:
+        return False
+
+
 def installed_models():
     cfg = settings()
+    if models_paused():
+        return {
+            "provider": "ollama",
+            "runtime": "kubernetes",
+            "connected": False,
+            "paused": True,
+            "default_model": cfg.ollama_model,
+            "models": [],
+            "message": "Local models are paused to keep your Mac light. Start models only when you need AI generation or chat. Instant starters and saved projects remain available.",
+        }
     try:
         response = httpx.get(cfg.ollama_url.rstrip("/") + "/api/tags", timeout=5)
         response.raise_for_status()

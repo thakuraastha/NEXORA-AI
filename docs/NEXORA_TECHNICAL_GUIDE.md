@@ -279,3 +279,7 @@ See the access guide for credential setup and the verification document for raw
 experiment locations and recovery procedures.
 
 The browser starter uses a real POST /api/greet request from its form, with loading, retry and input-validation states; it is not presented as custom prompt implementation. The current local suite passed 177 non-integration checks and eight real restricted Kubernetes integration checks. CI run 45506218311 passed for commit 4198042; subsequent changes require their own CI result.
+
+## Current Mac resource profile
+
+Daily operation now uses a 2 CPU / 6 GiB Kubernetes VM with Ollama paused by default. The operator can start/pause the fixed Ollama Deployment through the UI; the backend receives only named deployments/scale permission for this control. One CPU, one inference thread and a 60-second keep-alive reduce background load. This operating profile differs from the 4 CPU / 8 GiB experiment environment. Qwen3.5 2B is installed as an additional evaluation choice; no successful arbitrary/full-stack generation benchmark is inferred. See RUN_AND_TROUBLESHOOTING.md for daily commands, credential boundaries, troubleshooting and safe restore.
