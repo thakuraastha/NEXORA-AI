@@ -14,6 +14,19 @@ from backend.schemas.requests import GenerateRequest
 
 _lock = threading.Lock()
 _started = False
+log = logging.getLogger("nexora.jobs")
+
+
+def worker_lock_path():
+    """One worker per database: the lock lives beside a SQLite file, not in a shared checkout folder."""
+    from pathlib import Path
+    from backend.core.database import engine
+
+    database = engine.url.database if engine.dialect.name == "sqlite" else None
+    if database and database != ":memory:":
+        path = Path(database)
+        return path.with_name(path.name + ".worker.lock")
+    return ROOT / "data/generation-worker.lock"
 
 
 def start_worker():
@@ -24,11 +37,12 @@ def start_worker():
         _started = True
 
     def work():
-        worker_lock = (ROOT / "data/generation-worker.lock").open("a")
+        worker_lock = worker_lock_path().open("a")
         try:
             fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             worker_lock.close()
+            log.warning("Generation worker not started: another process already owns %s", worker_lock_path())
             return
         # Keep this descriptor alive for the worker lifetime.
         # An interrupted inference is never replayed automatically.

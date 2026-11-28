@@ -431,3 +431,96 @@ def test_python_platform_images_install_cpu_only_torch():
         text = (ROOT / recipe).read_text()
         assert f"torch=={pinned} --index-url https://download.pytorch.org/whl/cpu" in text, recipe
         assert text.index("download.pytorch.org/whl/cpu") < text.index("-r requirements.lock"), recipe
+
+
+def test_schema_grammar_rejection_falls_back_to_json_mode_once(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from langchain_core.prompts import ChatPromptTemplate
+    from backend.services import llm_service
+
+    formats, instructions = [], []
+
+    class Model:
+        def __init__(self, **kwargs):
+            formats.append(kwargs["format"])
+
+    class Pipeline:
+        def __init__(self, prompt, model):
+            self.prompt = prompt
+
+        def invoke(self, data):
+            if formats[-1] != "json":
+                raise RuntimeError('{"error":{"code":400,"message":"Failed to initialize samplers: failed to parse grammar"}}')
+            instructions.append(self.prompt)
+            return SimpleNamespace(content='{"ok": true}', response_metadata={"done_reason": "stop"})
+
+    class Prompt:
+        def __init__(self, text):
+            self.text = text
+
+        def __or__(self, model):
+            return Pipeline(self.text, model)
+
+    monkeypatch.setattr(ChatPromptTemplate, "from_messages", lambda messages: Prompt(messages[0].content))
+    monkeypatch.setattr(llm_service, "model_profile", lambda *a: {"thinking": False})
+    monkeypatch.setitem(sys.modules, "langchain_ollama", SimpleNamespace(ChatOllama=Model))
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}
+    assert llm_service.complete_json("Plan", {"x": 1}, schema) == {"ok": True}
+    assert formats == [schema, "json"]
+    assert '"required": ["ok"]' in instructions[0]
+
+
+def test_other_model_errors_are_not_retried(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from langchain_core.prompts import ChatPromptTemplate
+    from backend.services import llm_service
+
+    calls = []
+
+    class Pipeline:
+        def invoke(self, data):
+            calls.append(1)
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(ChatPromptTemplate, "from_messages", lambda messages: type("P", (), {"__or__": lambda self, m: Pipeline()})())
+    monkeypatch.setattr(llm_service, "model_profile", lambda *a: None)
+    monkeypatch.setitem(sys.modules, "langchain_ollama", SimpleNamespace(ChatOllama=lambda **kw: object()))
+    with pytest.raises(RuntimeError, match="connection refused"):
+        llm_service.complete_json("Plan", {}, {"type": "object"})
+    assert calls == [1]
+
+
+def test_model_plan_with_list_body_keeps_the_check_without_an_unverifiable_body(client, monkeypatch):
+    monkeypatch.setattr("backend.services.model_service.validate_model", lambda name: name)
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json",
+        lambda *a, **kw: {
+            "requirements": [{"id": "x", "description": "List tasks", "routes": [{"method": "GET", "path": "/tasks"}]}],
+            "proposed_additions": [],
+            "limitations": [],
+            "acceptance_checks": [
+                {"method": "GET", "path": "/tasks", "status": 200, "request_json": None, "expected_json": [{"id": 1}]},
+                {"method": "GET", "path": "/health", "status": 200, "expected_json": {"status": "ok"}},
+            ],
+        },
+    )
+    request = {"project_name": "list-demo", "prompt": "List my tasks please", "template": "fastapi-tasks", "model": "test-model"}
+    response = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"})
+    assert response.status_code == 201, response.text
+    checks = {c["path"]: c for c in response.json()["acceptance_checks"]}
+    assert checks["/tasks"]["status"] == 200 and checks["/tasks"]["expected_json"] is None
+    assert checks["/health"]["expected_json"] == {"status": "ok"}
+
+
+def test_generation_worker_lock_is_per_database(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from backend.core import database
+    from backend.services import job_service
+
+    monkeypatch.setattr(database, "engine", create_engine(f"sqlite:///{tmp_path}/one.db"))
+    first = job_service.worker_lock_path()
+    monkeypatch.setattr(database, "engine", create_engine(f"sqlite:///{tmp_path}/two.db"))
+    second = job_service.worker_lock_path()
+    assert first == tmp_path / "one.db.worker.lock" and second == tmp_path / "two.db.worker.lock"

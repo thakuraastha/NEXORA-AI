@@ -162,6 +162,10 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
             for field in ["request_json", "expected_json"]:
                 if isinstance(example.get(field), str):
                     example[field] = json.loads(example[field]) if example[field].strip() else None
+                # The runner compares object fields only. A list body (e.g. GET /tasks) keeps
+                # its method/path/status check but drops the unverifiable body assertion.
+                if example.get(field) is not None and not isinstance(example[field], dict):
+                    example[field] = None
         proposal = ScopePlan.model_validate(raw)
     # Model-written IDs carry no authority. Assign stable, distinct server IDs
     # before presenting the plan; approval always uses these stored identifiers.
