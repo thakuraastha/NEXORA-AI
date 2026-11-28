@@ -10,6 +10,7 @@ from backend.core.database import get_db
 from backend.core.config import settings
 from backend.models.tables import Project
 from backend.services.project_context import retrieve_source, starter_files
+from tests.staged_model import staged
 
 AUTH = {"Authorization": "Bearer test-secret"}
 
@@ -154,7 +155,7 @@ def test_generation_rejects_unapproved_route_and_missing_modules(monkeypatch):
     files = starter_files("fastapi-hello")
     monkeypatch.setattr(
         "backend.services.generator_service.complete_json",
-        lambda *a, **kw: {"files": {key: files[key] for key in ["app/main.py", "tests/test_main.py"]}},
+        staged(lambda *a, **kw: {"files": {key: files[key] for key in ["app/main.py", "tests/test_main.py"]}}),
     )
     scope = {
         "features": [{"id": "requested", "description": "Need tasks", "routes": ["GET /tasks"]}],

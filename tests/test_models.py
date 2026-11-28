@@ -4,6 +4,7 @@ import httpx
 import pytest
 from backend.core.config import settings, ROOT
 from backend.services import model_service
+from tests.staged_model import staged
 
 
 def response(payload, code=200):
@@ -73,7 +74,7 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
             }
         }
 
-    monkeypatch.setattr("backend.services.generator_service.complete_json", complete)
+    monkeypatch.setattr("backend.services.generator_service.complete_json", staged(complete))
     from backend.services.project_context import routes, starter_files
 
     monkeypatch.setattr(
@@ -100,7 +101,7 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
     assert result.status_code == 201
     assert result.json()["model_used"] == "coder:latest"
     assert result.json()["provider"] == "ollama"
-    assert calls == ["coder:latest"]
+    assert calls and set(calls) == {"coder:latest"}  # one staged call per file, all on the chosen model
     assert settings().ollama_model == original
 
 

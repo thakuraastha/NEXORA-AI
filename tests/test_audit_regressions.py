@@ -63,20 +63,22 @@ def test_model_truncation_is_explicit_and_payload_is_structurally_redacted(monke
     assert captured["reasoning"] is False
 
 
-def test_truncated_generation_does_not_repeat_the_same_budget(monkeypatch):
+def test_truncated_generation_does_not_repeat_the_same_request(monkeypatch):
     from backend.services import generator_service, llm_service
     from backend.core.config import settings
     monkeypatch.setattr(settings(), "generation_mode", "llm")
-    calls = []
+    feedbacks = []
 
     def truncated(*a):
-        calls.append(True)
+        feedbacks.append(a[-1])
         raise llm_service.OutputTruncated("Model output truncated")
 
     monkeypatch.setattr(generator_service, "_generate_once", truncated)
     with pytest.raises(llm_service.OutputTruncated):
         generator_service.generate("A requested app", "fastapi-web")
-    assert len(calls) == 1
+    # One deterministic attempt, then exactly one changed retry (concise feedback,
+    # recovery sampling); a repeated truncation is reported, never retried again.
+    assert len(feedbacks) == 2 and feedbacks[0] is None and "cut off at the output limit" in feedbacks[1]
 
 
 def test_corrupt_queued_job_does_not_starve_following_request(tmp_path, monkeypatch):
