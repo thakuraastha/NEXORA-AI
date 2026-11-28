@@ -815,3 +815,18 @@ def test_unrepaired_contract_violation_is_returned_as_a_blocking_finding(monkeyp
     findings = result["validation"]["app/main.py"]["issues"]
     assert any(i["category"] == "contract" and i["severity"] == "error" for i in findings)
     assert result["validation"]["app/main.py"]["valid"] is False
+
+
+def test_escaped_backticks_are_repaired_only_when_the_result_parses():
+    import shutil
+
+    import pytest
+
+    from backend.services.generator_service import validate_files
+
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    files = validate_files({"web/assets/app.js": "const label = \\`Notes: \\` + 3;\n"})
+    assert files["web/assets/app.js"] == "const label = `Notes: ` + 3;\n"
+    with pytest.raises(ValueError, match="JavaScript syntax error"):
+        validate_files({"web/assets/app.js": "list.innerHTML += \\<div>Loading</div>\\n;\n"})
