@@ -60,10 +60,12 @@ def main():
         "OLLAMA_URL": "http://ollama:11434",
         "OLLAMA_MODEL": "qwen2.5-coder:3b",
         "OLLAMA_NUM_THREAD": "4",
-        # Light profile: measured in the 4 GiB Ollama container with qwen2.5-coder:3b,
-        # 4096 context peaks at ~2.4 GiB while 8192 is OOMKilled. 16384 is host-only.
-        "OLLAMA_NUM_CTX": "4096",
-        "OLLAMA_NUM_PREDICT": "2048",
+        # See ollama.yaml: AppArmor blocks Ollama from stopping expired runners here.
+        "OLLAMA_KEEP_ALIVE": "24h",
+        # Cluster profile: qwen2.5-coder:3b at 8192 context peaked at 2.6 GiB in the
+        # 4 CPU / 6 GiB Ollama container; 4096 truncated full-app generation. 16384 is host-only.
+        "OLLAMA_NUM_CTX": "8192",
+        "OLLAMA_NUM_PREDICT": "4096",
         "GENERATION_MODE": "llm",
         "KUBE_NAMESPACE": "nexora",
         "PROMETHEUS_URL": "http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090",

@@ -259,10 +259,7 @@ Standalone release with verified recovery:
 Done since the first version of this report: the platform image is rebuilt and running in the cluster (`e999fa3`), non-root Ollama is confirmed, and CI is green on the pull request. See section K.
 
 1. **Credential rotation:** if the token-like `GITHUB_TOKEN` value that was once in the working-tree `.env.example` was a real token, revoke it on GitHub. It never reached git history.
-2. **In-cluster AI capacity (decision needed):** the 6 GiB Lima VM has about 300 MB free while `qwen2.5-coder:3b` is loaded. Any other allocation (a backend restart, validation Jobs) can trigger a VM-wide OOM that kills Ollama. Options:
-   - raise the VM to 8 GiB (`limactl edit nexora-k8s`, VM restart);
-   - use `qwen2.5-coder:1.5b` in the cluster;
-   - point `OLLAMA_URL` at the Mac's Ollama, which is about 19 tokens/s versus 1 CPU in the VM.
+2. **AppArmor signal denials (decision needed):** the VM's AppArmor stops container processes from signalling their own children (details in K). A proper fix is a Localhost AppArmor profile in the VM that also allows the stacked peer label; `restricted` Pod Security permits Localhost profiles. Until then, the 24 h keep-alive avoids runner expiry. Changing a model or context options can still leak a runner, which the 6 GiB limit absorbs once.
 3. **Project 15's stored "Runtime validation: failed"** dates from the old image's cleanup bug. Re-run **Validate runnable project** in Code review (needs the workspace token) to replace it.
 4. **Optional cleanup** (blocked by the session's permission policy, harmless):
    - `kubectl --kubeconfig=data/k3s-kubeconfig -n monitoring delete pod nexora-monitoring-kube-state-metrics-698bbf7466-fvsjz`
@@ -337,3 +334,59 @@ Done since the first version of this report: the platform image is rebuilt and r
 | validation | 488 MB | — |
 
 The backend image idles at 103 MiB; the in-cluster backend uses about 120 MiB.
+
+### Resize to 6 vCPUs / 10 GiB (28 Nov 2026, later)
+
+**What changed:**
+- **VM:** `~/.lima/nexora-k8s/lima.yaml` went from 2 vCPUs / 6 GiB to **6 vCPUs / 10 GiB**; the disk was already 60 GiB. Stop, edit and start took about 30 s, and the previous files are kept in the session scratchpad.
+- **Ollama:** limits are now **4 CPUs / 6 GiB** with `OLLAMA_NUM_THREAD=4`. The extra 2 GiB of memory was my addition, made after measuring a 4 GiB OOM.
+- **Keep-alive:** `OLLAMA_KEEP_ALIVE=24h` for both the server and the backend.
+- **Cluster build:** `localhost/nexora-platform:1383777`.
+
+**Memory with the 3B model loaded:**
+
+| VM size | Available | Under parallel validation Jobs |
+|---|---|---|
+| 6 GiB (before) | ~300 MB | VM-wide OOMs |
+| 8 GiB | 2.7 GB | min 2.5 GB, no OOM |
+| 10 GiB | 4.6 GB | min 4.4 GB, no OOM |
+
+**Speed, qwen2.5-coder:3b in the cluster, 1 thread → 4 threads:**
+
+| Step | 1 thread | 4 threads |
+|---|---|---|
+| Planning | 308 s | 52 s |
+| RAG diagnosis | 131 s | 45 s |
+| AI fix | 132 s | 44 s |
+
+**Ollama runner leak:**
+- **Leak:** with `0.40.18-rc0`, an expired or replaced runner stays resident while `/api/ps` reports nothing loaded. Observed: two orphans held 5.1 GB, and a single expiry left 2.36 GB, 130 s after a 10 s keep-alive.
+- **Cause of the earlier OOMs:** a new runner starting on top of a leaked one.
+- **Forced overlap:** under the 6 GiB limit it peaked at 5,371 MiB with no restart; it would have been killed under 4 GiB.
+- **With the 24 h keep-alive:** three requests 70 s apart reused one runner (load times 29 s, 0 s, 0 s), with flat memory and no leak.
+
+**Job failure messages:** these now name the real cause.
+- A looping 3B model ("token repeat limit reached") is reported as a 422 model outcome, not an outage.
+- Generation of a full app with `qwen2.5-coder:3b` failed this way several times in the cluster, which is a model-quality limit. The host `qwen2.5-coder:7b` generated valid apps.
+
+**Host:**
+- The Mac has 10 cores (4 performance, 6 efficiency) and 16 GiB.
+- Docker Desktop's VM (7.8 GiB allowance) plus this 10 GiB VM exceeds physical memory. Quit Docker Desktop while NEXORA runs.
+
+### Ollama 0.40.19 and the real cause of the runner leak
+
+**Upgrade:**
+- Ollama is pinned to stable **0.40.19**: multi-arch index `sha256:7e8c7ba3…46f4`, rolled out in 318 s including the pull.
+- It runs as uid 10001 and serves all 5 models.
+
+**Cause of the leak:** the same leak reproduced on 0.40.19, three `llama-server` processes at 2.49 + 2.49 + 1.28 GB, OOMKilled at 6 GiB. So it isn't Ollama.
+- The VM kernel log shows 142 AppArmor `DENIED operation="signal"` entries: profile `cri-containerd.apparmor.d` sending to peer `cri-containerd.apparmor.d//&unconfined`.
+- Ollama's `kill`/`term` to its own runners is denied, and so is the validation runner's `SIGTERM` (the N1 `PermissionError`).
+- The children carry a stacked label under `no_new_privs`, which `allowPrivilegeEscalation: false` sets and the `restricted` policy requires.
+- Go `SIGURG` preemption signals in Ollama, Grafana plugins and the config reloader are denied too.
+
+**Cluster profile:** context **8,192 / 4,096 output** (peak 2,625 MiB of 6,144 MiB at 14.6 tokens/s), up from 4,096 / 2,048, which truncated full-app output.
+
+**Final in-cluster run** (0.40.19, 4 threads, 8,192 context, 24 h keep-alive):
+- **Passed:** planning 88 s, RAG diagnosis 50 s, AI fix 45 s; one reused runner and no new restarts.
+- **Generation:** stopped by Ollama because `qwen2.5-coder:3b` looped. It's now reported as such, and the host `qwen2.5-coder:7b` generates valid apps.
