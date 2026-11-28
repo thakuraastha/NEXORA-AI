@@ -67,7 +67,9 @@ def test_model_repair_cannot_change_scope_or_trusted_dependencies(monkeypatch):
 
     monkeypatch.setattr("backend.services.generator_service.complete_json", model)
     result = generate("Controlled bounded browser repair test", "fastapi-web")
-    assert {c["target_path"] for c in calls} == set(names)
+    # The stylesheet is never requested from the model: it stays the trusted starter file.
+    assert {c["target_path"] for c in calls} == set(names) - {"web/assets/style.css"}
+    assert result["files"]["web/assets/style.css"] == base["web/assets/style.css"]
     assert calls[1]["target_path"] == "app/main.py" and "app/main.py line 1" in calls[1]["validation_feedback"]
     assert calls[0]["request"] == calls[1]["request"]
     assert calls[0]["approved_scope"] == calls[1]["approved_scope"]

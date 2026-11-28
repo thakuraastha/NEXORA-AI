@@ -663,3 +663,100 @@ def test_fix_reuses_the_diagnosis_of_the_same_log_only(client, monkeypatch):
     assert len(diagnoses) == 1
     client.post("/api/fixes/suggest", json={**body, "log": "A different failure log"}, headers=auth)
     assert len(diagnoses) == 2
+
+
+def test_framework_misuse_and_test_route_drift_are_caught_statically():
+    from backend.services.generator_service import validate_framework_usage, validate_test_contract
+
+    with pytest.raises(ValueError, match="Response\\(status_code=204\\)"):
+        validate_framework_usage({"app/main.py": "from fastapi.responses import JSONResponse\ndef f():\n    return JSONResponse(status_code=204)\n"})
+    validate_framework_usage({"app/main.py": "def f():\n    return JSONResponse(content={}, status_code=200)\n"})
+    app = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/api/notes/{note_id}")\ndef one(note_id: int):\n    return {}\n'
+    ok = 'def test_one(client):\n    assert client.get("/api/notes/1").status_code == 200\n'
+    bad = 'def test_one(client):\n    client.delete("/api/notes/1")\n    client.get("/notes")\n'
+    validate_test_contract({"app/main.py": app, "tests/test_main.py": ok})
+    with pytest.raises(ValueError) as error:
+        validate_test_contract({"app/main.py": app, "tests/test_main.py": bad})
+    assert "DELETE /api/notes/1" in str(error.value) and "GET /notes" in str(error.value)
+
+
+def test_retrieval_warm_up_never_raises(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from backend.services import rag_service
+
+    calls = []
+    monkeypatch.setitem(sys.modules, "rag.retriever", SimpleNamespace(store=lambda: SimpleNamespace(similarity_search=lambda q, k: calls.append(q))))
+    rag_service.warm_retrieval()
+    assert calls
+    monkeypatch.setitem(sys.modules, "rag.retriever", SimpleNamespace(store=lambda: (_ for _ in ()).throw(OSError("no index"))))
+    rag_service.warm_retrieval()
+
+
+def test_static_analysis_errors_trigger_a_repair(monkeypatch):
+    from backend.core.config import settings
+    from backend.services import generator_service
+    from backend.services.project_context import starter_files
+
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    generator_service._cache.clear()
+    good = starter_files("fastapi-hello")
+    broken_main = good["app/main.py"] + "\n\ndef empty_response():\n    return Response(status_code=204)\n"
+    feedbacks = []
+
+    def model(instruction, data, *args, **kwargs):
+        feedbacks.append(data["validation_feedback"])
+        main = broken_main if len([f for f in feedbacks if f is None]) <= 2 and not any(feedbacks) else good["app/main.py"]
+        return {"source": main if data["target_path"] == "app/main.py" else good[data["target_path"]]}
+
+    monkeypatch.setattr(generator_service, "complete_json", model)
+    result = generator_service.generate("A greeting API please", "fastapi-hello")
+    assert result["timing"]["admission_attempts"] == 2
+    assert any(f and "Undefined name `Response`" in f for f in feedbacks)
+    assert all(report["valid"] for report in result["validation"].values())
+
+
+
+def test_tests_must_exercise_every_implemented_route_including_fstrings():
+    from backend.services.generator_service import validate_test_contract
+
+    app = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items/{item_id}")\ndef one(item_id: int):\n    return {}\n@app.delete("/items/{item_id}")\ndef drop(item_id: int):\n    return {}\n'
+    covered = 'def test_a(client):\n    i = 3\n    client.get(f"/items/{i}")\n    client.delete(f"/items/{i}")\n'
+    validate_test_contract({"app/main.py": app, "tests/test_main.py": covered})
+    with pytest.raises(ValueError, match="untested: DELETE /items/{item_id}"):
+        validate_test_contract({"app/main.py": app, "tests/test_main.py": 'def test_a(client):\n    client.get("/items/1")\n'})
+    with pytest.raises(ValueError, match="untested"):
+        validate_test_contract({"app/main.py": app, "tests/test_main.py": "from app.main import app\n"})
+
+
+def test_page_and_tests_are_written_together_after_main_and_before_javascript(monkeypatch):
+    import threading
+    import time as clock
+    from backend.core.config import settings
+    from backend.services import generator_service
+    from backend.services.project_context import starter_files
+
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    generator_service._cache.clear()
+    base = starter_files("fastapi-web")
+    order, active, peak = [], [0], [0]
+    lock = threading.Lock()
+
+    def model(instruction, data, *args, **kwargs):
+        with lock:
+            order.append(data["target_path"])
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        clock.sleep(0.05)
+        with lock:
+            active[0] -= 1
+        if data["target_path"] == "web/assets/app.js":
+            assert set(data["already_generated"]) == {"app/main.py", "web/index.html"}
+        if data["target_path"] == "web/index.html":
+            assert data["stylesheet"] == base["web/assets/style.css"]
+        return {"source": base[data["target_path"]]}
+
+    monkeypatch.setattr(generator_service, "complete_json", model)
+    generator_service.generate("A browser greeting page please", "fastapi-web")
+    assert order[0] == "app/main.py" and order[-1] == "web/assets/app.js"
+    assert set(order[1:3]) == {"web/index.html", "tests/test_main.py"} and peak[0] == 2
