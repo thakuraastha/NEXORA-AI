@@ -561,3 +561,28 @@ def test_looping_model_is_reported_as_a_model_outcome_not_an_outage(client, monk
         headers={"Authorization": "Bearer test-secret"},
     )
     assert response.status_code == 422 and "stuck repeating" in response.json()["detail"]
+
+
+def test_validation_pods_opt_into_a_localhost_apparmor_profile(monkeypatch):
+    from backend.core.config import settings
+    from backend.services.artifact_validation import job_spec
+
+    def pod_security():
+        return job_spec("validate-x", "localhost/runner@sha256:" + "a" * 64, [], "b" * 64)["spec"]["template"]["spec"]["securityContext"]
+
+    monkeypatch.setattr(settings(), "validation_apparmor_profile", "")
+    assert "appArmorProfile" not in pod_security()
+    monkeypatch.setattr(settings(), "validation_apparmor_profile", "nexora-workload")
+    assert pod_security()["appArmorProfile"] == {"type": "Localhost", "localhostProfile": "nexora-workload"}
+    assert pod_security()["runAsNonRoot"] is True
+
+
+def test_apparmor_profile_keeps_container_protections_and_allows_stacked_peers():
+    text = (ROOT / "kubernetes/platform/apparmor/nexora-workload").read_text()
+    for rule in ["deny mount,", "deny /sys/kernel/security/** rwklx,", "deny @{PROC}/kcore rwklx,", "signal (send,receive) peer=nexora-workload//&unconfined,"]:
+        assert rule in text
+    import yaml
+
+    docs = list(yaml.safe_load_all((ROOT / "kubernetes/platform/ollama.yaml").read_text()))
+    pod = next(d for d in docs if d and d["kind"] == "Deployment")["spec"]["template"]["spec"]
+    assert pod["securityContext"]["appArmorProfile"] == {"type": "Localhost", "localhostProfile": "nexora-workload"}
