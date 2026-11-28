@@ -70,7 +70,11 @@ def main():
     for deployment, container in TARGETS:
         spec = json.loads(run(KUBE + ["get", "deploy", deployment, "-o", "json"]))
         previous[deployment] = spec["spec"]["template"]["spec"]["containers"][0]["image"]
-        run(KUBE + ["set", "image", f"deploy/{deployment}", f"{container}={image}"])
+        if previous[deployment] == image:
+            # Same tag re-imported: the spec does not change, so restart to pick up the new image.
+            run(KUBE + ["rollout", "restart", f"deploy/{deployment}"])
+        else:
+            run(KUBE + ["set", "image", f"deploy/{deployment}", f"{container}={image}"])
         try:
             run(KUBE + ["rollout", "status", f"deploy/{deployment}", "--timeout=240s"])
         except subprocess.CalledProcessError:
