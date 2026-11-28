@@ -36,7 +36,13 @@ def image_ids(deployment):
     selector = json.loads(run(KUBE + ["get", "deploy", deployment, "-o", "json"]))["spec"]["selector"]["matchLabels"]
     labels = ",".join(f"{k}={v}" for k, v in selector.items())
     pods = json.loads(run(KUBE + ["get", "pods", "-l", labels, "--field-selector=status.phase=Running", "-o", "json"]))
-    return [status["imageID"] for pod in pods["items"] for status in pod["status"].get("containerStatuses", [])]
+    # Pods from the previous ReplicaSet can still be terminating right after rollout.
+    return [
+        status["imageID"]
+        for pod in pods["items"]
+        if not pod["metadata"].get("deletionTimestamp")
+        for status in pod["status"].get("containerStatuses", [])
+    ]
 
 
 def main():
