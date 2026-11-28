@@ -1,4 +1,82 @@
-# Google Cloud deployment readiness
+# Google Cloud deployment
+
+## Live deployment (29 November 2026)
+
+NEXORA runs on Google Cloud. Every push to `main` on GitHub builds and deploys it.
+
+**Cost:** the billing account is a **free-trial account**, which Google does not charge unless it is upgraded manually. The deployment uses its welcome credit (₹28,531, valid until 3 Feb 2027).
+
+| Safeguard | Setting |
+|---|---|
+| Upgrading the account | Never. When the credit runs out or expires, resources stop. |
+| Nightly stop | The VM stops at 02:00 IST (resource policy `nexora-nightly-stop`). |
+| Budget alert | `nexora-credit-burn`: alerts at 50%, 90% and 100% of ₹5,000 gross usage. |
+| VM cost | About ₹35 per running hour, taken from the credit. |
+
+**Project:** `gen-lang-client-0103573973` (Gemini Project). The account's limit on new projects was reached, so NEXORA shares this project. Region `asia-south1`, zone `asia-south1-b`.
+
+**Resources:**
+
+| Piece | Resource |
+|---|---|
+| VM | `nexora-vm`: c3-standard-8 (8 vCPU, 32 GB), Ubuntu 24.04, 100 GB pd-balanced. It runs K3s (stable channel) with the `nexora-workload` AppArmor profile, set up by `deploy/gcp/vm_startup.sh`. |
+| Services on the VM | Backend, Studio, in-cluster Ollama with `qwen2.5-coder:7b` (CPU, 8,192 context), restricted validation Jobs, Prometheus, Grafana and Alertmanager (kube-prometheus-stack 92.16.0) |
+| Images | Artifact Registry `asia-south1-docker.pkg.dev/gen-lang-client-0103573973/nexora/{platform,validation}`, deployed by digest |
+| GitHub link | Cloud Build connection `nexora-github` → repository `NEXORA-AI` → trigger `nexora-deploy` on `^main$` (pushes that change only `docs/**` or `*.md` are skipped), running `deploy/gcp/cloudbuild.yaml` as `nexora-deployer` |
+| Deploy step | Copies `kubernetes/`, `monitoring/` and `deploy/gcp/` to the VM over IAP SSH, then runs `deploy/gcp/deploy_on_vm.sh` with the exact digests. That script pulls the images with the VM's short-lived token, upgrades monitoring, applies the manifests, pulls the model if missing, indexes the runbooks and waits for every rollout. |
+| Secrets | The workspace token is in Secret Manager (`nexora-admin-token`). Only the VM's service account can read it, and it is never printed. GitHub API access (CI/CD and Releases pages) is not configured; connect it from Studio with a fine-grained token. |
+| Network | Studio (NodePort 30501) and Grafana (30300) are admitted only from Google's IAP range (`nexora-allow-iap`). Nothing is published on the internet. The project's default `default-allow-ssh` rule still allows SSH from anywhere, protected by OS Login keys. |
+
+**Verified on the VM (29 November 2026):**
+
+| Check | Result |
+|---|---|
+| GitHub-triggered deploys | `b102aaa` (manual run) and `165f654` (started by the push to `main`): build, push and deploy all succeeded; the first took 9 minutes |
+| Pods | 13 running across `nexora`, `monitoring` and `kube-system` |
+| Studio and Grafana | 200 through the IAP tunnels; Studio pages load without exceptions |
+| Prometheus | 14 of 14 targets up |
+| Backend routes | `/health` returns 200. GET routes: 13 return 200, 8 return 401 without a token, and 2 return 503 because GitHub isn't configured (`/api/pipelines`, `/api/deliveries`). |
+| Write routes | All 43 reject requests without a token |
+| AI runtime | In-cluster Ollama `qwen2.5-coder:7b` |
+| API app | Generated in 182 s; passed restricted Kubernetes validation in 6 s |
+| Browser app | Generated in 641 s (2 attempts); passed validation in 6 s |
+| Failure diagnosis | 74 s |
+| AI fix | 54 s (removed the bad import) |
+
+CPU-only inference makes the AI steps about 2–4 times slower than on the Mac. The free trial allows no GPUs.
+
+**One-time setup** (already done; idempotent): `deploy/gcp/setup_project.sh PROJECT BILLING_ACCOUNT`.
+
+**Open the deployment from your Mac.** Keep each tunnel running in its own terminal.
+
+```sh
+gcloud compute start-iap-tunnel nexora-vm 30501 --local-host-port=localhost:18501 --zone asia-south1-b --project gen-lang-client-0103573973
+gcloud compute start-iap-tunnel nexora-vm 30300 --local-host-port=localhost:13000 --zone asia-south1-b --project gen-lang-client-0103573973
+```
+
+Studio is then at http://localhost:18501 and Grafana at http://localhost:13000.
+
+To get the workspace token (it prints to your terminal only):
+
+```sh
+gcloud secrets versions access latest --secret nexora-admin-token --project gen-lang-client-0103573973
+```
+
+The Grafana `admin` password is in the `monitoring/nexora-monitoring-grafana` Secret on the VM.
+
+**Start and stop the VM:**
+
+```sh
+gcloud compute instances start nexora-vm --zone asia-south1-b --project gen-lang-client-0103573973
+gcloud compute instances stop nexora-vm --zone asia-south1-b --project gen-lang-client-0103573973
+```
+
+Starting it brings every service back from its disks. Stop it when you're not using it to save credit.
+
+---
+
+The sections below are the earlier readiness notes, kept for reference.
+
 
 Prepared 29 November 2026 (IST). No Google Cloud resources have been created.
 
