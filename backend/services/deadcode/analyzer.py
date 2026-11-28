@@ -7,7 +7,17 @@ import re
 from functools import lru_cache
 from collections import defaultdict
 
-VERSION = "python-graph-2"
+VERSION = "python-graph-3"
+# Review classes. Removal still requires a human "confirmed_unused" review for every class.
+CLASSIFICATIONS = {
+    "high": "confirmed_unused_candidate",
+    "medium": "potentially_unused",
+    "low": "dynamic_or_uncertain",
+}
+
+
+def classify(confidence):
+    return CLASSIFICATIONS.get(confidence, "dynamic_or_uncertain")
 EXECUTABLE = {"CALLS", "REFERENCES", "REGISTERS_CALLBACK"}
 
 
@@ -251,6 +261,7 @@ def parse_file(path, source, version=VERSION):
                 or not name
             ):
                 limitations.append("Dynamic call/reflection can hide references")
+            self.visit(node.func)
             for arg in [*node.args, *[k.value for k in node.keywords]]:
                 if isinstance(arg, (ast.Name, ast.Attribute)):
                     facts.append(
@@ -289,6 +300,9 @@ def parse_file(path, source, version=VERSION):
                         "reason": "loaded member",
                     }
                 )
+
+            if not isinstance(node.value, ast.Name):
+                self.visit(node.value)
 
         def visit_Global(self, node):
             limitations.append("Dynamic global/nonlocal rebinding limits resolution")
@@ -532,6 +546,7 @@ def analyze_sources(files, entry_points=(), public_api=True, include_tests=False
                 "callers": sorted(incoming[node["id"]]),
                 "recursive_group": group,
                 "confidence": confidence,
+                "classification": classify(confidence),
                 "confidence_reason": "Strong static scope evidence"
                 if confidence == "high"
                 else "Incomplete, dynamic, public or method resolution limits certainty",
@@ -544,6 +559,12 @@ def analyze_sources(files, entry_points=(), public_api=True, include_tests=False
         "edges": edges,
         "unresolved": unresolved,
         "roots": sorted(roots),
+        # Framework-managed and convention entry points are roots, never findings.
+        "entry_points": sorted(
+            node["id"]
+            for node in nodes.values()
+            if any("framework" in reason or "test function" in reason for reason in node["roots"])
+        ),
         "findings": findings,
         "failed_files": failed,
         "parsed_files": sorted(parsed),

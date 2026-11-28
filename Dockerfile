@@ -10,6 +10,8 @@ COPY knowledge_base ./knowledge_base
 COPY scripts ./scripts
 COPY .github ./.github
 COPY kubernetes ./kubernetes
+COPY migrations ./migrations
+COPY docs ./docs
 RUN mkdir data && chown -R 10001:10001 /app/data
 USER 10001
 EXPOSE 8000

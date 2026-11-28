@@ -1,9 +1,72 @@
+import threading
+import httpx
 import json
 from backend.core.config import settings
-from backend.core.security import redact
+from backend.core.security import redact_tree
 
 
-def complete_json(instruction, data, schema=None, model_name=None):
+_profiles = {}
+_profiles_lock = threading.Lock()
+
+
+def model_profile(url, model):
+    """Capabilities and KV-cache cost from Ollama /api/show. Failures return None and are retried later."""
+    key = (url, model)
+    with _profiles_lock:
+        if key in _profiles:
+            return _profiles[key]
+    try:
+        response = httpx.post(url.rstrip("/") + "/api/show", json={"model": model}, timeout=5)
+        response.raise_for_status()
+        body = response.json()
+        info = body.get("model_info") or {}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
+
+    def field(suffix):
+        return next((value for name, value in info.items() if name.endswith("." + suffix)), None)
+
+    layers, heads, kv_heads = field("block_count"), field("attention.head_count"), field("attention.head_count_kv")
+    width, head_dim = field("embedding_length"), field("attention.key_length")
+    if not head_dim and width and heads:
+        head_dim = width // heads
+    kv = kv_heads or heads
+    profile = {
+        "thinking": "thinking" in (body.get("capabilities") or []),
+        "context_length": field("context_length"),
+        # Keys and values, f16, for every layer and KV head.
+        "kv_bytes_per_token": 2 * layers * kv * head_dim * 2 if layers and kv and head_dim else None,
+    }
+    with _profiles_lock:
+        _profiles[key] = profile
+        while len(_profiles) > 32:
+            _profiles.pop(next(iter(_profiles)))
+    return profile
+
+
+def supports_thinking(url, model):
+    return bool((model_profile(url, model) or {}).get("thinking"))
+
+
+def context_window(profile, configured=None, kv_budget_mb=None):
+    """Configured context, reduced to the model's limit and to the KV-cache memory budget."""
+    cfg = settings()
+    window = configured or cfg.ollama_num_ctx
+    profile = profile or {}
+    if profile.get("context_length"):
+        window = min(window, int(profile["context_length"]))
+    per_token = profile.get("kv_bytes_per_token")
+    if per_token:
+        affordable = (kv_budget_mb or cfg.ollama_kv_cache_mb) * 1024 * 1024 // per_token
+        window = min(window, max(2048, affordable // 1024 * 1024))
+    return window
+
+
+class OutputTruncated(ValueError):
+    pass
+
+
+def complete_json(instruction, data, schema=None, model_name=None, output_tokens=None):
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.messages import SystemMessage
     from langchain_ollama import ChatOllama
@@ -14,18 +77,22 @@ def complete_json(instruction, data, schema=None, model_name=None):
 
     trace = request_id.get() or uuid.uuid4().hex
     selected_model = model_name or cfg.ollama_model
+    profile = model_profile(cfg.ollama_url, selected_model)
+    num_ctx = context_window(profile)
+    # Reserve at least half the window for instructions, retrieved context and source.
+    num_predict = min(output_tokens or cfg.ollama_num_predict, num_ctx // 2)
     model = ChatOllama(
         model=selected_model,
         base_url=cfg.ollama_url,
         temperature=0,
         num_thread=cfg.ollama_num_thread,
-        num_ctx=cfg.ollama_num_ctx,
-        reasoning=False if selected_model.startswith("qwen3") else None,
+        num_ctx=num_ctx,
+        reasoning=False if (profile or {}).get("thinking") else None,
         format=schema or "json",
-        num_predict=4096,
+        num_predict=num_predict,
         keep_alive=cfg.ollama_keep_alive,
         client_kwargs={
-            "timeout": 180,
+            "timeout": cfg.ollama_timeout_seconds,
             "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},
         },
     )
@@ -41,7 +108,9 @@ def complete_json(instruction, data, schema=None, model_name=None):
     from backend.core.telemetry import operation
 
     with operation("ollama_generation", model_name or cfg.ollama_model):
-        response = (prompt | model).invoke({"data": redact(json.dumps(data))})
+        response = (prompt | model).invoke({"data": json.dumps(redact_tree(data))})
+    if response.response_metadata.get("done_reason") == "length":
+        raise OutputTruncated("Model output truncated: increase the output/context budget or narrow the requested scope")
     result = json.loads(response.content)
     if not isinstance(result, dict):
         raise ValueError("Expected a structured JSON object from the model")

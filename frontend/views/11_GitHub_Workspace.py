@@ -1,7 +1,7 @@
 """Private repository access and human-approved exact-base pull requests."""
 
 import streamlit as st
-from client import api, setup, authorized, need_admin, fingerprint, project_flow
+from client import api, setup, authorized, need_admin, fingerprint, project_flow, cached_get
 
 
 TOKEN_PAGE = "https://github.com/settings/personal-access-tokens/new"
@@ -247,7 +247,7 @@ def read_file(selected, tree, path):
 
 
 def local_models():
-    catalog = api("GET", "/api/models") or {}
+    catalog = cached_get("models", "/api/models") or {}
     return [item["name"] for item in catalog.get("models", [])]
 
 

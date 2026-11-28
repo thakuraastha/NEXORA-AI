@@ -22,7 +22,7 @@ def main(image):
         raise ValueError("Release target already exists; refusing to overwrite it")
     deployment = yaml.safe_load((ROOT / "kubernetes/deployment.yaml").read_text())
     deployment["metadata"]["annotations"] = {"nexora.ai/bootstrap": "trusted-starter-not-a-generated-release"}
-    deployment["spec"]["replicas"] = 2
+    deployment["spec"]["replicas"] = 1
     pod = deployment["spec"]["template"]["spec"]
     pod["imagePullSecrets"] = [{"name": "ghcr-pull"}]
     pod["containers"][0]["image"] = image

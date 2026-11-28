@@ -83,6 +83,16 @@ refresh_history = st.button("Load deployment history")
 history = snapshot("kube.history", "/api/deployment-history", refresh_history)
 snapshot_note(history)
 if history["value"]:
-    st.dataframe(history["value"], width="stretch", hide_index=True)
+    records = history["value"]
+    if active:
+        selected = [item for item in records if item.get("project_id") == active["id"]]
+        if selected:
+            st.dataframe(selected, width="stretch", hide_index=True)
+        else:
+            st.info("No release events are recorded for this project.")
+        with st.expander("Workspace deployment history — includes other projects and legacy releases"):
+            st.dataframe(records, width="stretch", hide_index=True)
+    else:
+        st.dataframe(records, width="stretch", hide_index=True)
 elif history["value"] == []:
     st.info("No deployment events recorded yet.")

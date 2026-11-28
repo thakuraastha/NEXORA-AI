@@ -49,7 +49,7 @@ def test_unknown_or_unavailable_model_cannot_generate(client, monkeypatch, name,
     result = client.post(
         "/api/generate",
         json={"project_name": "model-test", "prompt": "Create a task API", "template": "fastapi-tasks", "model": name},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == status
     assert client.get("/api/projects").json() == []
 
@@ -92,11 +92,11 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
         "template": "fastapi-tasks",
         "model": "coder:latest",
     }
-    plan = client.post("/api/generation-plans", json=request).json()
+    plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"}).json()
     result = client.post(
         "/api/generate",
         json={**request, "plan_id": plan["plan_id"], "scope_approved": True},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     assert result.json()["model_used"] == "coder:latest"
     assert result.json()["provider"] == "ollama"
@@ -112,5 +112,5 @@ def test_model_name_cannot_be_an_arbitrary_endpoint(client):
             "prompt": "Create a task API",
             "model": "http://attacker.invalid/?secret=true",
         },
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 422

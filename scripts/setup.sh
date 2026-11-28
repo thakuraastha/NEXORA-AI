@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 "${PYTHON:-python3.13}" -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt

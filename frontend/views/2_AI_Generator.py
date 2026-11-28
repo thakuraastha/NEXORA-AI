@@ -1,9 +1,13 @@
 import json
 import streamlit as st
-from client import setup, api, valid_name, snapshot, project_flow, activate_project, authorized
+from client import setup, api, valid_name, snapshot, project_flow, activate_project, authorized, invalidate
 
 setup("AI application generator")
 active = project_flow(0)
+with st.expander("Supported application profiles"):
+    capabilities = snapshot("generation.capabilities", "/api/generation-capabilities")["value"]
+    if capabilities:
+        st.json(capabilities)
 config, assist = st.columns([1.3, 1], gap="large")
 with assist:
     st.subheader("Your AI engine")
@@ -66,7 +70,7 @@ with assist:
             "POST", "/api/deployments/ollama/power", json={"enabled": not bool((catalog or {}).get("connected"))}
         )
         if result:
-            st.session_state.pop("snapshot:models", None)
+            invalidate("models")
             st.rerun()
     st.caption(
         "Run one model at a time. Pause models after AI work to release memory; saved projects and monitoring stay available."
@@ -241,11 +245,19 @@ job_id = st.query_params.get("generation_job")
 if job_id:
     st.caption("This generation is saved on the backend. You can refresh this page or keep its URL to return.")
 
-    @st.fragment(run_every="1s")
+    terminal_key = "generation.terminal." + job_id
+
+    @st.fragment(run_every=None if st.session_state.get(terminal_key) else "1s")
     def job_progress():
         job = api("GET", f"/api/generation-jobs/{job_id}")
         if not job:
+            if st.session_state.get("api.last_status") == 404:
+                st.query_params.pop("generation_job", None)
+                st.rerun()
             return
+        if job["status"] in {"completed", "failed", "cancelled", "interrupted"} and not st.session_state.get(terminal_key):
+            st.session_state[terminal_key] = True
+            st.rerun()
         st.info(job["status"].title() + " · " + job["message"])
         if job.get("trace_id"):
             st.caption("Request trace: " + job["trace_id"])

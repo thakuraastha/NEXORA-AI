@@ -10,7 +10,7 @@ from backend.services.artifact_validation import job_spec
 
 
 def test_review_recomputes_stale_evidence_for_current_hash(client):
-    pid = client.post("/api/projects", json={"project_name": "fresh-review"}).json()["id"]
+    pid = client.post("/api/projects", json={"project_name": "fresh-review"}, headers={"Authorization": "Bearer test-secret"}).json()["id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
         p = db.get(Project, pid)
         p.files = {"app/main.py": 'def greet():\n    """Current source."""\n    return 1\n'}
@@ -35,7 +35,7 @@ def test_review_recomputes_stale_evidence_for_current_hash(client):
 
 
 def test_standalone_execution_receipt_cannot_authorize_release(client):
-    pid = client.post("/api/projects", json={"project_name": "kube-only"}).json()["id"]
+    pid = client.post("/api/projects", json={"project_name": "kube-only"}, headers={"Authorization": "Bearer test-secret"}).json()["id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
         p = db.get(Project, pid)
         p.files = {"app/main.py": "pass\n"}

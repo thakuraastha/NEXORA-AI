@@ -4,10 +4,13 @@ import contextvars
 import logging
 import time
 import uuid
-import re
+import threading
 from contextlib import contextmanager
 from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from fastapi import Response
+
+_trace_cleanup_lock = threading.Lock()
+_last_trace_cleanup = 0.0
 
 request_id = contextvars.ContextVar("request_id", default="")
 TARGETS = Gauge("nexora_latency_target_seconds", "Initial latency target", ["operation"])
@@ -28,6 +31,7 @@ OUTCOMES = Counter("nexora_operation_results_total", "Operation results", ["oper
 
 
 def record_span(name, outcome, duration):
+    global _last_trace_cleanup
     if not request_id.get():
         return
     try:
@@ -44,6 +48,13 @@ def record_span(name, outcome, duration):
                     duration_seconds=duration,
                 )
             )
+            from datetime import datetime, timezone, timedelta
+            from sqlalchemy import delete
+
+            with _trace_cleanup_lock:
+                if time.monotonic() - _last_trace_cleanup >= 3600:
+                    db.execute(delete(TraceSpan).where(TraceSpan.created_at < datetime.now(timezone.utc) - timedelta(days=7)))
+                    _last_trace_cleanup = time.monotonic()
             db.commit()
     except Exception:
         log.debug("Trace storage unavailable")
@@ -92,12 +103,7 @@ def instrument(app):
 
     @app.middleware("http")
     async def observe(request, call_next):
-        incoming = request.headers.get("traceparent", "")
-        identifier = (
-            incoming.split("-")[1]
-            if re.fullmatch(r"00-[a-f0-9]{32}-[a-f0-9]{16}-0[01]", incoming) and incoming.split("-")[1] != "0" * 32
-            else uuid.uuid4().hex
-        )
+        identifier = uuid.uuid4().hex
         token = request_id.set(identifier)
         start = time.monotonic()
         status = 500
@@ -144,7 +150,10 @@ def instrument(app):
                 from backend.core.database import get_db
 
                 if get_db not in app.dependency_overrides:
-                    record_span(request.method + " " + route, str(status), time.monotonic() - start)
+                    from starlette.concurrency import run_in_threadpool
+
+                    if route not in {"/health", "/metrics"}:
+                        await run_in_threadpool(record_span, request.method + " " + route, str(status), time.monotonic() - start)
                     if request.method not in {"GET", "HEAD", "OPTIONS"}:
                         try:
                             from backend.core.database import SessionLocal

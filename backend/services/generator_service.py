@@ -11,6 +11,7 @@ from backend.services.ast_service import analyze
 from backend.services.llm_service import complete_json
 
 _cache = OrderedDict()
+_cache_lock = __import__("threading").Lock()
 
 
 def validate_routing_contract(files):
@@ -128,6 +129,10 @@ def generate(prompt, template, model_name=None, scope=None, strategy="custom"):
             result["timing"]["admission_attempts"] = attempt + 1
             return result
         except ValueError as exc:
+            from backend.services.llm_service import OutputTruncated
+
+            if isinstance(exc, OutputTruncated):
+                raise
             if attempt + 1 == attempts:
                 raise
             feedback = str(exc)[:500]
@@ -145,11 +150,12 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
     key = content_cache_key = json.dumps(
         [prompt, selected, model_name or settings().ollama_model, mode, scope], sort_keys=True
     )
-    if key in _cache:
-        result = copy.deepcopy(_cache[key])
-        _cache.move_to_end(key)
-        result["timing"] = {"total_seconds": round(time.perf_counter() - started, 4), "cache_hit": True}
-        return result
+    with _cache_lock:
+        if key in _cache:
+            result = copy.deepcopy(_cache[key])
+            _cache.move_to_end(key)
+            result["timing"] = {"total_seconds": round(time.perf_counter() - started, 4), "cache_hit": True}
+            return result
     if mode == "llm":
         from backend.services.project_context import scoped_context, inference_context
 
@@ -278,7 +284,8 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         "timing": {"total_seconds": round(time.perf_counter() - started, 4), "cache_hit": False},
     }
     if all(report["valid"] for report in reports.values()):
-        _cache[content_cache_key] = copy.deepcopy(output)
-        while len(_cache) > 4:
-            _cache.popitem(last=False)
+        with _cache_lock:
+            _cache[content_cache_key] = copy.deepcopy(output)
+            while len(_cache) > 4:
+                _cache.popitem(last=False)
     return output

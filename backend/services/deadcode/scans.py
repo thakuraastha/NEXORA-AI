@@ -26,7 +26,7 @@ def recover_scans(factory):
         db.commit()
 
 
-def run_scan(identifier, factory):
+def _run_scan(identifier, factory):
     started = time.monotonic()
     with factory() as db:
         scan = db.get(DeadScan, identifier)
@@ -117,6 +117,7 @@ def run_scan(identifier, factory):
                 if any(item["reason"] == "unsupported language" for item in provenance.get("skipped", [])):
                     for item in result["findings"]:
                         item["confidence"] = "low"
+                        item["classification"] = "dynamic_or_uncertain"
                         item["limitations"].append("Unsupported-language callers and FFI boundaries are not modeled")
                 for finding in result["findings"]:
                     identity = finding["symbol"]["identity"]
@@ -197,6 +198,19 @@ def run_scan(identifier, factory):
                     if isinstance(exc, ValueError)
                     else "Scan failed; inspect source availability, permissions and parser limits"
                 )
+                scan.completed_at = now()
+                db.commit()
+
+
+def run_scan(identifier, factory):
+    try:
+        _run_scan(identifier, factory)
+    except Exception:
+        with factory() as db:
+            scan = db.get(DeadScan, identifier)
+            if scan and scan.status not in {"cancelled", "completed", "partial"}:
+                scan.status = "failed"
+                scan.error = "Scan setup failed; verify the project, source configuration and database"
                 scan.completed_at = now()
                 db.commit()
 

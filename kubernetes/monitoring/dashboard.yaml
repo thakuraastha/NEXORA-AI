@@ -5,6 +5,8 @@ metadata:
   namespace: monitoring
   labels:
     grafana_dashboard: '1'
+  annotations:
+    nexora.ai/generated-from: monitoring/grafana/dashboards/nexora.json
 data:
   nexora.json: "{\n  \"uid\": \"nexora\",\n  \"title\": \"NEXORA AI \\u2014 Kubernetes\
     \ & Application Monitoring\",\n  \"schemaVersion\": 39,\n  \"version\": 3,\n \
@@ -110,7 +112,7 @@ data:
     \   \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\"\
     ,\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n      \
     \  {\n          \"expr\": \"histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~\\\
-    \"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\\\
+    \"/api/generate|/api/generation-plans|/api/projects/.*/(chat|validate)|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\\\
     \"}[5m])))\",\n          \"refId\": \"A\",\n          \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\
     \n        },\n        {\n          \"refId\": \"B\",\n          \"expr\": \"nexora_latency_target_seconds{operation=\\\
     \"api\\\"}\",\n          \"legendFormat\": \"API target\"\n        }\n      ],\n\
@@ -185,4 +187,4 @@ data:
     \       \"tooltip\": {\n          \"mode\": \"multi\"\n        }\n      }\n  \
     \  }\n  ],\n  \"links\": [\n    {\n      \"title\": \"NEXORA request investigation\"\
     ,\n      \"type\": \"link\",\n      \"url\": \"http://127.0.0.1:8501/Workspace_Operations\"\
-    ,\n      \"targetBlank\": true,\n      \"keepTime\": true\n    }\n  ]\n}"
+    ,\n      \"targetBlank\": true,\n      \"keepTime\": true\n    }\n  ]\n}\n"

@@ -21,7 +21,10 @@ from backend.api import (
 
 @asynccontextmanager
 async def lifespan(app):
-    initialize()
+    from backend.core.database import get_db
+
+    if get_db not in app.dependency_overrides:
+        initialize()
     from backend.services.job_service import start_worker
 
     from backend.core.database import get_db

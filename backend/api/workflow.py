@@ -64,9 +64,14 @@ class ModelScopePlan(ScopePlan):
     acceptance_checks: list[ModelHttpExample] = Field(default_factory=list, max_length=20)
 
 
-def ask_model(instruction, data, schema, model_name):
+# Task budgets: whole-project generation uses OLLAMA_NUM_PREDICT; structured answers need less.
+PLAN_OUTPUT_TOKENS = 4096
+CHAT_OUTPUT_TOKENS = 2048
+
+
+def ask_model(instruction, data, schema, model_name, output_tokens=None):
     try:
-        return complete_json(instruction, data, schema, model_name=model_name)
+        return complete_json(instruction, data, schema, model_name=model_name, output_tokens=output_tokens)
     except (HTTPException, ValueError):
         raise
     except Exception as exc:
@@ -139,6 +144,7 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
             },
             ModelScopePlan.model_json_schema(),
             body.model,
+            output_tokens=PLAN_OUTPUT_TOKENS,
         )
         for prefix, items in [
             ("requirement", raw.get("requirements", [])),
@@ -426,6 +432,7 @@ def chat(project_id: int, body: ChatRequest, db: Session = Depends(get_db)):
         {"question": body.question, **context},
         schema,
         body.model,
+        output_tokens=CHAT_OUTPUT_TOKENS,
     )
     answer = ChatAnswer.model_validate(raw).model_dump()
     references = {item["id"]: item for item in context["references"]}

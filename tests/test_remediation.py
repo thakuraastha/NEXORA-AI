@@ -1,0 +1,425 @@
+"""Regression tests for the remediation pass (auth coverage, leases, pipeline sync, RAG, dashboards)."""
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from kubernetes.client.exceptions import ApiException
+
+from backend.main import app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_every_write_operation_requires_workspace_authentication(client):
+    checked = []
+    for path, operations in app.openapi()["paths"].items():
+        for method in operations:
+            if method.upper() in {"GET", "HEAD", "OPTIONS"}:
+                continue
+            response = client.request(method.upper(), re.sub(r"\{[^}]+\}", "1", path), json={})
+            checked.append((response.status_code, method, path))
+    assert len(checked) > 30
+    assert [row for row in checked if row[0] != 401] == []
+
+
+class FakeCoordination:
+    def __init__(self, existing=None):
+        self.existing = existing
+        self.created, self.deleted = [], []
+
+    def create_namespaced_lease(self, namespace, body, **kwargs):
+        if self.existing is not None:
+            raise ApiException(status=409)
+        spec = body["spec"]
+        stamp = datetime.fromisoformat(spec["renewTime"].replace("Z", "+00:00"))
+        self.existing = lease(spec["holderIdentity"], stamp, spec["leaseDurationSeconds"], uid=f"uid-{len(self.created)}")
+        self.created.append(body)
+        return self.existing
+
+    def read_namespaced_lease(self, name, namespace, **kwargs):
+        return self.existing
+
+    def delete_namespaced_lease(self, name, namespace, body=None, **kwargs):
+        if self.existing is None:
+            raise ApiException(status=404)
+        if body["preconditions"]["uid"] != self.existing.metadata.uid:
+            raise ApiException(status=409)
+        self.deleted.append(body["preconditions"])
+        self.existing = None
+
+
+def lease(holder, renewed, duration, uid="stale"):
+    return SimpleNamespace(
+        spec=SimpleNamespace(
+            holder_identity=holder, renew_time=renewed, acquire_time=renewed, lease_duration_seconds=duration
+        ),
+        metadata=SimpleNamespace(uid=uid, resource_version="7", creation_timestamp=renewed),
+    )
+
+
+def kube(tmp_path, coordination):
+    from backend.services.kubernetes_service import KubernetesService
+
+    service = object.__new__(KubernetesService)
+    service.namespace, service.coordination, service.operation_root = "nexora", coordination, tmp_path
+    service.rollout_timeout = 120
+    return service
+
+
+def test_lease_records_duration_and_is_released(tmp_path):
+    coordination = FakeCoordination()
+    service = kube(tmp_path, coordination)
+    service.acquire("nexora-app")
+    spec = coordination.created[0]["spec"]
+    assert spec["leaseDurationSeconds"] >= 600 and spec["acquireTime"] and spec["renewTime"]
+    service.release()
+    assert coordination.existing is None
+
+
+def test_live_lease_blocks_and_expired_lease_is_taken_over(tmp_path):
+    now = datetime.now(timezone.utc)
+    coordination = FakeCoordination(lease("other:nexora-app", now, 600))
+    with pytest.raises(HTTPException) as busy:
+        kube(tmp_path, coordination).acquire("nexora-app")
+    assert busy.value.status_code == 409 and coordination.deleted == []
+
+    coordination.existing = lease("crashed:nexora-app", now - timedelta(hours=2), 600)
+    service = kube(tmp_path, coordination)
+    service.acquire("nexora-app")
+    assert coordination.deleted == [{"uid": "stale", "resourceVersion": "7"}]
+    assert coordination.existing.spec.holder_identity.endswith(":nexora-app")
+    service.release()
+
+
+def test_legacy_lease_without_duration_expires_and_release_never_deletes_a_new_owner(tmp_path):
+    old = datetime.now(timezone.utc) - timedelta(days=1)
+    coordination = FakeCoordination(lease("legacy:nexora-app", old, None))
+    service = kube(tmp_path, coordination)
+    service.acquire("nexora-app")
+    # Simulate this operation outliving its lease and another controller taking over.
+    coordination.existing = lease("newer:nexora-app", datetime.now(timezone.utc), 600, uid="newer")
+    service.release()
+    assert coordination.existing.metadata.uid == "newer"
+
+
+class FakeRuns:
+    repo = "owner/repo"
+
+    def __init__(self, runs):
+        self._runs = runs
+
+    def runs(self):
+        return self._runs
+
+    def normalize(self, run):
+        return {
+            "run_id": run["id"],
+            "commit_sha": run["head_sha"],
+            "image_reference": None,
+            "conclusion": run.get("conclusion"),
+            "status": run["status"],
+        }
+
+
+RUN = {
+    "id": 42,
+    "head_sha": "a" * 40,
+    "status": "completed",
+    "conclusion": "success",
+    "created_at": "2026-11-28T10:00:00Z",
+    "updated_at": "2026-11-28T10:05:00Z",
+}
+
+
+def test_pipeline_listing_is_read_only_and_sync_is_idempotent(client, monkeypatch):
+    from backend.api import pipelines
+    from backend.core.database import get_db
+    from backend.models.tables import PipelineRun
+    from sqlalchemy import func, select
+
+    monkeypatch.setattr(pipelines, "GitHubService", lambda: FakeRuns([RUN]))
+    auth = {"Authorization": "Bearer test-secret"}
+
+    def count():
+        with next(app.dependency_overrides[get_db]()) as db:
+            return db.scalar(select(func.count()).select_from(PipelineRun))
+
+    assert client.get("/api/pipelines").status_code == 200
+    assert count() == 0
+    assert client.post("/api/pipelines/sync").status_code == 401
+    assert client.post("/api/pipelines/sync", headers=auth).json() == {"created": 1, "updated": 0}
+    assert client.post("/api/pipelines/sync", headers=auth).json() == {"created": 0, "updated": 1}
+    assert count() == 1
+
+
+def test_pipeline_sync_recovers_from_a_concurrent_insert(client, monkeypatch):
+    from backend.api import pipelines
+    from backend.core.database import get_db
+    from backend.models.tables import PipelineRun
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setattr(pipelines, "GitHubService", lambda: FakeRuns([RUN]))
+    original = Session.commit
+    raced = {"done": False}
+
+    def racing_commit(self):
+        if not raced["done"]:
+            raced["done"] = True
+            self.rollback()
+            # A concurrent request records the same GitHub run first.
+            with next(app.dependency_overrides[get_db]()) as other:
+                other.add(PipelineRun(github_run_id="42", status="in_progress"))
+                original(other)
+            self.add(PipelineRun(github_run_id="42", status="success"))
+        return original(self)
+
+    monkeypatch.setattr(Session, "commit", racing_commit)
+    response = client.post("/api/pipelines/sync", headers={"Authorization": "Bearer test-secret"})
+    assert response.status_code == 200, response.text
+    with next(app.dependency_overrides[get_db]()) as db:
+        rows = db.query(PipelineRun).filter_by(github_run_id="42").all()
+    assert len(rows) == 1 and rows[0].status == "success"
+
+
+def test_dispatch_targets_the_projects_bound_repository_default_branch(client, monkeypatch):
+    from backend.api import pipelines
+    from backend.services import github_connections
+
+    calls = []
+
+    class Bound:
+        def request(self, method, path, **kwargs):
+            calls.append((method, path, kwargs.get("json")))
+            return {"default_branch": "trunk"} if method == "GET" else {}
+
+    monkeypatch.setattr(github_connections, "project_service", lambda db, project_id: Bound())
+    monkeypatch.setattr(pipelines, "GitHubService", lambda: pytest.fail("global repository must not be used"))
+    auth = {"Authorization": "Bearer test-secret"}
+    project = client.post("/api/projects", json={"project_name": "bound-app"}, headers=auth).json()
+    response = client.post("/api/pipelines/trigger", json={"project_id": project["id"]}, headers=auth)
+    assert response.status_code == 202, response.text
+    assert ("POST", "actions/workflows/ci.yml/dispatches", {"ref": "trunk"}) in calls
+
+
+def test_retrieval_query_keeps_traceback_and_kubernetes_signals_first():
+    from backend.services.rag_service import retrieval_query
+
+    noise = [f"INFO step {i} ok" for i in range(200)]
+    log = "\n".join(
+        noise[:50]
+        + ["Traceback (most recent call last):", '  File "app/main.py", line 3', "ModuleNotFoundError: No module named 'x'"]
+        + noise[50:120]
+        + ["Warning: Back-off pulling image ghcr.io/x:latest", "pod/x ImagePullBackOff", "context deadline exceeded (Timeout)"]
+        + noise[120:]
+    )
+    query = retrieval_query(log)
+    assert len(query) <= 1000
+    for needle in ["ModuleNotFoundError", "ImagePullBackOff", "Timeout", 'File "app/main.py"']:
+        assert needle in query
+    assert query.index("ModuleNotFoundError") < query.index("INFO step 199")
+    assert len(query.splitlines()) == len(set(query.splitlines()))
+
+
+def test_collection_identity_separates_embedding_models(monkeypatch):
+    from backend.core.config import settings
+    from rag import retriever
+
+    monkeypatch.setattr(settings(), "embedding_model", "sentence-transformers/all-MiniLM-L6-v2")
+    assert retriever.collection_name() == "nexora_runbooks"
+    monkeypatch.setattr(settings(), "embedding_model", "BAAI/bge-small-en-v1.5")
+    other = retriever.collection_name()
+    assert other.startswith("nexora_runbooks_") and other != "nexora_runbooks"
+
+
+def test_grafana_configmap_is_generated_from_the_authoritative_dashboard():
+    from scripts.render_dashboard import render
+
+    expected = render()
+    assert (ROOT / "kubernetes/monitoring/dashboard.yaml").read_text() == expected
+    import yaml
+
+    embedded = yaml.safe_load(expected)["data"]["nexora.json"]
+    assert json.loads(embedded) == json.loads((ROOT / "monitoring/grafana/dashboards/nexora.json").read_text())
+
+
+def test_example_environment_contains_no_credentials():
+    values = dict(
+        line.split("=", 1) for line in (ROOT / ".env.example").read_text().splitlines() if "=" in line and not line.startswith("#")
+    )
+    for key in ["GITHUB_TOKEN", "ADMIN_TOKEN", "GITHUB_REPOSITORY"]:
+        assert values.get(key, "") == "", key
+    assert not re.search(r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_", (ROOT / ".env.example").read_text())
+
+
+def test_thinking_capability_failure_is_not_cached(monkeypatch):
+    import httpx
+    from backend.services import llm_service
+
+    llm_service._profiles.clear()
+    responses = iter([httpx.ConnectError("down"), {"capabilities": ["completion", "thinking"]}])
+
+    def fake_post(url, json, timeout):
+        item = next(responses)
+        if isinstance(item, Exception):
+            raise item
+        return httpx.Response(200, json=item, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(llm_service.httpx, "post", fake_post)
+    assert llm_service.supports_thinking("http://ollama:11434", "qwen3:test") is False
+    assert llm_service.supports_thinking("http://ollama:11434", "qwen3:test") is True
+    assert llm_service.supports_thinking("http://ollama:11434", "qwen3:test") is True
+
+
+FAKE_KUBECTL = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["KUBECTL_LOG"], "a") as log:
+    log.write(json.dumps(args) + "\n")
+if "create" in args:
+    sys.stdin.read()
+    print(json.dumps({"metadata": {"uid": "mine"}}))
+elif args[-4:-2] == ["lease", "nexora-operation-lock"] or ("lease" in args and "get" in args):
+    print(json.dumps({"metadata": {"uid": os.environ["LEASE_UID"]}}))
+elif "get" in args and "deployment" in args:
+    print(json.dumps({
+        "metadata": {"generation": 1},
+        "spec": {"replicas": 1, "template": {"spec": {"containers": [{"name": "app", "image": "old"}]}}},
+        "status": {"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1, "availableReplicas": 1},
+    }))
+'''
+
+
+@pytest.mark.parametrize("lease_uid,deleted", [("mine", True), ("someone-else", False)])
+def test_standalone_release_only_releases_its_own_lease(tmp_path, lease_uid, deleted):
+    import os
+    import subprocess
+    import sys
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "kubectl"
+    fake.write_text(FAKE_KUBECTL.replace("#!/usr/bin/env python3", "#!" + sys.executable))
+    fake.chmod(0o755)
+    config = tmp_path / "kubeconfig"
+    config.write_text("{}")
+    log = tmp_path / "calls.log"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "KUBECTL_LOG": str(log), "LEASE_UID": lease_uid}
+    image = "ghcr.io/owner/app:" + "a" * 40
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/release.py"), "nexora-app", image, "--kubeconfig", str(config)],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert all(call[0] == "--kubeconfig=" + str(config) for call in calls)
+    lease_body = next(call for call in calls if "create" in call)
+    assert lease_body
+    assert any("delete" in call for call in calls) is deleted
+
+
+def test_standalone_release_refuses_a_missing_kubeconfig(tmp_path):
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/release.py"), "nexora-app", "ghcr.io/o/a:" + "a" * 40, "--kubeconfig", str(tmp_path / "none")],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 2 and "current context is never used" in result.stderr
+
+
+@pytest.mark.parametrize("value", ['{"dev": {"role": "root", "token": "SUPERSECRET"}}', "{bad SUPERSECRET", "[]"])
+def test_malformed_access_users_fail_startup_without_echoing_tokens(value):
+    from pydantic import ValidationError
+    from backend.core.config import Settings
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None, access_users_json=value)
+    assert "SUPERSECRET" not in str(error.value)
+    assert "ACCESS_USERS_JSON" in str(error.value) or "workspace user" in str(error.value)
+
+
+def test_context_window_follows_model_metadata_and_memory_budget():
+    from backend.services.llm_service import context_window
+
+    gqa = {"context_length": 32768, "kv_bytes_per_token": 2 * 28 * 4 * 128 * 2}  # qwen2.5-coder:7b
+    full_attention = {"context_length": 16384, "kv_bytes_per_token": 2 * 32 * 32 * 128 * 2}  # codellama 7B
+    assert context_window(gqa, configured=16384, kv_budget_mb=2048) == 16384
+    assert context_window(full_attention, configured=16384, kv_budget_mb=2048) == 4096
+    assert context_window({"context_length": 8192}, configured=16384, kv_budget_mb=2048) == 8192
+    assert context_window(None, configured=16384, kv_budget_mb=2048) == 16384
+
+
+def test_profile_reads_ollama_show_metadata(monkeypatch):
+    import httpx
+    from backend.services import llm_service
+
+    llm_service._profiles.clear()
+    body = {
+        "capabilities": ["completion"],
+        "model_info": {
+            "llama.attention.head_count": 32,
+            "llama.attention.head_count_kv": 32,
+            "llama.block_count": 32,
+            "llama.context_length": 16384,
+            "llama.embedding_length": 4096,
+        },
+    }
+    monkeypatch.setattr(
+        llm_service.httpx,
+        "post",
+        lambda url, json, timeout: httpx.Response(200, json=body, request=httpx.Request("POST", url)),
+    )
+    profile = llm_service.model_profile("http://ollama:11434", "codellama:latest")
+    assert profile == {"thinking": False, "context_length": 16384, "kv_bytes_per_token": 524288}
+
+
+def test_runtime_runner_cleanup_cannot_fail_a_passed_validation():
+    import ast
+    from backend.services import artifact_validation
+
+    runner = next(
+        value
+        for value in vars(artifact_validation).values()
+        if isinstance(value, str) and "server.terminate()" in value
+    )
+    tree = ast.parse(runner)
+    final = next(node for node in ast.walk(tree) if isinstance(node, ast.Try) and node.finalbody)
+    guarded = [node for node in final.finalbody if isinstance(node, ast.Try)]
+    caught = {ast.unparse(handler.type) for node in guarded for handler in node.handlers}
+    assert guarded and "PermissionError" in next(iter(caught))
+
+
+def test_published_project_cannot_be_renamed(client):
+    from backend.core.database import get_db
+    from backend.models.tables import Project
+
+    auth = {"Authorization": "Bearer test-secret"}
+    created = client.post("/api/projects", json={"project_name": "published-app"}, headers=auth).json()
+    assert client.patch(f"/api/projects/{created['id']}", json={"description": "draft edit"}, headers=auth).status_code == 200
+    with next(app.dependency_overrides[get_db]()) as db:
+        db.get(Project, created["id"]).repository_url = "https://github.com/owner/published-app"
+        db.commit()
+    response = client.patch(f"/api/projects/{created['id']}", json={"project_name": "renamed-app"}, headers=auth)
+    assert response.status_code == 409
+
+
+def test_dead_code_findings_carry_a_review_class_and_entry_points_are_never_findings():
+    from backend.services.deadcode.analyzer import analyze_sources
+
+    source = (
+        "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get('/x')\ndef route():\n    return 1\n\n"
+        "def _unused():\n    return 2\n"
+    )
+    result = analyze_sources({"app.py": source}, public_api=False)
+    names = {f["symbol"]["name"]: f for f in result["findings"]}
+    assert "route" not in names and "app.py::route" in result["entry_points"]
+    assert names["_unused"]["classification"] in {"confirmed_unused_candidate", "potentially_unused"}
+    dynamic = analyze_sources({"app.py": source + "\ngetattr(__import__('app'), '_unused')\n"}, public_api=False)
+    flagged = {f["symbol"]["name"]: f for f in dynamic["findings"]}
+    assert flagged.get("_unused", {}).get("classification", "dynamic_or_uncertain") == "dynamic_or_uncertain"

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
 from backend.core.security import admin, content_hash
@@ -64,6 +64,8 @@ def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)
 def edit(project_id: int, body: ProjectUpdate, db: Session = Depends(get_db)):
     project = fetch(db, project_id)
     if body.project_name is not None:
+        if project.repository_url and body.project_name != project.name:
+            raise HTTPException(409, "Published projects cannot be renamed; create a new draft instead")
         project.name = body.project_name
     if body.description is not None:
         project.description = body.description
@@ -77,6 +79,10 @@ def remove(project_id: int, db: Session = Depends(get_db)):
     # Preserve operational history while unlinking the deleted draft/source project.
     for model in [CodeReview, PipelineRun, Deployment, Diagnosis]:
         db.execute(update(model).where(model.project_id == project_id).values(project_id=None))
+    from backend.models.tables import ArtifactCheck, ProjectGitHubBinding
+
+    for model in [ArtifactCheck, ProjectGitHubBinding]:
+        db.execute(delete(model).where(model.project_id == project_id))
     db.delete(project)
     db.commit()
 

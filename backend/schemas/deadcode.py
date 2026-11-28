@@ -2,7 +2,6 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 from backend.core.security import safe_path
 
-STATUSES = ["open", "under_review", "confirmed_unused", "false_positive", "suppressed", "removal_proposed", "resolved"]
 
 
 class ScanRequest(BaseModel):

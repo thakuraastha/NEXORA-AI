@@ -1,12 +1,12 @@
 def test_projects(client):
     assert client.get("/health").json()["status"] == "ok"
-    result = client.post("/api/projects", json={"project_name": "task-manager"})
+    result = client.post("/api/projects", json={"project_name": "task-manager"}, headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     pid = result.json()["id"]
     assert client.get(f"/api/projects/{pid}").json()["name"] == "task-manager"
     assert len(client.get("/api/projects").json()) == 1
     assert client.get("/api/projects/999").status_code == 404
-    assert client.post("/api/projects", json={"project_name": "../escape"}).status_code == 422
+    assert client.post("/api/projects", json={"project_name": "../escape"}, headers={"Authorization": "Bearer test-secret"}).status_code == 422
     assert client.post(f"/api/projects/{pid}/approve", json={"content_hash": "x"}).status_code == 401
 
 
@@ -17,7 +17,7 @@ def test_generate_approve_hash_and_errors(client, monkeypatch):
     result = client.post(
         "/api/generate",
         json={"project_name": "generated-api", "prompt": "Create a task API", "template": "fastapi-tasks"},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     generated = result.json()
     assert generated["generation_mode"] == "template"
@@ -26,14 +26,14 @@ def test_generate_approve_hash_and_errors(client, monkeypatch):
     endpoint = f"/api/projects/{project_id}/approve"
     assert client.post(endpoint, json={"content_hash": "stale"}, headers=auth).status_code == 409
     assert client.post(endpoint, json={"content_hash": generated["content_hash"]}, headers=auth).json()["approved"]
-    assert client.post("/api/analyze", json={"source": "def broken("}).json()["valid"] is False
+    assert client.post("/api/analyze", json={"source": "def broken("}, headers={"Authorization": "Bearer test-secret"}).json()["valid"] is False
     monkeypatch.setattr(settings(), "github_token", "")
     monkeypatch.setattr(settings(), "github_auth_mode", "token")
     assert client.get("/api/pipelines").status_code == 503
     assert (
         client.post(
             "/api/generate", json={"project_name": "new-app", "prompt": "Create an API", "template": "unknown"}
-        ).status_code
+        , headers={"Authorization": "Bearer test-secret"}).status_code
         == 422
     )
 
@@ -44,7 +44,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
     monkeypatch.setattr(settings(), "generation_mode", "template")
     generated = client.post(
         "/api/generate", json={"project_name": "fix-project", "prompt": "Create a hello API"}
-    ).json()
+    , headers={"Authorization": "Bearer test-secret"}).json()
     pid = generated["project_id"]
     path = "README.md"
     before = generated["files"][path]
@@ -65,7 +65,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
     response = client.post(
         "/api/fixes/suggest",
         json={"log": "Missing documentation", "project_id": pid, "file_path": path, "before": before},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert response.status_code == 200
     did = response.json()["diagnosis_id"]
     auth = {"Authorization": "Bearer test-secret"}
@@ -79,7 +79,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
 
 
 def test_project_edit_delete_authorization(client):
-    project = client.post("/api/projects", json={"project_name": "editable-project"}).json()
+    project = client.post("/api/projects", json={"project_name": "editable-project"}, headers={"Authorization": "Bearer test-secret"}).json()
     endpoint = f"/api/projects/{project['id']}"
     assert client.patch(endpoint, json={"description": "updated"}).status_code == 401
     auth = {"Authorization": "Bearer test-secret"}

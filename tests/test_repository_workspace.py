@@ -243,15 +243,13 @@ def test_repository_metadata_uses_exact_github_endpoint(monkeypatch):
         return httpx.Response(200, json={"full_name": "owner/private"})
 
     gh = GitHubService(repository="owner/private", token="test-token")
-    gh.client = httpx.Client(
-        base_url="https://api.github.com/repos/owner/private/",
-        transport=httpx.MockTransport(respond),
-    )
+    client_type = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_type(**kw, transport=httpx.MockTransport(respond)))
     assert gh.request("GET", "")["full_name"] == "owner/private"
     assert seen == ["https://api.github.com/repos/owner/private"]
 
 
-def test_github_http_errors_are_counted_as_errors():
+def test_github_http_errors_are_counted_as_errors(monkeypatch):
     import httpx
     from fastapi import HTTPException
     from backend.services.github_service import GitHubService
@@ -260,10 +258,8 @@ def test_github_http_errors_are_counted_as_errors():
     metric = OUTCOMES.labels("github", "error")
     before = metric._value.get()
     gh = GitHubService(repository="owner/private", token="test-token")
-    gh.client = httpx.Client(
-        base_url="https://api.github.com/repos/owner/private/",
-        transport=httpx.MockTransport(lambda request: httpx.Response(404, json={"message": "Not Found"})),
-    )
+    client_type = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: client_type(**kw, transport=httpx.MockTransport(lambda request: httpx.Response(404, json={"message": "Not Found"}))))
     with pytest.raises(HTTPException):
         gh.request("GET", "")
     assert metric._value.get() == before + 1

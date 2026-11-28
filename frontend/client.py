@@ -50,6 +50,7 @@ def request_error(message):
 
 def api(method, path, **kwargs):
     st.session_state.pop("api.last_error", None)
+    st.session_state.pop("api.last_status", None)
     token = st.session_state.get("admin_token", "").strip()
     if any(ord(char) < 32 or ord(char) > 126 for char in token):
         request_error("The admin token must be a single-line token. Paste only the value from ADMIN_TOKEN.")
@@ -63,6 +64,7 @@ def api(method, path, **kwargs):
             response.raise_for_status()
             return response.json() if response.content else {"status": "completed"}
     except httpx.HTTPStatusError as exc:
+        st.session_state["api.last_status"] = exc.response.status_code
         message = error_detail(exc.response)
         if exc.response.status_code == 401:
             message = "Enter a valid admin token in the sidebar for this action."
@@ -86,13 +88,35 @@ def snapshot(key, path, refresh=False):
         if value is not None:
             previous = {
                 "value": value,
-                "time": datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %H:%M:%S IST"),
+                "time": datetime.now(ZoneInfo(os.getenv("DISPLAY_TIMEZONE", "Asia/Kolkata"))).strftime("%d %b %Y, %H:%M:%S %Z"),
                 "failed": False,
             }
         else:
             previous = {**(previous or {"value": None, "time": None}), "failed": True}
         st.session_state[key] = previous
     return previous
+
+
+CACHE_SECONDS = float(os.getenv("NEXORA_UI_CACHE_SECONDS", "30"))
+
+
+def cached_get(key, path, ttl=CACHE_SECONDS):
+    """Short-lived GET cache in this browser session only; failures are never cached."""
+    import time
+
+    entry = st.session_state.get("cache:" + key)
+    if entry and time.monotonic() - entry["at"] < ttl:
+        return entry["value"]
+    value = api("GET", path)
+    if value is not None:
+        st.session_state["cache:" + key] = {"value": value, "at": time.monotonic()}
+    return value
+
+
+def invalidate(*keys):
+    for key in keys:
+        st.session_state.pop("cache:" + key, None)
+        st.session_state.pop("snapshot:" + key, None)
 
 
 def snapshot_note(record):

@@ -9,24 +9,34 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
+from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument("name")
 parser.add_argument("image")
 parser.add_argument("--namespace", default="nexora")
+parser.add_argument("--kubeconfig", default=str(Path(__file__).resolve().parents[1] / "data/k3s-kubeconfig"))
+parser.add_argument("--timeout", type=int, default=120, help="Seconds allowed for each kubectl call")
 args = parser.parse_args()
+if not Path(args.kubeconfig).is_file():
+    parser.error(f"Kubeconfig {args.kubeconfig} not found; pass --kubeconfig explicitly (the current context is never used)")
 if not re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+:[a-f0-9]{40}", args.image):
     parser.error("Require GHCR image tagged with full commit SHA")
 
 
 def kubectl(*cmd, stdin=None):
     return subprocess.run(
-        ["kubectl", "-n", args.namespace, *cmd], input=stdin, text=True, check=True, capture_output=True
+        ["kubectl", "--kubeconfig=" + args.kubeconfig, "-n", args.namespace, *cmd], input=stdin,
+        text=True,
+        check=True,
+        capture_output=True,
+        timeout=args.timeout + 30,
     ).stdout
 
 
 def verify():
-    kubectl("rollout", "status", "deployment/" + args.name, "--timeout=120s")
+    kubectl("rollout", "status", "deployment/" + args.name, f"--timeout={args.timeout}s")
     value = json.loads(kubectl("get", "deployment", args.name, "-o", "json"))
     s = value.get("status", {})
     n = value["spec"].get("replicas", 1)
@@ -39,13 +49,20 @@ def verify():
     return value
 
 
+stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 lock = {
     "apiVersion": "coordination.k8s.io/v1",
     "kind": "Lease",
     "metadata": {"name": "nexora-operation-lock"},
-    "spec": {"holderIdentity": "standalone-release"},
+    # A duration lets the platform controller reclaim this lock if the script is killed.
+    "spec": {
+        "holderIdentity": "standalone-release:" + args.name,
+        "leaseDurationSeconds": max(600, 3 * args.timeout + 120),
+        "acquireTime": stamp,
+        "renewTime": stamp,
+    },
 }
-kubectl("create", "-f", "-", stdin=json.dumps(lock))
+owned = json.loads(kubectl("create", "-f", "-", "-o", "json", stdin=json.dumps(lock)))["metadata"]["uid"]
 try:
     before = verify()
     previous = copy.deepcopy(before["spec"]["template"])
@@ -70,4 +87,7 @@ try:
             print(json.dumps({"status": "deployment_failed", "recovery": "rollback_failed"}))
         sys.exit(1)
 finally:
-    kubectl("delete", "lease", "nexora-operation-lock")
+    # Never delete a lock another operation took over after this one expired.
+    current = json.loads(kubectl("get", "lease", "nexora-operation-lock", "-o", "json", "--ignore-not-found") or "{}")
+    if current.get("metadata", {}).get("uid") == owned:
+        kubectl("delete", "lease", "nexora-operation-lock", "--ignore-not-found")

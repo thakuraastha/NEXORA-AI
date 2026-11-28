@@ -16,9 +16,10 @@ spec:
     metadata: {labels: {app: nexora-backend}}
     spec:
       serviceAccountName: nexora-deployer
-      securityContext: {runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: api
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
         image: PLATFORM_IMAGE
         command: [uvicorn, 'backend.main:app', --host, '0.0.0.0', --port, '8000']
         envFrom: [{secretRef: {name: nexora-settings}}, {configMapRef: {name: nexora-settings}}]
@@ -47,9 +48,10 @@ spec:
     metadata: {labels: {app: nexora-frontend}}
     spec:
       automountServiceAccountToken: false
-      securityContext: {runAsUser: 10001, runAsGroup: 10001}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: ui
+        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
         image: PLATFORM_IMAGE
         command: [streamlit, run, frontend/app.py, --server.address, '0.0.0.0', --server.port, '8501', --browser.gatherUsageStats, 'false']
         env: [{name: BACKEND_URL, value: 'http://nexora-backend:8000'}]

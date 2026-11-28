@@ -4,7 +4,7 @@ import re
 import runpy
 from pathlib import Path
 import streamlit as st
-from client import setup, api, project_flow, authorized, need_admin, fingerprint
+from client import setup, api, project_flow, authorized, need_admin, fingerprint, cached_get
 
 setup("AST code review")
 project = project_flow(1)
@@ -78,8 +78,8 @@ with source_tab:
     if st.button(
         "Validate runnable project", type="primary", disabled=not (authorized() and p["approved"] and execute)
     ):
-        api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True}, timeout=160)
-        st.rerun()
+        if api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True}, timeout=160):
+            st.rerun()
     runtime = next((check["result"] for check in record["checks"] if check["kind"] == "runtime"), None)
     if runtime:
         if runtime.get("executor") != "kubernetes":
@@ -121,7 +121,7 @@ with assistant_tab:
     st.caption(
         "Read-only Ollama assistant. Answers retrieve source from this project version; they cannot approve, edit, publish or deploy."
     )
-    catalog = api("GET", "/api/models") or {}
+    catalog = cached_get("models", "/api/models") or {}
     models = [item["name"] for item in catalog.get("models", [])]
     model = st.selectbox("Assistant model", models, disabled=not models)
     selected_model = next((item for item in catalog.get("models", []) if item["name"] == model), {})

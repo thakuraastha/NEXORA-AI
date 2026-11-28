@@ -1,43 +1,94 @@
 apiVersion: v1
-kind: Namespace
-metadata: {name: nexora}
----
-apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: {name: ollama-models, namespace: nexora}
+metadata:
+  name: ollama-models
+  namespace: nexora
 spec:
-  accessModes: [ReadWriteOnce]
-  resources: {requests: {storage: 16Gi}}
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 16Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: ollama, namespace: nexora}
+metadata:
+  name: ollama
+  namespace: nexora
 spec:
   replicas: 0
-  strategy: {type: Recreate}
-  selector: {matchLabels: {app: ollama}}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ollama
   template:
-    metadata: {labels: {app: ollama}}
+    metadata:
+      labels:
+        app: ollama
     spec:
       automountServiceAccountToken: false
       containers:
       - name: ollama
         image: docker.io/ollama/ollama@sha256:4793b080b3a70fbcca3a79672bd208ff7b3c51692a9ba9b3a319bf1e3915c0a9
-        ports: [{name: http, containerPort: 11434}]
+        ports:
+        - name: http
+          containerPort: 11434
         env:
-        - {name: OLLAMA_HOST, value: '0.0.0.0:11434'}
-        - {name: OLLAMA_KEEP_ALIVE, value: '60s'}
-        - {name: OLLAMA_MAX_LOADED_MODELS, value: '1'}
-        - {name: OLLAMA_NUM_PARALLEL, value: '1'}
-        - {name: OLLAMA_CONTEXT_LENGTH, value: '4096'}
-        resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {cpu: '1', memory: 4Gi}}
-        readinessProbe: {tcpSocket: {port: http}, periodSeconds: 5}
-        volumeMounts: [{name: models, mountPath: /root/.ollama}]
-      volumes: [{name: models, persistentVolumeClaim: {claimName: ollama-models}}]
+        - name: OLLAMA_HOST
+          value: 0.0.0.0:11434
+        - name: OLLAMA_KEEP_ALIVE
+          value: 60s
+        - name: OLLAMA_MAX_LOADED_MODELS
+          value: '1'
+        - name: OLLAMA_NUM_PARALLEL
+          value: '1'
+        - name: OLLAMA_CONTEXT_LENGTH
+          value: '4096'
+        - name: HOME
+          value: /tmp
+        - name: OLLAMA_MODELS
+          value: /models/models
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            cpu: '1'
+            memory: 4Gi
+        readinessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 5
+        volumeMounts:
+        - name: models
+          mountPath: /models
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: models
+        persistentVolumeClaim:
+          claimName: ollama-models
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: ollama, namespace: nexora}
+metadata:
+  name: ollama
+  namespace: nexora
 spec:
-  selector: {app: ollama}
-  ports: [{name: http, port: 11434, targetPort: http}]
+  selector:
+    app: ollama
+  ports:
+  - name: http
+    port: 11434
+    targetPort: http

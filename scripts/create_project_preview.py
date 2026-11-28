@@ -121,7 +121,8 @@ def run(project_id):
         "kind": "Deployment",
         "metadata": {"name": name, "annotations": {"nexora.ai/source-hash": version}},
         "spec": {
-            "replicas": 2,
+            # Generated starters keep state in process memory; more replicas would split it.
+            "replicas": 1,
             "selector": {"matchLabels": {"app": name}},
             "template": {"metadata": {"labels": {"app": name, "nexora.ai/generated": "true"}}, "spec": pod},
         },
