@@ -2,16 +2,23 @@
 
 ## Live deployment (29 November 2026)
 
-NEXORA runs on Google Cloud. Every push to `main` on GitHub builds and deploys it.
+NEXORA runs on Google Cloud as a public website. Every push to `main` on GitHub builds and deploys it.
+
+| Site | Address |
+|---|---|
+| Studio | **https://8-231-85-15.sslip.io** |
+| Grafana | **https://grafana.8-231-85-15.sslip.io** (Grafana's own login) |
+
+The site is open from 08:00 to 02:00 IST.
 
 **Cost:** the billing account is a **free-trial account**, which Google does not charge unless it is upgraded manually. The deployment uses its welcome credit (₹28,531, valid until 3 Feb 2027).
 
 | Safeguard | Setting |
 |---|---|
 | Upgrading the account | Never. When the credit runs out or expires, resources stop. |
-| Nightly stop | The VM stops at 02:00 IST (resource policy `nexora-nightly-stop`). |
+| Website hours | The VM starts at 08:00 and stops at 02:00 IST (resource policy `nexora-daily-hours`). |
 | Budget alert | `nexora-credit-burn`: alerts at 50%, 90% and 100% of ₹5,000 gross usage. |
-| VM cost | About ₹35 per running hour, taken from the credit. |
+| VM cost | About ₹35 per running hour (about ₹630 a day for 18 hours), taken from the credit. That is roughly 45 days of website hours. |
 
 **Project:** `gen-lang-client-0103573973` (Gemini Project). The account's limit on new projects was reached, so NEXORA shares this project. Region `asia-south1`, zone `asia-south1-b`.
 
@@ -25,7 +32,8 @@ NEXORA runs on Google Cloud. Every push to `main` on GitHub builds and deploys i
 | GitHub link | Cloud Build connection `nexora-github` → repository `NEXORA-AI` → trigger `nexora-deploy` on `^main$` (pushes that change only `docs/**` or `*.md` are skipped), running `deploy/gcp/cloudbuild.yaml` as `nexora-deployer` |
 | Deploy step | Copies `kubernetes/`, `monitoring/` and `deploy/gcp/` to the VM over IAP SSH, then runs `deploy/gcp/deploy_on_vm.sh` with the exact digests. That script pulls the images with the VM's short-lived token, upgrades monitoring, applies the manifests, pulls the model if missing, indexes the runbooks and waits for every rollout. |
 | Secrets | The workspace token is in Secret Manager (`nexora-admin-token`). Only the VM's service account can read it, and it is never printed. GitHub API access (CI/CD and Releases pages) is not configured; connect it from Studio with a fine-grained token. |
-| Network | Studio (NodePort 30501) and Grafana (30300) are admitted only from Google's IAP range (`nexora-allow-iap`). Nothing is published on the internet. The project's default `default-allow-ssh` rule still allows SSH from anywhere, protected by OS Login keys. |
+| Network | The fixed IP `nexora-ip` (8.231.85.15) has a free `sslip.io` name. Caddy on the VM (set up by `vm_startup.sh` from the `nexora-domain` metadata) serves Studio and Grafana over HTTPS with automatically renewed Let's Encrypt certificates, and redirects HTTP to HTTPS. `nexora-allow-web` opens only ports 80 and 443 to the internet. The backend API, Ollama and Prometheus are not reachable from outside (checked: 8000, 11434, 9090 and 30501 are closed). The NodePorts stay reachable only through IAP tunnels (`nexora-allow-iap`). The project's default `default-allow-ssh` rule still allows SSH from anywhere, protected by OS Login keys. |
+| Who can do what | Anyone can open the site and read its pages. Creating projects, running the AI and every other change need the workspace token. |
 
 **Verified on the VM (29 November 2026):**
 
@@ -47,14 +55,13 @@ CPU-only inference makes the AI steps about 2–4 times slower than on the Mac. 
 
 **One-time setup** (already done; idempotent): `deploy/gcp/setup_project.sh PROJECT BILLING_ACCOUNT`.
 
-**Open the deployment from your Mac.** Keep each tunnel running in its own terminal.
+**Open the site:** https://8-231-85-15.sslip.io. Enter the workspace token under **Workspace access** to make changes.
+
+**Private access (optional):** the IAP tunnels still work.
 
 ```sh
 gcloud compute start-iap-tunnel nexora-vm 30501 --local-host-port=localhost:18501 --zone asia-south1-b --project gen-lang-client-0103573973
-gcloud compute start-iap-tunnel nexora-vm 30300 --local-host-port=localhost:13000 --zone asia-south1-b --project gen-lang-client-0103573973
 ```
-
-Studio is then at http://localhost:18501 and Grafana at http://localhost:13000.
 
 To get the workspace token (it prints to your terminal only):
 
@@ -71,7 +78,7 @@ gcloud compute instances start nexora-vm --zone asia-south1-b --project gen-lang
 gcloud compute instances stop nexora-vm --zone asia-south1-b --project gen-lang-client-0103573973
 ```
 
-Starting it brings every service back from its disks. Stop it when you're not using it to save credit.
+Starting it brings every service and the website back from its disks. The daily schedule does this automatically at 08:00 IST.
 
 ---
 

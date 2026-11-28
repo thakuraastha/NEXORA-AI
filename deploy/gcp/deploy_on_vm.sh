@@ -8,6 +8,8 @@ VALIDATION_IMAGE=$2
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 PROJECT=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/project/project-id)
+DOMAIN=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/instance/attributes/nexora-domain || true)
+GRAFANA=${DOMAIN:+https://grafana.$DOMAIN}
 token() {
   curl -sf -H Metadata-Flavor:Google \
     http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
@@ -66,7 +68,7 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=GENERATION_MODE=llm \
   --from-literal=KUBE_NAMESPACE=nexora \
   --from-literal=PROMETHEUS_URL=http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090 \
-  --from-literal=GRAFANA_URL=http://127.0.0.1:13000/d/nexora/nexora-ai \
+  --from-literal=GRAFANA_URL="${GRAFANA:-http://127.0.0.1:13000}/d/nexora/nexora-ai" \
   --from-literal=CHROMA_PATH=/app/data/chroma \
   --from-literal=HF_HOME=/app/data/huggingface \
   --from-literal=VALIDATION_NAMESPACE=nexora-validation \

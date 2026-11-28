@@ -23,3 +23,28 @@ fi
 if [ -f /etc/apparmor.d/nexora-workload ]; then
   apparmor_parser -r /etc/apparmor.d/nexora-workload
 fi
+
+# Public HTTPS website: Caddy obtains and renews a free Let's Encrypt certificate for the
+# domain in the instance metadata (nexora-domain) and proxies Studio and Grafana. Only
+# Studio and Grafana are published; the backend API, Prometheus and Ollama stay internal.
+meta() { curl -sf -H Metadata-Flavor:Google "http://metadata.google.internal/computeMetadata/v1/instance/$1"; }
+DOMAIN=$(meta attributes/nexora-domain || true)
+if [ -n "$DOMAIN" ]; then
+  command -v caddy >/dev/null || { apt-get update -q && apt-get install -y -q caddy; }
+  NODE_IP=$(meta network-interfaces/0/ip)
+  cat > /etc/caddy/Caddyfile <<CADDY
+$DOMAIN {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy $NODE_IP:30501
+}
+
+grafana.$DOMAIN {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy $NODE_IP:30300
+}
+CADDY
+  systemctl enable caddy >/dev/null 2>&1
+  systemctl reload-or-restart caddy
+fi

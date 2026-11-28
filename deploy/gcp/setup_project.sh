@@ -2,8 +2,8 @@
 # One-time Google Cloud setup for NEXORA on a free-trial billing account. Idempotent.
 # Usage: deploy/gcp/setup_project.sh PROJECT_ID BILLING_ACCOUNT_ID
 # Creates: Artifact Registry repo, two least-privilege service accounts, the workspace
-# token in Secret Manager (never printed), an IAP-only firewall rule, a nightly stop
-# schedule, a budget alert and the c3-standard-8 VM. Nothing is exposed publicly.
+# token in Secret Manager (never printed), IAP and HTTPS firewall rules, a fixed IP, website hours
+# schedule, a budget alert and the c3-standard-8 VM. Only Studio and Grafana are public, over HTTPS.
 set -euo pipefail
 PROJECT=$1
 BILLING=$2
@@ -58,22 +58,32 @@ exists g compute firewall-rules describe nexora-allow-iap ||
   g compute firewall-rules create nexora-allow-iap --network default --direction INGRESS \
     --source-ranges 35.235.240.0/20 --allow tcp:22,tcp:30501,tcp:30300 --target-tags nexora
 
-# Stop the VM nightly at 02:00 IST to save credit; start it again with `gcloud compute instances start`.
-exists g compute resource-policies describe nexora-nightly-stop --region "$REGION" ||
-  g compute resource-policies create instance-schedule nexora-nightly-stop --region "$REGION" \
-    --vm-stop-schedule "0 2 * * *" --timezone Asia/Kolkata
+# Public website: only HTTPS (and HTTP for certificate checks and redirects) is open to all.
+exists g compute firewall-rules describe nexora-allow-web ||
+  g compute firewall-rules create nexora-allow-web --network default --direction INGRESS \
+    --source-ranges 0.0.0.0/0 --allow tcp:80,tcp:443 --target-tags nexora
+
+# Website hours 08:00-02:00 IST stretch the free-trial credit.
+exists g compute resource-policies describe nexora-daily-hours --region "$REGION" ||
+  g compute resource-policies create instance-schedule nexora-daily-hours --region "$REGION" \
+    --vm-start-schedule "0 8 * * *" --vm-stop-schedule "0 2 * * *" --timezone Asia/Kolkata
 g projects add-iam-policy-binding "$PROJECT" \
   --member "serviceAccount:service-$NUMBER@compute-system.iam.gserviceaccount.com" \
   --role roles/compute.instanceAdmin.v1 --condition None >/dev/null
+
+# A fixed public IP; the free sslip.io name for it is the website's domain.
+exists g compute addresses describe nexora-ip --region "$REGION" ||
+  g compute addresses create nexora-ip --region "$REGION"
+IP=$(g compute addresses describe nexora-ip --region "$REGION" --format='value(address)')
 
 if ! exists g compute instances describe "$VM" --zone "$ZONE"; then
   g compute instances create "$VM" --zone "$ZONE" --machine-type c3-standard-8 \
     --image-family ubuntu-2404-lts-amd64 --image-project ubuntu-os-cloud \
     --boot-disk-size 100GB --boot-disk-type pd-balanced \
     --service-account "$VM_SA" --scopes cloud-platform --tags nexora \
-    --metadata enable-oslogin=TRUE --metadata-from-file startup-script="$HERE/vm_startup.sh" \
+    --address nexora-ip --metadata enable-oslogin=TRUE --metadata-from-file startup-script="$HERE/vm_startup.sh" \
     --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
-    --resource-policies nexora-nightly-stop
+    --resource-policies nexora-daily-hours
 fi
 
 # Alert on gross usage (credits excluded) so credit burn is visible early.
@@ -83,4 +93,6 @@ if ! gcloud billing budgets list --billing-account "$BILLING" --format='value(di
     --credit-types-treatment exclude-all-credits \
     --threshold-rule percent=0.5 --threshold-rule percent=0.9 --threshold-rule percent=1.0
 fi
+g compute instances add-metadata "$VM" --zone "$ZONE" --metadata "nexora-domain=${IP//./-}.sslip.io" >/dev/null
+echo "Website: https://${IP//./-}.sslip.io"
 echo "Project $PROJECT ready: VM $VM in $ZONE"
