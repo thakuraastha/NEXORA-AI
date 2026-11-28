@@ -58,10 +58,17 @@ def main():
         run(["docker", "build", "-q", "-f", "kubernetes/platform/Containerfile", "-t", image, "."])
     built = run(["docker", "image", "inspect", image, "--format", "{{.Id}}"]).strip()
     print(f"Importing {image} ({built[:19]}) into the cluster ...")
-    subprocess.run(
-        f"docker save {image} | limactl shell {VM} -- sudo k3s ctr -n k8s.io images import -",
-        shell=True, check=True, cwd=ROOT, capture_output=True, timeout=1800,
-    )
+    # docker save | ctr import, connected directly without a shell.
+    save = subprocess.Popen(["docker", "save", image], stdout=subprocess.PIPE, cwd=ROOT)
+    try:
+        subprocess.run(
+            ["limactl", "shell", VM, "--", "sudo", "k3s", "ctr", "-n", "k8s.io", "images", "import", "-"],
+            stdin=save.stdout, check=True, cwd=ROOT, capture_output=True, timeout=1800,
+        )
+    finally:
+        save.stdout.close()
+        if save.wait(timeout=120) != 0:
+            sys.exit(f"docker save {image} failed")
     runtime = json.loads(run(["limactl", "shell", VM, "--", "sudo", "k3s", "crictl", "inspecti", "-o", "json", image]))
     runtime_id = runtime["status"]["id"]
     if active_jobs():
