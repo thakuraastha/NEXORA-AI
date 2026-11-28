@@ -17,6 +17,25 @@ _started = False
 log = logging.getLogger("nexora.jobs")
 
 
+def failure_message(exc):
+    """A redacted, actionable reason for a failed job; unknown errors stay generic."""
+    import httpx
+    from fastapi import HTTPException
+    from backend.core.security import redact
+
+    if isinstance(exc, HTTPException):
+        return redact(str(exc.detail))[:400]
+    if isinstance(exc, ValueError):
+        return redact(str(exc))[:400]
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "The model did not finish within OLLAMA_TIMEOUT_SECONDS. Narrow the scope or use a faster model profile."
+    if isinstance(exc, (httpx.ConnectError, ConnectionError)):
+        return "Ollama could not be reached. Start local models, then retry."
+    if "repeat limit" in str(exc).lower():
+        return "The model got stuck repeating output and Ollama stopped it. Regenerate, narrow the scope or choose a larger model."
+    return f"Generation failed ({type(exc).__name__}). Check model availability or refine the prompt."
+
+
 def worker_lock_path():
     """One worker per database: the lock lives beside a SQLite file, not in a shared checkout folder."""
     from pathlib import Path
@@ -92,18 +111,14 @@ def start_worker():
                                 # Cancellation is checked before the generation transaction commits.
                                 generation(body, db, job_id=identifier)
                     except Exception as exc:
-                        logging.getLogger("nexora.jobs").warning("Generation job failed: %s", identifier)
+                        logging.getLogger("nexora.jobs").warning(
+                            "Generation job failed: %s (%s)", identifier, type(exc).__name__
+                        )
                         with SessionLocal() as db:
                             job = db.get(GenerationJob, identifier)
                             if job.status != "cancelled":
                                 job.status = "failed"
-                                from backend.core.security import redact
-
-                                job.message = (
-                                    redact(str(exc))[:400]
-                                    if isinstance(exc, ValueError)
-                                    else "Generation failed. Check model availability or refine the prompt."
-                                )
+                                job.message = failure_message(exc)
                                 job.updated_at = now()
                                 db.commit()
                 else:

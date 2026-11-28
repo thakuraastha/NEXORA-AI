@@ -7,7 +7,7 @@ st.caption("Back up projects and release history, review access events, or inspe
 need_admin()
 with st.expander("Keep your Mac light", expanded=False):
     st.write(
-        "The local cluster uses 2 CPUs and 6 GB RAM. Models run on demand with one inference thread; pause them after AI work."
+        "The local cluster uses 6 vCPUs and 10 GB RAM. Models run on demand with four inference threads; pause them after AI work."
     )
     if st.button("Pause local models to release memory", disabled=not authorized("operator")):
         result = api("POST", "/api/deployments/ollama/power", json={"enabled": False})

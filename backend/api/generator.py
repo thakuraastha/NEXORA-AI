@@ -35,6 +35,12 @@ def generation(body: GenerateRequest, db, job_id=None):
     except ValueError:
         raise
     except Exception as exc:
+        if "repeat limit" in str(exc).lower():
+            # Ollama stopped a looping model: a model-quality outcome, not an outage.
+            raise HTTPException(
+                422,
+                "The model got stuck repeating output and Ollama stopped it. Regenerate, narrow the scope or choose a larger model.",
+            ) from exc
         raise HTTPException(
             503, f"LLM generation unavailable ({type(exc).__name__}); check Ollama/model configuration"
         ) from exc

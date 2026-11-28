@@ -54,8 +54,9 @@ spec:
             cpu: 50m
             memory: 256Mi
           limits:
-            cpu: '1'
-            memory: 4Gi
+            cpu: '4'
+            # Room for a brief overlap of an expiring and a new 3B runner (~2.7 GiB each).
+            memory: 6Gi
         readinessProbe:
           tcpSocket:
             port: http
