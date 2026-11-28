@@ -414,3 +414,63 @@ The backend image idles at 103 MiB; the in-cluster backend uses about 120 MiB.
 | Final in-cluster run | planning 41 s, RAG diagnosis 46 s, AI fix 43 s; 0 Ollama restarts, one runner |
 
 `qwen2.5-coder:3b` generation is still sometimes stopped for looping, and is reported as such.
+
+## L. Generation pipeline and latency (29 Nov 2026)
+
+**Runtime:** the default AI runtime is the Mac host's Ollama 0.40.19 (`qwen2.5-coder:7b`, 16,384 context) at `host.lima.internal:11434`. The in-cluster Ollama (0.40.19, 4 CPU / 6 GiB, `nexora-workload` AppArmor profile) stays available but paused. Studio shows the runtime in use, and start/pause is offered only for the in-cluster one.
+
+**How apps are generated:**
+- **One file per request**, in dependency order: `app/main.py`, then `web/index.html`, then `web/assets/app.js`. Packing every file into one JSON object broke string boundaries with a 7B model.
+- **Tests come from the platform.** `tests/test_main.py` is written from the approved acceptance examples (run in order against one app), a route smoke test and the scaffolding checks. The model never writes tests.
+- **Static checks before review.** Nothing is executed. The checks cover:
+  - Python syntax, with line and offending code;
+  - JavaScript via `node --check`;
+  - `JSONResponse` without content;
+  - `Query`/`Path`/`Body` defaults given twice;
+  - request-model fields against the approved request bodies;
+  - response fields against the approved responses;
+  - the exact approved route set, naming any missing or unexpected routes.
+
+  Contract findings block approval. Syntax and route errors trigger a repair.
+- **Bounded repair.** There are 3 attempts per app and 2 tries per file. Repairs use changed sampling, never a byte-identical retry. Output truncation is retried once.
+- **Browser JavaScript.** It builds the page with `document.createElement` and `textContent`, never `innerHTML` strings. The model's habit of escaping backticks is repaired, and the repair is accepted only if the result then parses.
+
+**Latency.** Planning, diagnosis and fix are measured against the targets. App generation has no target.
+
+| Step | Target | Measured |
+|---|---|---|
+| Planning (compact plan schema) | 20–30 s | 25–29 s |
+| Failure diagnosis (RAG, warmed at startup) | 20–35 s | 29.8 s in the backend pod, about 10 s warm |
+| AI fix (bounded find/replace edits; reuses the diagnosis) | 25–35 s | 8.8–9.3 s |
+| API app generation | — | 42–45 s |
+| Browser app generation | — | 75–205 s; each repair attempt adds 60–80 s |
+| Ollama restarts | 0 | 0 |
+| Uncontrolled generation loops | 0 | 0 (stopped, then retried once with changed sampling) |
+
+**Generated apps passing Kubernetes validation:**
+
+| Run | Apps passing | Notes |
+|---|---|---|
+| Before platform tests | 0 of 4 | Mismatches between the model's own tests and the app |
+| With platform tests | 2 of 4 | |
+| Final live run in the backend pod | 3 of 3 | A task API, a notes web app and a counter web app |
+
+The two browser apps in the final run needed 2 and 3 attempts. The samples are small. The 7B model's correctness remains the limit: it sometimes ignores contract feedback, for example by using uuid ids or returning a different body on a 422. The static contract check now reports these to the reviewer instead of passing them.
+
+**Browser apps don't meet the 1-minute goal.** One generated in 75 s. A typical browser app takes about 2 minutes, because three files are generated in sequence at about 24 tokens/s. A larger or faster model, or GPU inference, is needed to make it consistent.
+
+**Final platform check (commit 6f7f68b):**
+
+| Check | Result |
+|---|---|
+| CI | green |
+| Backend and frontend images | rolled out, with runtime image IDs verified |
+| Backend GET routes | 16 return 200; 8 return 401 without a token |
+| Write routes | all 43 reject requests without a token |
+| Prometheus targets | 16 of 16 up |
+| Grafana dashboard | 13 panels |
+| AppArmor | 0 denials in the last hour |
+| VM | 6.4 GB available, 0 OOM kills |
+| Studio pages | load without exceptions |
+
+`KubeJobFailed` alerts come from the measurement runs' validation Jobs whose generated apps failed, as intended. Those Jobs delete themselves after 30 minutes.
