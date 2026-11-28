@@ -8,20 +8,39 @@ from backend.core.config import settings
 from backend.services.model_catalog import MODEL_GUIDANCE
 
 
-def models_paused():
+def model_workload():
+    """In Kubernetes: "paused" (scaled to zero), "starting" (scaled up, not ready) or "ready"; else None."""
     if not __import__("os").getenv("KUBERNETES_SERVICE_HOST"):
-        return False
+        return None
     try:
         from backend.services.kubernetes_service import KubernetesService
 
-        return KubernetesService().raw("ollama")["spec"].get("replicas", 1) == 0
+        data = KubernetesService().raw("ollama")
     except Exception:
-        return False
+        return None
+    if data["spec"].get("replicas", 1) == 0:
+        return "paused"
+    return "ready" if (data.get("status") or {}).get("readyReplicas", 0) >= 1 else "starting"
+
+
+def models_paused():
+    return model_workload() == "paused"
 
 
 def installed_models():
     cfg = settings()
-    if models_paused():
+    workload = model_workload()
+    if workload == "starting":
+        return {
+            "provider": "ollama",
+            "runtime": "kubernetes",
+            "connected": False,
+            "starting": True,
+            "default_model": cfg.ollama_model,
+            "models": [],
+            "message": "Local models are starting. This usually takes 10–30 seconds; refresh models in a moment.",
+        }
+    if workload == "paused":
         return {
             "provider": "ollama",
             "runtime": "kubernetes",

@@ -772,3 +772,34 @@ def test_review_files_activates_the_selected_project_before_switching(ui):
     assert view.title[0].value == "A second look at your code"
     selected = next(item for item in view.selectbox if item.label == "Active project")
     assert selected.value == 2
+
+
+def test_start_local_models_waits_until_ollama_is_ready(ui, monkeypatch):
+    ready = copy.deepcopy(ui.models)
+    ui.models.clear()
+    ui.models.update({"provider": "ollama", "connected": False, "paused": True, "models": [], "message": "Local models are paused"})
+    original = ui.request
+    state = {"polls": 0}
+
+    def request(method, url, **kwargs):
+        path = urlsplit(url).path
+        if method == "POST" and path == "/api/deployments/ollama/power":
+            ui.models.clear()
+            ui.models.update({"provider": "ollama", "connected": False, "starting": True, "models": [], "message": "starting"})
+            return httpx.Response(200, json={"state": "starting", "enabled": True}, request=httpx.Request(method, url))
+        if method == "GET" and path == "/api/models" and ui.models.get("starting"):
+            state["polls"] += 1
+            if state["polls"] >= 2:
+                ui.models.clear()
+                ui.models.update(copy.deepcopy(ready))
+        return original(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setenv("NEXORA_MODEL_POLL_SECONDS", "0")
+    view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
+    button(view, "Start local models").click().run()
+    clean(view)
+    assert state["polls"] >= 2
+    assert any("Connected to Ollama" in item.value for item in view.markdown)
+    assert not any("unavailable" in item.value.lower() for item in view.info)

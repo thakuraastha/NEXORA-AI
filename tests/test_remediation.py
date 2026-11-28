@@ -423,3 +423,11 @@ def test_dead_code_findings_carry_a_review_class_and_entry_points_are_never_find
     dynamic = analyze_sources({"app.py": source + "\ngetattr(__import__('app'), '_unused')\n"}, public_api=False)
     flagged = {f["symbol"]["name"]: f for f in dynamic["findings"]}
     assert flagged.get("_unused", {}).get("classification", "dynamic_or_uncertain") == "dynamic_or_uncertain"
+
+
+def test_python_platform_images_install_cpu_only_torch():
+    pinned = re.search(r"^torch==([\w.]+)$", (ROOT / "requirements.lock").read_text(), re.M).group(1)
+    for recipe in ["Dockerfile", "kubernetes/platform/Containerfile"]:
+        text = (ROOT / recipe).read_text()
+        assert f"torch=={pinned} --index-url https://download.pytorch.org/whl/cpu" in text, recipe
+        assert text.index("download.pytorch.org/whl/cpu") < text.index("-r requirements.lock"), recipe
