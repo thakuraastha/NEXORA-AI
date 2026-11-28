@@ -2,6 +2,9 @@ import json
 import streamlit as st
 from client import setup, api, valid_name, snapshot, project_flow, activate_project, authorized, invalidate
 
+MODEL_START_SECONDS = 90
+MODEL_POLL_SECONDS = float(__import__("os").getenv("NEXORA_MODEL_POLL_SECONDS", "3"))
+
 setup("AI application generator")
 active = project_flow(0)
 with st.expander("Supported application profiles"):
@@ -62,13 +65,26 @@ with assist:
             st.caption(f"{selected.get('family', 'Local model')} · {selected['size_bytes'] / 1024**3:.1f} GB on disk")
     else:
         st.info((catalog or {}).get("message", "Start local models, then refresh. Saved projects remain available."))
+    running = bool((catalog or {}).get("connected") or (catalog or {}).get("starting"))
     if st.button(
-        "Pause local models" if (catalog or {}).get("connected") else "Start local models",
+        "Pause local models" if running else "Start local models",
         disabled=not authorized("operator"),
     ):
-        result = api(
-            "POST", "/api/deployments/ollama/power", json={"enabled": not bool((catalog or {}).get("connected"))}
-        )
+        result = api("POST", "/api/deployments/ollama/power", json={"enabled": not running})
+        if result and result.get("enabled"):
+            # Scaling up returns at once; wait for Ollama so the page never caches a stale "unavailable".
+            import time
+
+            deadline = time.monotonic() + MODEL_START_SECONDS
+            with st.status("Starting local models… usually 10–30 seconds") as progress:
+                while time.monotonic() < deadline:
+                    time.sleep(MODEL_POLL_SECONDS)
+                    current = api("GET", "/api/models")
+                    if current and current.get("connected"):
+                        progress.update(label="Local models are ready", state="complete")
+                        break
+                else:
+                    progress.update(label="Models are still starting; use Refresh models shortly", state="error")
         if result:
             invalidate("models")
             st.rerun()

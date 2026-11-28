@@ -50,7 +50,7 @@ def test_model_controls_require_operator_role(client, monkeypatch):
 def test_paused_models_are_an_intentional_state_without_http_probe(monkeypatch):
     from backend.services import model_service
 
-    monkeypatch.setattr(model_service, "models_paused", lambda: True)
+    monkeypatch.setattr(model_service, "model_workload", lambda: "paused")
     monkeypatch.setattr(
         model_service.httpx,
         "get",
@@ -71,3 +71,27 @@ def test_paused_display_does_not_weaken_release_readiness():
     }
     assert KubernetesService.summarize(data)["status"] == "paused"
     assert not healthy(data)
+
+
+def test_scaled_up_but_unready_models_report_starting_not_unavailable(monkeypatch):
+    from backend.services import model_service
+
+    monkeypatch.setattr(model_service, "model_workload", lambda: "starting")
+    monkeypatch.setattr(
+        model_service.httpx, "get", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("No probe while starting"))
+    )
+    result = model_service.installed_models()
+    assert result["starting"] and not result["connected"]
+    assert "starting" in result["message"] and "unavailable" not in result["message"]
+
+
+def test_workload_state_follows_replicas_and_readiness(monkeypatch):
+    from backend.services import kubernetes_service, model_service
+
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    states = []
+    for spec, status in [({"replicas": 0}, {}), ({"replicas": 1}, {}), ({"replicas": 1}, {"readyReplicas": 1})]:
+        fake = SimpleNamespace(raw=lambda name, spec=spec, status=status: {"spec": spec, "status": status})
+        monkeypatch.setattr(kubernetes_service, "KubernetesService", lambda fake=fake: fake)
+        states.append(model_service.model_workload())
+    assert states == ["paused", "starting", "ready"]
