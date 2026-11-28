@@ -2,6 +2,8 @@
 
 A local development studio connecting application generation, source review, human-approved GitHub pull requests, Kubernetes releases and project monitoring.
 
+For the prepared private GKE manifest renderer, deployment prerequisites and acceptance checks, see [Google Cloud deployment](docs/GOOGLE_CLOUD_DEPLOYMENT.md). Cloud resources have not been provisioned.
+
 ## Run the existing Kubernetes workspace
 
 From your checkout:
