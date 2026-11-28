@@ -87,6 +87,10 @@ def remove(project_id: int, db: Session = Depends(get_db)):
     db.commit()
 
 
+NOT_PUBLISHED_CI = "not started · publish a GitHub pull request to run CI"
+NOT_PUBLISHED_RELEASE = "not started · needs a merged pull request that passed CI"
+
+
 @router.get("/{project_id}/journey")
 def journey(project_id: int, db: Session = Depends(get_db)):
     from backend.core.security import content_hash
@@ -103,9 +107,10 @@ def journey(project_id: int, db: Session = Depends(get_db)):
         "generation": "saved" if project.files else "not generated",
         "review": "approved exact source" if exact else "review required",
         "pull_request": project.repository_url or None,
-        "ci": "not yet linked",
-        "release": "not yet linked",
-        "monitoring": "not yet linked",
+        # Say what unlocks each stage instead of an opaque "not linked".
+        "ci": NOT_PUBLISHED_CI,
+        "release": NOT_PUBLISHED_RELEASE,
+        "monitoring": "no healthy preview or release yet",
         "errors": [],
     }
     from backend.core.config import settings

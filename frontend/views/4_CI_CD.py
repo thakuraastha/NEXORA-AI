@@ -1,6 +1,8 @@
 import streamlit as st
 from client import setup, api, snapshot, snapshot_note, authorized, need_admin, project_flow
 
+STAGE_LABELS = {"review": "Review", "ci": "CI", "release": "Release", "monitoring": "Monitoring"}
+
 setup("CI/CD pipelines")
 active = project_flow(2)
 lineage = None
@@ -17,7 +19,7 @@ if active:
     lineage = st.session_state.get(f"release.lineage.{active['id']}.{active['content_hash']}")
     if lineage:
         for stage in ["review", "ci", "release", "monitoring"]:
-            st.write(stage.title() + " · " + lineage[stage])
+            st.write(STAGE_LABELS[stage] + " · " + lineage[stage])
         for error in lineage["errors"]:
             st.warning(error)
         if lineage.get("next_action"):

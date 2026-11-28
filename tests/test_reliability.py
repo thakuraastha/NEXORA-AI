@@ -192,5 +192,5 @@ def test_unpublished_journey_does_not_invent_ci(client):
     project = client.post("/api/projects", json={"project_name": "journey-demo"}, headers={"Authorization": "Bearer test-secret"}).json()
     response = client.get(f"/api/projects/{project['id']}/journey")
     assert response.status_code == 200
-    assert response.json()["ci"] == "not yet linked"
+    assert response.json()["ci"].startswith("not started · publish a GitHub pull request")
     assert response.json()["review"] == "review required"
