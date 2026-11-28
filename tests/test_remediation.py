@@ -643,3 +643,23 @@ def test_generation_repairs_use_recovery_sampling(monkeypatch):
         generator_service.generate("A greeting API please", "fastapi-hello")
     # Only the very first request is deterministic; every retry or repair uses recovery sampling.
     assert seen[0] == (False, False) and len(seen) == 6 and all(item == (True, True) for item in seen[1:])
+
+
+def test_fix_reuses_the_diagnosis_of_the_same_log_only(client, monkeypatch):
+    from backend.api import diagnostics
+
+    diagnoses = []
+
+    def fake_diagnose(log):
+        diagnoses.append(log)
+        return {"summary": "missing module", "redacted_log": log, "references": [], "possible_causes": [], "evidence": []}
+
+    monkeypatch.setattr(diagnostics, "diagnose", fake_diagnose)
+    monkeypatch.setattr(diagnostics, "suggest", lambda log, path, before, result: {"after": before, "explanation": result["summary"], "verification": ["x"], "diff": "", "content_hash": "h"})
+    auth = {"Authorization": "Bearer test-secret"}
+    first = client.post("/api/diagnose", json={"log": "ModuleNotFoundError: x"}, headers=auth).json()
+    body = {"log": "ModuleNotFoundError: x", "file_path": "app/main.py", "before": "pass\n", "diagnosis_id": first["diagnosis_id"]}
+    assert client.post("/api/fixes/suggest", json=body, headers=auth).status_code == 200
+    assert len(diagnoses) == 1
+    client.post("/api/fixes/suggest", json={**body, "log": "A different failure log"}, headers=auth)
+    assert len(diagnoses) == 2

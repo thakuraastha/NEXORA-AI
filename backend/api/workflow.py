@@ -51,17 +51,24 @@ class ModelRoute(BaseModel):
     path: str = Field(pattern=r"^/[^\s]*$", max_length=200)
 
 
+# "METHOD /path" in one string. The schema grammar enforces the method set during
+# decoding, so this is as strict as the former {method, path} object at about half
+# the output tokens (latency is dominated by generated tokens).
+MODEL_ROUTE_PATTERN = r"^(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD) /[^\s]{0,199}$"
+
+
 class ModelScopeFeature(BaseModel):
     id: str
     description: str
-    routes: list[ModelRoute] = Field(max_length=20)
+    routes: list[Annotated[str, Field(pattern=MODEL_ROUTE_PATTERN)]] = Field(max_length=20)
 
 
 class ModelScopePlan(ScopePlan):
-    # Enum method fields avoid relying on model adherence to string patterns.
-    requirements: list[ModelScopeFeature] = Field(min_length=1, max_length=20)
-    proposed_additions: list[ModelScopeFeature] = Field(max_length=10)
-    acceptance_checks: list[ModelHttpExample] = Field(default_factory=list, max_length=20)
+    # Tighter than the developer-facing ScopePlan: model output length drives latency.
+    requirements: list[ModelScopeFeature] = Field(min_length=1, max_length=12)
+    proposed_additions: list[ModelScopeFeature] = Field(max_length=2)
+    limitations: list[str] = Field(max_length=3)
+    acceptance_checks: list[ModelHttpExample] = Field(default_factory=list, max_length=6)
 
 
 # Task budgets: whole-project generation uses OLLAMA_NUM_PREDICT; structured answers need less.
@@ -136,7 +143,7 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
         if body.model:
             validate_model(body.model)
         raw = ask_model(
-            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as objects with method (uppercase HTTP verb) and path (literal /path with {item_id} where needed). For example a route object with method GET and path /salute. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be actual JSON objects, or null if unspecified. Never encode an object inside a string. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. For the fastapi-web profile a complete HTML/CSS/JavaScript browser UI is included; for API profiles do not imply a frontend is included. Native mobile, desktop applications and framework-specific Java/React/Swift requests require another supported execution profile; state those limitations instead of promising the wrong stack. If the user requests an unsupported stack, note that in limitations. Put EVERY optional enhancement not explicitly asked for in proposed_additions; do not silently add it. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
+            "Turn the user's requested app into an explicit Python FastAPI API scope. requirements contains ONLY features explicitly asked for. Use short unique IDs. Each feature lists routes as strings 'METHOD /path' (uppercase HTTP verb, literal path with {item_id} where needed), for example 'GET /salute'. acceptance_checks must contain concrete HTTP response examples from the request: preserve requested literal JSON values exactly, do not copy template values. List method, path, status, optional request_json and expected_json. The two JSON fields must be actual JSON objects, or null if unspecified. Never encode an object inside a string. Only add examples that directly follow from the request; no guessed IDs or unstated behavior. Always preserve GET /health and GET / as platform scaffolding. Route decorators must live in app/main.py; helper modules may live under app/. For the fastapi-web profile a complete HTML/CSS/JavaScript browser UI is included; for API profiles do not imply a frontend is included. Native mobile, desktop applications and framework-specific Java/React/Swift requests require another supported execution profile; state those limitations instead of promising the wrong stack. If the user requests an unsupported stack, note that in limitations. Put an optional enhancement in proposed_additions only if it is genuinely useful and not asked for (usually none, at most 2); never add it silently. Keep it short: at most 6 acceptance_checks covering the main success and not-found cases, at most 3 one-sentence limitations, one-line descriptions. No auth, persistence, payment, external API or dependency beyond FastAPI, Pydantic and Python stdlib unless the request explicitly needs it and it fits this stack. Do not invent requirements. State uncertainty and demo limitations.",
             {
                 "request": body.prompt,
                 "browser_app": browser_app,

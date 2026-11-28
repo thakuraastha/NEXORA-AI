@@ -57,9 +57,12 @@ if existing:
         with st.expander("Current file before proposing a change"):
             st.code(before, language="python" if path.endswith(".py") else "text")
         if st.button("Suggest fix for this file", disabled=not log_valid):
-            proposal = api(
-                "POST", "/api/fixes/suggest", json={"log": log, "project_id": pid, "file_path": path, "before": before}
-            )
+            request = {"log": log, "project_id": pid, "file_path": path, "before": before}
+            diagnosed = st.session_state.get("diagnostics.result")
+            if diagnosed and diagnosed["context"] == fingerprint(log) and diagnosed["value"].get("diagnosis_id"):
+                # The diagnosis above is for this exact log: reuse it instead of diagnosing again.
+                request["diagnosis_id"] = diagnosed["value"]["diagnosis_id"]
+            proposal = api("POST", "/api/fixes/suggest", json=request)
             if proposal is not None:
                 st.session_state["diagnostics.proposal"] = {"context": context, "value": proposal}
     else:
