@@ -32,6 +32,8 @@ class LogRequest(BaseModel):
 class FixRequest(LogRequest):
     file_path: str = "requirements.txt"
     before: str = Field(default="", max_length=100000)
+    # Reuse a diagnosis made for this same log instead of diagnosing again.
+    diagnosis_id: int | None = None
 
 
 class ApproveRequest(BaseModel):

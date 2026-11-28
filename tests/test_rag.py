@@ -65,6 +65,8 @@ def test_real_retrieval():
 def test_invalid_python_patch_has_bounded_repair(monkeypatch):
     responses = iter(
         [
+            # Edits that cannot be applied fall back to the full-file path.
+            {"edits": [{"find": "not in the file", "replace": "x"}], "explanation": "Edit", "verification": ["Parse"]},
             {"after": "def broken(:", "explanation": "First draft", "verification": ["Parse source"]},
             {
                 "after": "def fixed():\n    return 1\n",
@@ -76,3 +78,24 @@ def test_invalid_python_patch_has_bounded_repair(monkeypatch):
     monkeypatch.setattr("backend.services.fix_service.complete_json", lambda *args, **kw: next(responses))
     result = suggest("SyntaxError", "app/main.py", "def broken(:", {})
     assert "def fixed()" in result["after"]
+
+
+
+def test_fix_edits_are_applied_exactly_and_fall_back_when_ambiguous(monkeypatch):
+    from backend.services import fix_service
+
+    before = "import os\n\ndef handler():\n    return os.getcwd()\n"
+    monkeypatch.setattr(
+        fix_service,
+        "complete_json",
+        lambda *a, **kw: {
+            "edits": [{"find": "import os\n", "replace": "import os\nimport sys\n"}],
+            "explanation": "Add the missing import",
+            "verification": ["Run isolated CI"],
+        },
+    )
+    result = fix_service.suggest("ModuleNotFoundError", "app/main.py", before, {})
+    assert result["after"] == "import os\nimport sys\n\ndef handler():\n    return os.getcwd()\n"
+    assert "+import sys" in result["diff"]
+    with pytest.raises(ValueError, match="not unique"):
+        fix_service.apply_edits("x = 1\nx = 1\n", [{"find": "x = 1", "replace": "x = 2"}])
