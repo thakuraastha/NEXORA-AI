@@ -177,6 +177,12 @@ def setup(title):
             else:
                 st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
             st.caption("Workspace tokens unlock NEXORA. GitHub tokens belong in GitHub workspace, not this field.")
+            github = st.session_state.get("github.account") or {}
+            st.page_link(
+                "views/11_GitHub_Workspace.py",
+                label="GitHub: @" + github["login"] if github.get("connected") else "Connect GitHub",
+                icon=":material/link:",
+            )
             st.caption("Backend: " + BASE)
 
 

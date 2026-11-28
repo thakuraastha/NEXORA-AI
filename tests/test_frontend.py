@@ -693,3 +693,64 @@ def test_developer_scope_editor_avoids_model_planning(ui, monkeypatch):
     clean(view)
     assert any(call[1] == "/api/generation-plans/manual" for call in ui.calls)
     assert button(view, "Generate approved app").disabled
+
+
+def test_github_account_can_be_linked_from_the_github_page(ui, monkeypatch, tmp_path):
+    from tests.test_github_account import FakeAccount
+
+    monkeypatch.setattr(settings(), "github_credentials_file", str(tmp_path / "credentials.json"))
+    monkeypatch.setattr(settings(), "kube_write_config", "")
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.setattr("backend.api.github_account.GitHubAccountClient", FakeAccount)
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30)
+    view.session_state["admin_token"] = "test-secret"
+    view = view.run().switch_page("views/11_GitHub_Workspace.py").run()
+    clean(view)
+    assert any(item.label == "Create a GitHub token" for item in view.get("link_button"))
+    field(view, "GitHub personal access token").input("github_pat_ui_test_token")
+    next(item for item in view.button if item.label == "Connect GitHub account").click().run()
+    clean(view)
+    assert any("Connected as @octo" in item.value for item in view.success)
+    view.run()
+    assert any("github.com/octo" in item.value for item in view.markdown)
+    button(view, "Load my repositories").click().run()
+    clean(view)
+    assert next(item for item in view.selectbox if item.label == "Your repositories").value == "octo/private-app"
+
+
+def test_github_page_understands_and_stages_multi_file_changes(ui, monkeypatch):
+    from backend.api import repositories
+    from tests.test_repository_workspace import FakeGitHub
+
+    fake = FakeGitHub()
+    monkeypatch.setattr(repositories, "GitHubService", lambda **kw: fake)
+    monkeypatch.setattr(repositories.connections, "service", lambda *a: fake)
+    created = ui.client.post(
+        "/api/repositories/connections",
+        json={"repository": "owner/private", "use_workspace_credential": True},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert created.status_code == 201
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30)
+    view.session_state["admin_token"] = "test-secret"
+    view.session_state["github.account"] = {"connected": False, "help": ""}
+    view = view.run().switch_page("views/11_GitHub_Workspace.py").run()
+    clean(view)
+    assert [tab.label for tab in view.tabs][:3] == ["Understand code", "Make changes", "Dead code"]
+    button(view, "Load repository snapshot").click().run()
+    button(view, "Show file outline").click().run()
+    clean(view)
+    assert view.dataframe, "outline table missing"
+    field(view, "New file path").input("app/health.py")
+    next(item for item in view.text_area if item.label == "New file content").input("def health():\n    return 1\n")
+    view.run()
+    button(view, "Stage new file").click().run()
+    button(view, "Stage deletion").click().run()
+    clean(view)
+    assert any("`add` app/health.py" in item.value for item in view.markdown)
+    assert any("`delete` app/main.py" in item.value for item in view.markdown)
+    button(view, "Prepare exact diff for review").click().run()
+    clean(view)
+    assert any("/dev/null" in item.value for item in view.code)
+    assert any("1 added" in item.value and "1 deleted" in item.value for item in view.caption)
+    assert not any(method == "POST" for method, _, _ in fake.calls)

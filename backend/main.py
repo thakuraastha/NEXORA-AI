@@ -15,6 +15,7 @@ from backend.api import (
     deadcode,
     workflow,
     repositories,
+    github_account,
 )
 
 
@@ -73,3 +74,4 @@ app.include_router(operations.router)
 app.include_router(deadcode.router)
 app.include_router(workflow.router)
 app.include_router(repositories.router)
+app.include_router(github_account.router)

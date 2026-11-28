@@ -9,7 +9,9 @@ from client import setup, api, authorized, need_admin
 
 def render():
     embedded_project = st.session_state.get("review.embedded.project")
-    if not embedded_project:
+    # Set by the GitHub workspace page to review one connected repository.
+    embedded_connection = st.session_state.get("review.embedded.connection")
+    if not (embedded_project or embedded_connection):
         setup("Dead-code management")
     st.markdown(
         '<div class="hero"><span class="pill"><span class="dot"></span> STATIC ANALYSIS · PYTHON</span><h2>Code health.<br>With evidence.</h2><p>Explore potentially unused symbols, trace their relationships, and review a precise removal proposal. Every conclusion is bounded by the source we can see.</p></div>',
@@ -26,7 +28,7 @@ def render():
             mode_label = st.selectbox(
                 "Source",
                 ["NEXORA directory", "Saved generated project", "Upload Python files", "Configured GitHub repository"],
-                index=1 if embedded_project else 0,
+                index=3 if embedded_connection else 1 if embedded_project else 0,
             )
             mode = {
                 "NEXORA directory": "workspace",
@@ -68,9 +70,11 @@ def render():
             else:
                 repositories = api("GET", "/api/repositories/connections") or []
                 names = {item["id"]: item for item in repositories}
+                options = [None, *names]
                 target = st.selectbox(
                     "Repository connection for scan",
-                    [None, *names],
+                    options,
+                    index=options.index(embedded_connection) if embedded_connection in options else 0,
                     format_func=lambda value: (
                         names[value]["repository"] if value else "Workspace-configured repository"
                     ),
@@ -104,6 +108,8 @@ def render():
                 st.session_state["dc.scan"] = response["scan_id"]
                 if embedded_project:
                     st.session_state[f"dc.scan.project.{embedded_project}"] = response["scan_id"]
+                if embedded_connection:
+                    st.session_state[f"dc.scan.connection.{embedded_connection}"] = response["scan_id"]
                 st.session_state.pop("dc.loaded", None)
                 st.rerun()
 
@@ -114,8 +120,14 @@ def render():
         return
     if embedded_project:
         scans = [scan for scan in scans if scan["configuration"].get("project_id") == embedded_project]
+    if embedded_connection:
+        scans = [scan for scan in scans if scan["configuration"].get("connection_id") == embedded_connection]
     if not scans:
-        st.info("No scan for this project yet. Start a saved-project scan above.")
+        st.info(
+            "No scan for this repository yet. Start a scan above."
+            if embedded_connection
+            else "No scan for this project yet. Start a saved-project scan above."
+        )
         return
     by_id = {scan["id"]: scan for scan in scans}
     parameter = st.query_params.get("scan_id")
@@ -126,7 +138,11 @@ def render():
         format_func=lambda value: (
             f"{by_id[value]['created_at'][:19]} · {by_id[value]['configuration']['mode']} · {by_id[value]['status']} · {value[:8]}"
         ),
-        key="dc.scan" if not embedded_project else f"dc.scan.project.{embedded_project}",
+        key=f"dc.scan.connection.{embedded_connection}"
+        if embedded_connection
+        else f"dc.scan.project.{embedded_project}"
+        if embedded_project
+        else "dc.scan",
     )
     st.query_params["scan_id"] = selected
     scan = api("GET", f"/api/dead-code/scans/{selected}")

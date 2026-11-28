@@ -333,3 +333,27 @@ def test_unicode_separator_inside_string_does_not_shift_removal_ranges():
     assert 'caption = "first\u2028second"' in modified["a.py"]
     assert "value = 2" in modified["a.py"]
     assert "def _unused" not in modified["a.py"]
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (
+            '"""Doc."""\n\n\ndef greet():\n    return 1\n\n\ndef _old():\n    return 2\n',
+            '"""Doc."""\n\n\ndef greet():\n    return 1\n',
+        ),
+        (
+            "def a():\n    return 1\n\n\ndef _old():\n    return 2\n\n\ndef c():\n    return 3\n",
+            "def a():\n    return 1\n\n\ndef c():\n    return 3\n",
+        ),
+        ("def _old():\n    return 2\n\n\ndef keep():\n    return 1\n", "def keep():\n    return 1\n"),
+    ],
+)
+def test_removal_deletes_cleanly_without_stray_pass(source, expected):
+    from backend.services.deadcode.patches import validate
+
+    findings, _ = candidates({"a.py": source}, public_api=True)
+    modified, _, _ = propose({"a.py": source}, [findings["a._old"]])
+    assert modified["a.py"] == expected
+    checks = {check["check"]: check["status"] for check in validate({"a.py": source}, modified)["checks"]}
+    assert checks["ruff"] in {"passed", "unavailable"} and checks["format"] in {"passed", "unavailable"}

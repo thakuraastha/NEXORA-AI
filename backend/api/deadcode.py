@@ -90,7 +90,7 @@ def occurrence_views(db, scan_id):
 
 
 @router.post("/scans", status_code=202, dependencies=[Depends(admin)])
-def create_scan(body: ScanRequest, db: Session = Depends(get_db)):
+def create_scan(body: ScanRequest, db: Session = Depends(get_db), request: Request = None):
     configuration = body.model_dump()
     if body.mode == "project" and db.get(Project, body.project_id) is None:
         raise HTTPException(404, "Project not found")
@@ -110,7 +110,9 @@ def create_scan(body: ScanRequest, db: Session = Depends(get_db)):
     if body.mode == "github" and body.connection_id:
         from backend.services.github_connections import connection
 
-        repository = connection(db, body.connection_id).repository
+        # Scans may only use repository connections the caller can see (internal callers pass no request).
+        owner = getattr(getattr(request, "state", None), "actor", None)
+        repository = connection(db, body.connection_id, owner, getattr(request.state, "role", None) if owner else None).repository
         configuration["repository"] = repository
     policy = {key: configuration[key] for key in ["ignore", "entry_points", "public_api", "include_tests"]}
     origin = {
@@ -538,6 +540,7 @@ def publish_remote_patch(patch_id: str, body: RemotePatchApproval, request: Requ
                 expected_commit=scan.provenance["commit"],
                 files=patch.modified_files,
             ),
+            request,
             db,
         )
         published = DeadCodeRepositoryPublication(patch_id=patch_id, change_id=change["id"])
@@ -549,7 +552,7 @@ def publish_remote_patch(patch_id: str, body: RemotePatchApproval, request: Requ
             published = db.get(DeadCodeRepositoryPublication, patch_id)
             if not published:
                 raise HTTPException(409, "Another approval is preparing this removal") from None
-    proposal = repositories.get_change(published.change_id, db)
+    proposal = repositories.get_change(published.change_id, request, db)
     return repositories.approve(
         published.change_id,
         repositories.ApproveChange(approved=True, approval_hash=proposal["approval_hash"]),

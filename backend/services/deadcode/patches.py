@@ -44,7 +44,22 @@ def propose(sources, findings):
         lines = source_lines(original, keepends=True)
         for start, end in sorted(ranges, reverse=True):
             indent = lines[start][: len(lines[start]) - len(lines[start].lstrip())]
-            lines[start:end] = [indent + "pass\n"]
+            try:
+                ast.parse("".join(lines[:start] + lines[end:]), filename=path)
+            except SyntaxError:
+                # Removing the symbol would empty its enclosing block; keep the block valid.
+                lines[start:end] = [indent + "pass\n"]
+                continue
+            del lines[start:end]
+            # Collapse the doubled blank-line gap the removal leaves behind.
+            while 0 < start < len(lines) and not lines[start].strip() and not lines[start - 1].strip():
+                del lines[start]
+            if start == 0:
+                while lines and not lines[0].strip():
+                    del lines[0]
+            if start >= len(lines):
+                while lines and not lines[-1].strip():
+                    lines.pop()
         after = "".join(lines)
         ast.parse(after, filename=path)
         remaining = {node["identity"] for node in parse_file(path, after)["symbols"]}
