@@ -8,9 +8,23 @@ from backend.core.config import settings
 from backend.services.model_catalog import MODEL_GUIDANCE
 
 
+def in_cluster_ollama():
+    """True when OLLAMA_URL targets the in-cluster Ollama Service (not the Mac host's Ollama)."""
+    from urllib.parse import urlparse
+
+    host = urlparse(settings().ollama_url).hostname or ""
+    return bool(__import__("os").getenv("KUBERNETES_SERVICE_HOST")) and (host == "ollama" or host.startswith("ollama."))
+
+
+def runtime_name():
+    if in_cluster_ollama():
+        return "kubernetes"
+    return "host" if __import__("os").getenv("KUBERNETES_SERVICE_HOST") else "local"
+
+
 def model_workload():
-    """In Kubernetes: "paused" (scaled to zero), "starting" (scaled up, not ready) or "ready"; else None."""
-    if not __import__("os").getenv("KUBERNETES_SERVICE_HOST"):
+    """In-cluster Ollama only: "paused" (scaled to zero), "starting" (scaled up, not ready) or "ready"; else None."""
+    if not in_cluster_ollama():
         return None
     try:
         from backend.services.kubernetes_service import KubernetesService
@@ -91,7 +105,7 @@ def installed_models():
                 )
         return {
             "provider": "ollama",
-            "runtime": "kubernetes" if __import__("os").getenv("KUBERNETES_SERVICE_HOST") else "local",
+            "runtime": runtime_name(),
             "connected": True,
             "default_model": cfg.ollama_model,
             "models": sorted(models, key=lambda item: item["name"]),

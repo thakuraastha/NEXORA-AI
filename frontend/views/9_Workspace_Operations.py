@@ -1,15 +1,17 @@
 import httpx
 import streamlit as st
-from client import setup, api, authorized, need_admin, BASE, invalidate
+from client import setup, api, authorized, need_admin, BASE, invalidate, cached_get
 
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
 need_admin()
 with st.expander("Keep your Mac light", expanded=False):
     st.write(
-        "The local cluster uses 6 vCPUs and 10 GB RAM. Models run on demand with four inference threads; pause them after AI work."
+        "The local cluster uses 6 vCPUs and 10 GB RAM. AI runs on your Mac's Ollama by default; the optional in-cluster model uses four threads and should be paused after AI work."
     )
-    if st.button("Pause local models to release memory", disabled=not authorized("operator")):
+    if (cached_get("models", "/api/models") or {}).get("runtime") == "host":
+        st.caption("AI runs on your Mac's Ollama, so there is no cluster model to pause.")
+    elif st.button("Pause local models to release memory", disabled=not authorized("operator")):
         result = api("POST", "/api/deployments/ollama/power", json={"enabled": False})
         if result:
             invalidate("models")
