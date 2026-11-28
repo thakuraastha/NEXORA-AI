@@ -87,6 +87,8 @@ kubectl -n nexora rollout status deployment/ollama --timeout=10m
 kubectl -n nexora exec deployment/ollama -- ollama show qwen2.5-coder:7b >/dev/null 2>&1 ||
   kubectl -n nexora exec deployment/ollama -- ollama pull qwen2.5-coder:7b >/dev/null
 kubectl -n nexora rollout status deployment/nexora-backend --timeout=15m
+# Index the runbooks for failure diagnosis; idempotent, and keeps the index in step with the code.
+kubectl -n nexora exec deployment/nexora-backend -- python -m rag.ingest
 kubectl -n nexora rollout status deployment/nexora-frontend --timeout=10m
 kubectl -n nexora get deployments -o wide
 echo "Deployed $PLATFORM_IMAGE"
