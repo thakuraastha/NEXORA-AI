@@ -16,7 +16,7 @@ spec:
     metadata: {labels: {app: nexora-backend}}
     spec:
       serviceAccountName: nexora-deployer
-      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}, appArmorProfile: {type: Localhost, localhostProfile: nexora-workload}}
       containers:
       - name: api
         securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}

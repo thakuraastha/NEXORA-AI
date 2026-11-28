@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     validation_image: str = ""
     validation_kubeconfig: str = ""
     validation_timeout_seconds: int = 140
+    # Optional Localhost AppArmor profile for validation pods (e.g. nexora-workload), so the
+    # runner can stop its own server. Empty keeps the runtime default profile.
+    validation_apparmor_profile: str = ""
 
     @field_validator("access_users_json")
     @classmethod

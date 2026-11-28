@@ -37,12 +37,9 @@ spec:
         env:
         - name: OLLAMA_HOST
           value: 0.0.0.0:11434
-        # The node's AppArmor denies Ollama's signals to its own llama-server children
-        # (stacked label under no_new_privs), so an expired runner is never stopped and
-        # leaks ~2.5 GiB. Keep one runner loaded while models are on; pausing models
-        # (replicas 0) releases all memory.
+        # Runners stop on expiry because the pod uses the nexora-workload AppArmor profile.
         - name: OLLAMA_KEEP_ALIVE
-          value: 24h
+          value: 60s
         - name: OLLAMA_MAX_LOADED_MODELS
           value: '1'
         - name: OLLAMA_NUM_PARALLEL
@@ -84,6 +81,10 @@ spec:
         fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+        # Lets Ollama stop its own llama-server runners (see apparmor/nexora-workload).
+        appArmorProfile:
+          type: Localhost
+          localhostProfile: nexora-workload
 ---
 apiVersion: v1
 kind: Service

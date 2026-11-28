@@ -54,6 +54,17 @@ def power(enabled):
     forwards("start")
 
 
+def ensure_apparmor_profile():
+    # Ollama and the backend reference the Localhost profile nexora-workload; a pod
+    # cannot start until the node has it loaded (it persists in /etc/apparmor.d).
+    loaded = subprocess.run(
+        ["limactl", "shell", VM, "--", "sudo", "grep", "-q", "^nexora-workload ", "/sys/kernel/security/apparmor/profiles"],
+        capture_output=True,
+    )
+    if loaded.returncode != 0:
+        run([str(ROOT / "scripts/apparmor_profile.sh")])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["start", "stop", "status", "models-on", "models-off"])
@@ -73,6 +84,7 @@ def main():
             # A fresh daily start uses light mode; explicit models-on enables AI.
             run(KUBE + ["wait", "--for=condition=Ready", "node", "--all", "--timeout=120s"])
             run(KUBE + ["-n", "nexora", "scale", "deployment/ollama", "--replicas=0"])
+        ensure_apparmor_profile()
         run(KUBE + ["-n", "nexora", "rollout", "status", "deployment/nexora-backend", "--timeout=120s"])
         run(KUBE + ["-n", "nexora", "rollout", "status", "deployment/nexora-frontend", "--timeout=120s"])
         forwards("start")

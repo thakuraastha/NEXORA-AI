@@ -131,6 +131,11 @@ def job_spec(name, image, examples, version):
                         "runAsGroup": 65534,
                         "fsGroup": 65534,
                         "seccompProfile": {"type": "RuntimeDefault"},
+                        **(
+                            {"appArmorProfile": {"type": "Localhost", "localhostProfile": profile}}
+                            if (profile := settings().validation_apparmor_profile)
+                            else {}
+                        ),
                     },
                     "initContainers": [
                         {
