@@ -120,6 +120,11 @@ for delivery in deliveries:
                     st.json(response)
 st.divider()
 refresh = st.button("Refresh workflow runs")
+if refresh and authorized():
+    # Reading runs is side-effect free; recording them in history is an explicit, authorized write.
+    synced = api("POST", "/api/pipelines/sync")
+    if synced is not None:
+        st.caption(f"Run history recorded · {synced['created']} new · {synced['updated']} updated")
 record = snapshot("ci.runs", "/api/pipelines", refresh)
 snapshot_note(record)
 runs = record["value"]
@@ -144,8 +149,9 @@ for run in runs or []:
         if details is not None:
             st.json(details)
 need_admin()
-if st.button("Dispatch CI on main", disabled=not authorized()):
-    response = api("POST", "/api/pipelines/trigger", json={})
+if st.button("Dispatch CI on the default branch", disabled=not authorized()):
+    # Target the active project's verified repository binding, not a previously selected one.
+    response = api("POST", "/api/pipelines/trigger", json={"project_id": active["id"]} if active else {})
     if response is not None:
         st.session_state["ci.dispatch"] = response
 if st.session_state.get("ci.dispatch"):

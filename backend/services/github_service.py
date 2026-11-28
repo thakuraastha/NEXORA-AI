@@ -17,7 +17,10 @@ def checked(response):
         except (ValueError, AttributeError):
             message = "request failed"
         raise HTTPException(502, f"GitHub API returned {response.status_code}: {message}")
-    return response.json() if response.content else {}
+    try:
+        return response.json() if response.content else {}
+    except ValueError as exc:
+        raise HTTPException(502, "GitHub returned an invalid JSON response") from exc
 
 
 class GitHubAccountClient:
@@ -73,27 +76,26 @@ class GitHubService:
             raise HTTPException(503, "Configure GITHUB_TOKEN (or explicit GITHUB_AUTH_MODE=cli) and GITHUB_REPOSITORY")
         self.external_repository = bool(repository and repository.lower() != cfg.github_repository.lower())
         self.repo = repository or cfg.github_repository
-        self.client = httpx.Client(
-            base_url=f"https://api.github.com/repos/{self.repo}/",
-            headers={"Authorization": "Bearer " + token, **API_HEADERS},
-            timeout=30,
-        )
+        self.base_url = f"https://api.github.com/repos/{self.repo}/"
+        self.headers = {"Authorization": "Bearer " + token, **API_HEADERS}
 
     def request(self, method, path, **kwargs):
         from backend.core.telemetry import operation, request_id
 
         with operation("github"):
-            response = self.client.request(
-                method,
-                # GitHub repository metadata rejects a trailing slash. httpx
-                # appends one to base_url even for an empty relative path.
-                str(self.client.base_url).rstrip("/") if not path else path,
-                headers={
-                    "X-Request-ID": request_id.get(),
-                    "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
-                },
-                **kwargs,
-            )
+            try:
+                with httpx.Client(base_url=self.base_url, headers=self.headers, timeout=30) as session:
+                    response = session.request(
+                        method,
+                        self.base_url.rstrip("/") if not path else path,
+                        headers={
+                            "X-Request-ID": request_id.get(),
+                            "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
+                        },
+                        **kwargs,
+                    )
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "GitHub could not be reached; check network access") from exc
             return checked(response)
 
     def runs(self):
@@ -110,7 +112,7 @@ class GitHubService:
             and run.get("head_branch") == "main"
             and run.get("conclusion") == "success"
             and run.get("name") == "NEXORA CI"
-            and run.get("head_repository", {}).get("full_name", "").lower() == self.repo.lower()
+            and (run.get("head_repository") or {}).get("full_name", "").lower() == self.repo.lower()
         )
         return {
             "run_id": run["id"],

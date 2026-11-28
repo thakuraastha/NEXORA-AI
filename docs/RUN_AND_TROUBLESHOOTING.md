@@ -1,7 +1,7 @@
 # NEXORA: daily running, access and troubleshooting
 
-This guide is for the existing installation at
-`/Users/aasthathakur/classwork/NEXORA-AI`. The API, Studio, Ollama, application
+This guide is for an existing installation; run every command from the root of
+your NEXORA-AI checkout. The API, Studio, Ollama, application
 previews, Prometheus, Alertmanager and local Grafana run in Kubernetes under
 containerd. The Mac runs the Lima VM and owned loopback port forwards. GitHub-hosted
 CI builds and scans images on GitHub runners; it is not an in-cluster CI service.
@@ -33,7 +33,7 @@ none of these settings guarantees an arbitrary app in 2–5 seconds.
 Open Terminal:
 
 ```sh
-cd /Users/aasthathakur/classwork/NEXORA-AI
+cd path/to/NEXORA-AI  # your checkout
 .venv/bin/python -m scripts.workspace_control start
 ```
 
@@ -100,6 +100,32 @@ recorded microtask observations and hardware-fit explanations. Qwen3.5 2B is an
 additional newer local evaluation choice; no best-model ranking or successful
 full-stack benchmark is inferred from its availability. Larger weights and longer
 contexts cost memory and CPU. In light mode, Instant starter works without a model.
+
+### Code Llama 7B on the persistent Kubernetes volume
+
+Restore the explicit 7B tag through the existing in-cluster Ollama server:
+
+```sh
+.venv/bin/python -m scripts.workspace_control models-on
+kubectl --kubeconfig=data/k3s-kubeconfig -n nexora exec deployment/ollama -- ollama pull codellama:7b
+```
+
+The model is stored on `nexora/ollama-models`, mounted at `/models` (model blobs at `/models/models`).
+In **Create app**, click **Refresh models**, then choose `codellama:7b`.
+Discovery uses the Ollama server's installed models; it does not need a host Ollama
+installation or an application rebuild. The approximately 3.8 GB download is a
+legacy code-generation/discussion option, not a newly measured quality ranking.
+Its presence does not extend the earlier three-model experiment.
+
+NEXORA reads Code Llama's metadata and caps its context at about 4,096 tokens with the default
+`OLLAMA_KV_CACHE_MB=2048`; at 16,384 tokens its KV cache alone would need about 8 GB.
+
+Downloading does not load the weights into memory. The light profile keeps the
+Ollama container limited to 4 GiB inside a 6 GiB VM. A 7B inference session may
+need more memory than that profile provides; if Ollama reports insufficient
+memory, use a smaller installed model or intentionally provision a larger runtime
+before inference. Do not repeatedly retry a memory-bound generation. Saved
+weights survive model pauses and VM restarts.
 
 After AI work, choose **Pause local models** in Create app or Workspace tools:
 
@@ -326,13 +352,13 @@ kubectl --kubeconfig=data/k3s-kubeconfig -n nexora rollout status deployment/nex
 ```
 
 The maintenance copy is intentionally an operator procedure; select the actual
-backup and inspect the PVC before performing it. `scripts.restore_backup.py`
+backup and inspect the PVC before performing it. `python -m scripts.restore_backup`
 refuses an existing destination and checks SHA-256 plus SQLite integrity.
 
 ## 9. Stop everything when finished
 
 ```sh
-cd /Users/aasthathakur/classwork/NEXORA-AI
+cd path/to/NEXORA-AI  # your checkout
 .venv/bin/python -m scripts.workspace_control models-off
 .venv/bin/python -m scripts.workspace_control stop
 ```

@@ -90,7 +90,7 @@ class UIBackend:
                 self.failures[path], json={"detail": "External integration unavailable"}, request=request
             )
         if method == "POST" and path == "/api/generation-jobs":
-            result = self.client.post("/api/generate", json=kwargs["json"])
+            result = self.client.post("/api/generate", json=kwargs["json"], headers=headers)
             if result.status_code != 201:
                 return httpx.Response(result.status_code, json=result.json(), request=request)
             self.job_result = result.json()
@@ -156,7 +156,7 @@ def ui(client, monkeypatch):
     monkeypatch.syspath_prepend(str(FRONTEND))
     monkeypatch.setattr(settings(), "generation_mode", "template")
     for name, description in [("first-project", "First description"), ("second-project", "Second description")]:
-        result = client.post("/api/projects", json={"project_name": name, "description": description})
+        result = client.post("/api/projects", json={"project_name": name, "description": description}, headers={"Authorization": "Bearer test-secret"})
         assert result.status_code == 201
         with contextmanager(app.dependency_overrides[get_db])() as db:
             p = db.get(Project, result.json()["id"])
@@ -266,6 +266,7 @@ def test_token_survives_real_page_navigation(ui):
 
 def test_ast_default_is_valid_and_findings_stay_visible(ui):
     view = page("3_AST_Review.py")
+    field(view, "Workspace token").input("test-secret").run()
     button(view, "Analyze without execution").click().run()
     assert not view.exception
     assert any('"valid": true' in item.value for item in view.json)
@@ -291,6 +292,7 @@ def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui)
 
 def test_create_validates_before_request_and_roundtrips(ui):
     view = page("1_Overview.py")
+    field(view, "Workspace token").input("test-secret").run()
     field(view, "Project name").input("../invalid")
     button(view, "Create project").click().run()
     assert any("lowercase" in e.value for e in view.error)
@@ -318,6 +320,7 @@ def test_saved_source_is_analyzed_before_approval_and_stale_hash_blocks_publish(
 
 def test_generation_and_invalid_inputs(ui):
     view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("tiny")
     button(view, "Review app scope").click().run()
     assert any("at least 10" in e.value for e in view.error)
@@ -334,13 +337,13 @@ def test_generation_and_invalid_inputs(ui):
 
 def test_ci_details_and_authorization(ui):
     view = page("4_CI_CD.py")
-    assert button(view, "Dispatch CI on main").disabled
+    assert button(view, "Dispatch CI on the default branch").disabled
     button(view, "Load / refresh project release evidence").click().run()
     button(view, "Read actual job results").click().run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
     field(view, "Workspace token").input("test-secret").run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
-    assert not button(view, "Dispatch CI on main").disabled
+    assert not button(view, "Dispatch CI on the default branch").disabled
     clean(view)
 
 
@@ -382,6 +385,7 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     view = page("7_AI_Diagnostics.py")
     assert button(view, "Retrieve runbooks and diagnose").disabled
     assert button(view, "Suggest fix for this file").disabled
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("Actual failure").run()
     button(view, "Retrieve runbooks and diagnose").click().run()
     clean(view)
@@ -389,6 +393,7 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     button(view, "Suggest fix for this file").click().run()
     clean(view)
     assert view.code[-1].language == "diff"
+    field(view, "Workspace token").input("").run()
     assert button(view, "Approve patch and stage in project").disabled
     view.selectbox[0].select(1).run()
     assert not any(b.label == "Approve patch and stage in project" for b in view.button)
@@ -592,6 +597,7 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
 
 def test_generator_submits_selected_model(ui):
     view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
     next(item for item in view.selectbox if item.label == "Generation model").select("test-coder:latest").run()
     button(view, "Review app scope").click().run()
     clean(view)
@@ -664,6 +670,7 @@ def test_developer_scope_editor_avoids_model_planning(ui, monkeypatch):
         "backend.api.workflow.complete_json", lambda *a, **kw: pytest.fail("Manual scope must not call a model")
     )
     view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
     next(item for item in view.radio if item.label == "Scope authoring").set_value("Developer JSON").run()
     next(item for item in view.text_area if item.label == "Developer-authored scope JSON").input(
         json.dumps(
@@ -754,3 +761,14 @@ def test_github_page_understands_and_stages_multi_file_changes(ui, monkeypatch):
     assert any("/dev/null" in item.value for item in view.code)
     assert any("1 added" in item.value and "1 deleted" in item.value for item in view.caption)
     assert not any(method == "POST" for method, _, _ in fake.calls)
+
+
+def test_review_files_activates_the_selected_project_before_switching(ui):
+    view = page("1_Overview.py")
+    target = next(item for item in view.button if item.label == "Review files →" and item.key.endswith(".2"))
+    target.click().run()
+    clean(view)
+    assert view.session_state["active.project"] == 2
+    assert view.title[0].value == "A second look at your code"
+    selected = next(item for item in view.selectbox if item.label == "Active project")
+    assert selected.value == 2

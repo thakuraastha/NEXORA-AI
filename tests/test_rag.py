@@ -27,11 +27,11 @@ def test_grounding(monkeypatch):
             Document(page_content="Inspect exit code", metadata={"source": "kubernetes_errors.md#CrashLoopBackOff"})
         ],
     )
-    monkeypatch.setattr("backend.services.rag_service.complete_json", lambda *a: PAYLOAD)
+    monkeypatch.setattr("backend.services.rag_service.complete_json", lambda *a, **kw: PAYLOAD)
     result = diagnose("pod state CrashLoopBackOff")
     assert result["references"][0]["source"].endswith("CrashLoopBackOff")
     monkeypatch.setattr(
-        "backend.services.rag_service.complete_json", lambda *a: {**PAYLOAD, "evidence_line_numbers": [99]}
+        "backend.services.rag_service.complete_json", lambda *a, **kw: {**PAYLOAD, "evidence_line_numbers": [99]}
     )
     with pytest.raises(ValueError):
         diagnose("pod state CrashLoopBackOff")
@@ -40,7 +40,7 @@ def test_grounding(monkeypatch):
 def test_fix_validation(monkeypatch):
     monkeypatch.setattr(
         "backend.services.fix_service.complete_json",
-        lambda *a: {
+        lambda *a, **kw: {
             "after": "def valid():\n    return 1\n",
             "explanation": "Safe change",
             "verification": ["Run isolated CI"],
@@ -73,6 +73,6 @@ def test_invalid_python_patch_has_bounded_repair(monkeypatch):
             },
         ]
     )
-    monkeypatch.setattr("backend.services.fix_service.complete_json", lambda *args: next(responses))
+    monkeypatch.setattr("backend.services.fix_service.complete_json", lambda *args, **kw: next(responses))
     result = suggest("SyntaxError", "app/main.py", "def broken(:", {})
     assert "def fixed()" in result["after"]

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import sqlite3
+import os
 
 
 def main():
@@ -19,6 +20,7 @@ def main():
     with sqlite3.connect(f"file:{args.backup.resolve()}?mode=ro", uri=True) as source:
         if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise SystemExit("Backup integrity check failed")
+        os.close(os.open(args.destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with sqlite3.connect(args.destination) as target:
             source.backup(target)
     args.destination.chmod(0o600)

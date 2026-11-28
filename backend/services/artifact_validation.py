@@ -68,8 +68,13 @@ try:
                 assert isinstance(actual, dict) and all(actual.get(k) == v for k, v in case['expected_json'].items()), 'Approved response JSON mismatch: ' + case['path']
     print('NEXORA_APPROVED_EXAMPLES_PASSED: ' + str(len(cases)), flush=True)
 finally:
-    server.terminate()
-    server.wait(timeout=3)
+    # Cleanup must not turn passed checks into a failure: some restricted runtimes refuse
+    # SIGTERM to the child (EPERM), and the Job's container is torn down regardless.
+    try:
+        server.terminate()
+        server.wait(timeout=3)
+    except (PermissionError, ProcessLookupError, subprocess.TimeoutExpired) as exc:
+        print('NEXORA_CLEANUP_NOTE: ' + type(exc).__name__, flush=True)
 """
 
 

@@ -513,6 +513,7 @@ def explain_file(identifier: str, body: ExplainRequest, request: Request, db: Se
         },
         schema,
         body.model,
+        output_tokens=1536,
     )
     points = result.get("key_points") if isinstance(result.get("key_points"), list) else []
     return {

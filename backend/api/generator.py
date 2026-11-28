@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import update
 from backend.core.database import get_db
-from backend.models.tables import Project, CodeReview
+from backend.models.tables import Project
 from backend.schemas.requests import GenerateRequest
 from backend.services.generator_service import generate
 from backend.core.security import content_hash
@@ -52,8 +52,6 @@ def generation(body: GenerateRequest, db, job_id=None):
     p = Project(name=body.project_name, prompt=body.prompt, template=body.template, files=result["files"])
     db.add(p)
     db.flush()
-    for path, report in result["validation"].items():
-        db.add(CodeReview(project_id=p.id, file_path=path, findings_json=report))
     from backend.models.tables import ArtifactCheck
     import uuid
 
@@ -88,7 +86,7 @@ def generation(body: GenerateRequest, db, job_id=None):
     return output
 
 
-@router.post("/api/generate", status_code=201)
+@router.post("/api/generate", status_code=201, deprecated=True)
 def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
     return generation(body, db)
 

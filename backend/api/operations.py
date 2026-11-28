@@ -136,6 +136,9 @@ def backup():
     DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
     identifier = uuid.uuid4().hex
     target = DIRECTORY / (identifier + ".sqlite")
+    import os
+
+    os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     try:
         with (
             sqlite3.connect(f"file:{Path(url.database).resolve()}?mode=ro", uri=True) as source,

@@ -28,20 +28,20 @@ def artifact(client, monkeypatch):
         "template": "fastapi-tasks",
         "strategy": "starter",
     }
-    plan = client.post("/api/generation-plans", json=request).json()
+    plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"}).json()
     assert plan["proposed_additions"] == []
     request.update(plan_id=plan["plan_id"], scope_approved=True)
-    response = client.post("/api/generate", json=request)
+    response = client.post("/api/generate", json=request, headers={"Authorization": "Bearer test-secret"})
     assert response.status_code == 201, response.text
     return response.json(), request
 
 
 def test_plan_requires_explicit_unchanged_approval(client, artifact):
     output, request = artifact
-    assert client.post("/api/generate", json={**request, "scope_approved": False}).status_code == 409
-    assert client.post("/api/generate", json={**request, "prompt": "Changed app requirement"}).status_code == 409
-    assert client.post("/api/generate", json={**request, "approved_additions": ["surprise-auth"]}).status_code == 409
-    assert client.post("/api/generation-jobs", json={**request, "scope_approved": False}).status_code == 409
+    assert client.post("/api/generate", json={**request, "scope_approved": False}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
+    assert client.post("/api/generate", json={**request, "prompt": "Changed app requirement"}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
+    assert client.post("/api/generate", json={**request, "approved_additions": ["surprise-auth"]}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
+    assert client.post("/api/generation-jobs", json={**request, "scope_approved": False}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
     assert output["scope"]["features"][0]["id"] == "requirement-1"
 
 
@@ -127,12 +127,12 @@ def test_chat_retrieves_only_project_and_never_mutates(client, artifact, monkeyp
     result = client.post(
         f"/api/projects/{pid}/chat",
         json={"question": "How does create_item work?", "content_hash": output["content_hash"]},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 200
     assert result.json()["read_only"] and result.json()["references"]
     assert client.get(f"/api/projects/{pid}").json()["files"] == output["files"]
     assert (
-        client.post(f"/api/projects/{pid}/chat", json={"question": "Explain", "content_hash": "a" * 64}).status_code
+        client.post(f"/api/projects/{pid}/chat", json={"question": "Explain", "content_hash": "a" * 64}, headers={"Authorization": "Bearer test-secret"}).status_code
         == 409
     )
     monkeypatch.setattr(
@@ -142,7 +142,7 @@ def test_chat_retrieves_only_project_and_never_mutates(client, artifact, monkeyp
     assert (
         client.post(
             f"/api/projects/{pid}/chat", json={"question": "Explain", "content_hash": output["content_hash"]}
-        ).status_code
+        , headers={"Authorization": "Bearer test-secret"}).status_code
         == 422
     )
 
@@ -242,7 +242,7 @@ def test_optional_additions_need_developer_opt_in(client, monkeypatch):
         "template": "fastapi-hello",
         "model": "test-model",
     }
-    plan = client.post("/api/generation-plans", json=request)
+    plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"})
     assert plan.status_code == 201
     plan = plan.json()
     from backend.api.workflow import approved_scope
@@ -263,7 +263,7 @@ def test_deadcode_approval_changes_only_exact_project_and_requires_revalidation(
         "backend.api.deadcode.schedule",
         lambda sid, db: run_scan(sid, sessionmaker(bind=db.get_bind(), expire_on_commit=False)),
     )
-    pid = client.post("/api/projects", json={"project_name": "patch-demo"}).json()["id"]
+    pid = client.post("/api/projects", json={"project_name": "patch-demo"}, headers={"Authorization": "Bearer test-secret"}).json()["id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
         p = db.get(Project, pid)
         p.files = {"app/main.py": 'def _unused():\n    """Unused helper."""\n    return 4\n'}
@@ -383,10 +383,10 @@ def test_developer_authored_scope_still_requires_exact_input_approval(client):
             }
         ],
     }
-    result = client.post("/api/generation-plans/manual", json={"request": request, "scope": scope})
+    result = client.post("/api/generation-plans/manual", json={"request": request, "scope": scope}, headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     plan = result.json()
     assert plan["authoring"] == "developer" and plan["requirements"][0]["id"] == "requirement-1"
-    assert client.post("/api/generation-jobs", json={**request, "plan_id": plan["plan_id"]}).status_code == 409
+    assert client.post("/api/generation-jobs", json={**request, "plan_id": plan["plan_id"]}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
     invalid = {**scope, "requirements": []}
-    assert client.post("/api/generation-plans/manual", json={"request": request, "scope": invalid}).status_code == 422
+    assert client.post("/api/generation-plans/manual", json={"request": request, "scope": invalid}, headers={"Authorization": "Bearer test-secret"}).status_code == 422

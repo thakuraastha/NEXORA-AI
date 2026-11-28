@@ -22,7 +22,7 @@ MODEL_GUIDANCE = {
         "source": "https://ollama.com/library/qwen2.5-coder:3b",
     },
     "qwen2.5-coder:7b": {
-        "profile": "Larger coding model",
+        "profile": "Recommended / larger coding model",
         "reason": "Larger code-specialized model (~4.7 GB weights). Offers more model capacity for harder code work, with higher CPU inference time and RAM use. Run one model at a time and use observed validation results to judge quality.",
         "source": "https://ollama.com/library/qwen2.5-coder:7b",
     },

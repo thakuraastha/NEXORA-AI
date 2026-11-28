@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -14,13 +15,45 @@ from backend.core.config import ROOT
 SERVICES = {
     "backend": ("nexora", "nexora-backend", 18000, 8000),
     "frontend": ("nexora", "nexora-frontend", 8501, 8501),
-    "preview": ("nexora", "project-14-preview", 18080, 8000),
-    "browser_preview": ("nexora", "project-15-preview", 18081, 8000),
     "prometheus": ("monitoring", "nexora-monitoring-kube-pro-prometheus", 19090, 9090),
     "grafana": ("monitoring", "nexora-monitoring-grafana", 13000, 80),
     "ollama": ("nexora", "ollama", 11435, 11434),
 }
 HEALTH = {"frontend": "/_stcore/health", "prometheus": "/-/ready", "grafana": "/api/health", "ollama": "/api/tags"}
+
+
+def configured_services(runtime, state):
+    services = dict(SERVICES)
+    registry = runtime / "preview-ports.json"
+    ports = json.loads(registry.read_text()) if registry.exists() else {}
+    for key, record in list(state.items()):
+        if owned(record):
+            command = subprocess.run(["ps", "-p", str(record["pid"]), "-o", "command="], capture_output=True, text=True, timeout=2).stdout
+            match = re.search(r"service/(project-[0-9]+-preview)(?:\s|$)", command)
+            if match:
+                ports.setdefault(match[1], record["port"])
+                if key != match[1]:
+                    state[match[1]] = state.pop(key)
+    try:
+        result = subprocess.run(
+            ["kubectl", "--kubeconfig=" + str(ROOT / "data/k3s-kubeconfig"), "-n", "nexora", "get", "services", "-o", "json"],
+            capture_output=True, text=True, check=True, timeout=10,
+        )
+        for service in sorted(json.loads(result.stdout)["items"], key=lambda s: s["metadata"]["name"]):
+            name = service["metadata"]["name"]
+            if not re.fullmatch(r"project-[0-9]+-preview", name):
+                continue
+            if name not in ports:
+                used = set(ports.values())
+                ports[name] = next(port for port in range(18080, 19000) if port not in used and not listening(port))
+            target = service["spec"]["ports"][0]["port"]
+            services[name] = ("nexora", name, ports[name], target)
+        registry.write_text(json.dumps(ports, indent=2))
+    except (OSError, ValueError, subprocess.SubprocessError, StopIteration):
+        print("Preview discovery unavailable; saved project ports will be retried on next start")
+        for name, port in ports.items():
+            services[name] = ("nexora", name, port, 8000)
+    return services
 
 
 def responding(name, port):
@@ -85,7 +118,11 @@ def ensure_forward(name, service, state, runtime):
 def operate(action, runtime):
     path = runtime / "kubernetes-forwards.json"
     state = json.loads(path.read_text()) if path.exists() else {}
-    for name, service in SERVICES.items():
+    services = configured_services(runtime, state)
+    for name in list(state):
+        if name not in services:
+            stop_owned(state.pop(name))
+    for name, service in services.items():
         ns, svc, port, target = service
         if action == "start" and name == "ollama":
             try:

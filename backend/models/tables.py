@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import ForeignKey, JSON, String, Text
+from sqlalchemy import ForeignKey, JSON, String, Text, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.core.database import Base
 
@@ -10,6 +10,7 @@ def now():
 
 class Project(Base):
     __tablename__ = "projects"
+    __table_args__ = {"sqlite_autoincrement": True}
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(63))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -24,7 +25,7 @@ class Project(Base):
 class CodeReview(Base):
     __tablename__ = "code_reviews"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     file_path: Mapped[str]
     findings_json: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=now)
@@ -32,8 +33,9 @@ class CodeReview(Base):
 
 class PipelineRun(Base):
     __tablename__ = "pipeline_runs"
+    __table_args__ = (Index("uq_pipeline_github_run", "github_run_id", unique=True, sqlite_where=text("github_run_id != ''"), postgresql_where=text("github_run_id != ''")),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     github_run_id: Mapped[str] = mapped_column(default="")
     commit_sha: Mapped[str] = mapped_column(default="")
     image_reference: Mapped[str] = mapped_column(default="")
@@ -45,7 +47,7 @@ class PipelineRun(Base):
 class Deployment(Base):
     __tablename__ = "deployments"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     namespace: Mapped[str]
     deployment_name: Mapped[str]
     image_reference: Mapped[str]
@@ -57,7 +59,7 @@ class Deployment(Base):
 class Diagnosis(Base):
     __tablename__ = "diagnoses"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     error_type: Mapped[str] = mapped_column(default="unknown")
     error_summary: Mapped[str]
     evidence_json: Mapped[dict] = mapped_column(JSON)
@@ -99,7 +101,7 @@ class GenerationPlan(Base):
 class ArtifactCheck(Base):
     __tablename__ = "artifact_checks"
     id: Mapped[str] = mapped_column(primary_key=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     content_hash: Mapped[str] = mapped_column(index=True)
     kind: Mapped[str]
     result: Mapped[dict] = mapped_column(JSON)
@@ -114,7 +116,7 @@ class TraceSpan(Base):
     operation: Mapped[str]
     outcome: Mapped[str]
     duration_seconds: Mapped[float]
-    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
 
 
 class AuditEvent(Base):
@@ -222,7 +224,7 @@ class GitHubAccount(Base):
 
 class ProjectGitHubBinding(Base):
     __tablename__ = "project_github_bindings"
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
     connection_id: Mapped[str] = mapped_column(ForeignKey("github_connections.id"))
 
 

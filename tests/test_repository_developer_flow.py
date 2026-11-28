@@ -94,7 +94,7 @@ def test_explain_is_grounded_read_only_and_reports_truncation(client, repository
     identifier, gh = repository
     seen = {}
 
-    def fake_model(instruction, data, schema, model_name):
+    def fake_model(instruction, data, schema, model_name, **kwargs):
         seen.update(data=data, model=model_name)
         return {"summary": "Greets callers.", "answer": "greet() returns hello (L2).", "key_points": ["One function"]}
 

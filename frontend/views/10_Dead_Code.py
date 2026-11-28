@@ -226,6 +226,10 @@ def render():
                     "file": f["symbol"]["file"],
                     "line": f["symbol"]["start_line"],
                     "confidence": f["confidence"],
+                    "class": f.get("classification")
+                    or {"high": "confirmed_unused_candidate", "medium": "potentially_unused"}.get(
+                        f["confidence"], "dynamic_or_uncertain"
+                    ),
                     "status": f["review_status"],
                     "owner": f["owner"],
                 }

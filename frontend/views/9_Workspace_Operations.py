@@ -1,6 +1,6 @@
 import httpx
 import streamlit as st
-from client import setup, api, authorized, need_admin, BASE
+from client import setup, api, authorized, need_admin, BASE, invalidate
 
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
@@ -12,6 +12,7 @@ with st.expander("Keep your Mac light", expanded=False):
     if st.button("Pause local models to release memory", disabled=not authorized("operator")):
         result = api("POST", "/api/deployments/ollama/power", json={"enabled": False})
         if result:
+            invalidate("models")
             st.success("Models paused. Saved projects and monitoring remain available.")
     st.caption("To release the entire VM when finished: python -m scripts.workspace_control stop")
 if st.button("Create verified database backup", disabled=not authorized("operator")):

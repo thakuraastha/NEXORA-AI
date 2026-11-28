@@ -9,10 +9,14 @@ def test_workflow_publication_is_gated():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     steps = workflow["jobs"]["verify"]["steps"]
     names = [s.get("name") for s in steps]
-    assert names.index("Pytest") < names.index("Publish tested main image")
-    publish = next(s for s in steps if s.get("name") == "Publish tested main image")
+    assert "Pytest" in names
+    publish = workflow["jobs"]["publish"]
+    assert "verify" in publish["needs"]
+    assert "platform-security" in publish["needs"]
     assert "github.event_name == 'push'" in publish["if"]
     assert "github.ref == 'refs/heads/main'" in publish["if"]
+    assert workflow["jobs"]["verify"]["permissions"]["packages"] == "read"
+    assert publish["permissions"]["packages"] == "write"
     assert not any(s.get("continue-on-error") for s in steps)
     cd = (ROOT / ".github/workflows/deploy.yml").read_text()
     assert "github.event.workflow_run.head_repository.full_name == github.repository" in cd

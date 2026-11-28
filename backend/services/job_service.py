@@ -57,7 +57,14 @@ def start_worker():
                         job.status = "running"
                         job.message = "Generating and validating source"
                         job.updated_at = now()
-                        body = GenerateRequest(**job.request_json)
+                        try:
+                            body = GenerateRequest(**job.request_json)
+                        except (ValueError, TypeError):
+                            job.status = "failed"
+                            job.message = "Stored generation request is invalid; submit a corrected request"
+                            job.updated_at = now()
+                            db.commit()
+                            continue
                         trace = job.request_json.get("_trace_id", job.id)
                         db.commit()
                 if identifier:
@@ -93,7 +100,15 @@ def start_worker():
                 )
                 threading.Event().wait(2)
 
-    threading.Thread(target=work, daemon=True, name="nexora-generation").start()
+    def supervised_work():
+        global _started
+        try:
+            work()
+        finally:
+            with _lock:
+                _started = False
+
+    threading.Thread(target=supervised_work, daemon=True, name="nexora-generation").start()
 
 
 def submit(body, db):
