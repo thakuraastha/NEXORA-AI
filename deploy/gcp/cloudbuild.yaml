@@ -1,0 +1,45 @@
+# GitHub-triggered build and deploy of every NEXORA service to the K3s VM.
+# Runs as the nexora-deployer service account (registry write, IAP SSH to the VM only).
+substitutions:
+  _REGION: asia-south1
+  _ZONE: asia-south1-b
+  _VM: nexora-vm
+  _REPOSITORY: nexora
+steps:
+- id: platform
+  name: gcr.io/cloud-builders/docker
+  args: [build, -f, kubernetes/platform/Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/platform:$SHORT_SHA', .]
+- id: validation
+  name: gcr.io/cloud-builders/docker
+  args: [build, -f, kubernetes/platform/validation.Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/validation:$SHORT_SHA', .]
+  waitFor: ['-']
+- id: push
+  name: gcr.io/cloud-builders/docker
+  entrypoint: bash
+  args:
+  - -ceu
+  - |
+    for name in platform validation; do
+      image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$SHORT_SHA
+      docker push "$$image" >/dev/null
+      # Deploy the exact pushed digest, never a movable tag.
+      docker inspect --format '{{index .RepoDigests 0}}' "$$image" > /workspace/$$name.digest
+      cat /workspace/$$name.digest
+    done
+  waitFor: [platform, validation]
+- id: deploy
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+  entrypoint: bash
+  args:
+  - -ceu
+  - |
+    tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp
+    gcloud compute scp --zone ${_ZONE} --tunnel-through-iap --quiet /workspace/nexora-deploy.tgz ${_VM}:/tmp/nexora-deploy.tgz
+    gcloud compute ssh ${_VM} --zone ${_ZONE} --tunnel-through-iap --quiet --command \
+      "sudo bash -c 'rm -rf /opt/nexora/src && mkdir -p /opt/nexora/src && tar xzf /tmp/nexora-deploy.tgz -C /opt/nexora/src && bash /opt/nexora/src/deploy/gcp/deploy_on_vm.sh $$(cat /workspace/platform.digest) $$(cat /workspace/validation.digest)'"
+  waitFor: [push]
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/nexora-deployer@$PROJECT_ID.iam.gserviceaccount.com
+timeout: 3600s
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8
