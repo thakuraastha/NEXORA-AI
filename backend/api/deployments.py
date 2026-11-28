@@ -22,6 +22,10 @@ class ModelPower(BaseModel):
 @router.post("/api/deployments/ollama/power", dependencies=[Depends(admin)])
 def model_power(body: ModelPower, db: Session = Depends(get_db)):
     from backend.models.tables import GenerationJob
+    from backend.services.model_service import in_cluster_ollama
+
+    if not in_cluster_ollama():
+        raise HTTPException(409, "AI runs on the Mac's Ollama (OLLAMA_URL); it is not started or paused from NEXORA")
 
     if not body.enabled and db.scalar(
         select(GenerationJob).where(GenerationJob.status.in_(["queued", "running", "saving"]))

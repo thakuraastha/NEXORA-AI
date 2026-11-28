@@ -66,7 +66,9 @@ with assist:
     else:
         st.info((catalog or {}).get("message", "Start local models, then refresh. Saved projects remain available."))
     running = bool((catalog or {}).get("connected") or (catalog or {}).get("starting"))
-    if st.button(
+    if (catalog or {}).get("runtime") == "host":
+        st.caption("AI runs on your Mac's Ollama (GPU). It starts with your Mac; no cluster model to start or pause.")
+    elif st.button(
         "Pause local models" if running else "Start local models",
         disabled=not authorized("operator"),
     ):

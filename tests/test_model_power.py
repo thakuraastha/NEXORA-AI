@@ -12,6 +12,9 @@ AUTH = {"Authorization": "Bearer test-secret"}
 
 def test_operator_can_start_and_pause_only_the_fixed_model_workload(client, monkeypatch):
     from backend.api import deployments
+    from backend.services import model_service
+
+    monkeypatch.setattr(model_service, "in_cluster_ollama", lambda: True)
 
     calls = []
     apps = SimpleNamespace(patch_namespaced_deployment_scale=lambda *args, **kw: calls.append((args, kw)))
@@ -89,9 +92,22 @@ def test_workload_state_follows_replicas_and_readiness(monkeypatch):
     from backend.services import kubernetes_service, model_service
 
     monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    monkeypatch.setattr(settings(), "ollama_url", "http://ollama:11434")
     states = []
     for spec, status in [({"replicas": 0}, {}), ({"replicas": 1}, {}), ({"replicas": 1}, {"readyReplicas": 1})]:
         fake = SimpleNamespace(raw=lambda name, spec=spec, status=status: {"spec": spec, "status": status})
         monkeypatch.setattr(kubernetes_service, "KubernetesService", lambda fake=fake: fake)
         states.append(model_service.model_workload())
     assert states == ["paused", "starting", "ready"]
+
+
+def test_host_ollama_runtime_is_detected_and_not_powered_from_nexora(client, monkeypatch):
+    from backend.services import model_service
+
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+    for url, expected in [("http://ollama:11434", "kubernetes"), ("http://host.lima.internal:11434", "host")]:
+        monkeypatch.setattr(settings(), "ollama_url", url)
+        assert model_service.runtime_name() == expected
+    assert model_service.model_workload() is None
+    response = client.post("/api/deployments/ollama/power", json={"enabled": True}, headers=AUTH)
+    assert response.status_code == 409 and "Mac's Ollama" in response.json()["detail"]

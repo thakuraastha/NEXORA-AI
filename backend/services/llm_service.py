@@ -62,6 +62,10 @@ def context_window(profile, configured=None, kv_budget_mb=None):
     return window
 
 
+def model_looped(exc):
+    return "repeat limit" in str(exc).lower()
+
+
 def grammar_unsupported(exc):
     text = str(exc).lower()
     return "grammar" in text and ("parse" in text or "sampler" in text)
@@ -86,11 +90,15 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
     num_ctx = context_window(profile)
     # Reserve at least half the window for instructions, retrieved context and source.
     num_predict = min(output_tokens or cfg.ollama_num_predict, num_ctx // 2)
-    def build(output_format):
+    def build(output_format, recovery=False):
         return ChatOllama(
             model=selected_model,
             base_url=cfg.ollama_url,
-            temperature=0,
+            # Deterministic first; after Ollama stops a looping model, retry with light
+            # sampling and a mild repetition penalty. Callers still validate the result.
+            temperature=0.3 if recovery else 0,
+            repeat_penalty=1.1 if recovery else None,
+            repeat_last_n=256 if recovery else None,
             num_thread=cfg.ollama_num_thread,
             num_ctx=num_ctx,
             reasoning=False if (profile or {}).get("thinking") else None,
@@ -121,12 +129,15 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
         try:
             response = (prompt_for(instruction) | build(schema or "json")).invoke(payload)
         except Exception as exc:
-            # Older Ollama servers cannot compile some JSON-schema grammars. Retry once in
-            # plain JSON mode with the schema in the instructions; callers still validate it.
-            if not schema or not grammar_unsupported(exc):
+            if model_looped(exc):
+                response = (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
+            elif schema and grammar_unsupported(exc):
+                # Older Ollama servers cannot compile some JSON-schema grammars. Retry once in
+                # plain JSON mode with the schema in the instructions; callers still validate it.
+                guided = instruction + " The JSON object must conform to this JSON Schema: " + json.dumps(schema)
+                response = (prompt_for(guided) | build("json")).invoke(payload)
+            else:
                 raise
-            guided = instruction + " The JSON object must conform to this JSON Schema: " + json.dumps(schema)
-            response = (prompt_for(guided) | build("json")).invoke(payload)
     if response.response_metadata.get("done_reason") == "length":
         raise OutputTruncated("Model output truncated: increase the output/context budget or narrow the requested scope")
     result = json.loads(response.content)

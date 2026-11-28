@@ -586,3 +586,30 @@ def test_apparmor_profile_keeps_container_protections_and_allows_stacked_peers()
     docs = list(yaml.safe_load_all((ROOT / "kubernetes/platform/ollama.yaml").read_text()))
     pod = next(d for d in docs if d and d["kind"] == "Deployment")["spec"]["template"]["spec"]
     assert pod["securityContext"]["appArmorProfile"] == {"type": "Localhost", "localhostProfile": "nexora-workload"}
+
+
+
+def test_looping_model_is_retried_once_with_light_sampling(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from langchain_core.prompts import ChatPromptTemplate
+    from backend.services import llm_service
+
+    builds = []
+
+    class Model:
+        def __init__(self, **kwargs):
+            builds.append(kwargs)
+
+    class Pipeline:
+        def invoke(self, data):
+            if builds[-1]["temperature"] == 0:
+                raise RuntimeError("prediction aborted, token repeat limit reached (status code: -1)")
+            return SimpleNamespace(content='{"ok": true}', response_metadata={"done_reason": "stop"})
+
+    monkeypatch.setattr(ChatPromptTemplate, "from_messages", lambda m: type("P", (), {"__or__": lambda self, model: Pipeline()})())
+    monkeypatch.setattr(llm_service, "model_profile", lambda *a: None)
+    monkeypatch.setitem(sys.modules, "langchain_ollama", SimpleNamespace(ChatOllama=Model))
+    assert llm_service.complete_json("Build", {"x": 1}, {"type": "object"}) == {"ok": True}
+    assert [b["temperature"] for b in builds] == [0, 0.3]
+    assert builds[0]["repeat_penalty"] is None and builds[1]["repeat_penalty"] == 1.1
