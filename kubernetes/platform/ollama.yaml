@@ -30,15 +30,19 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: ollama
-        image: docker.io/ollama/ollama@sha256:4793b080b3a70fbcca3a79672bd208ff7b3c51692a9ba9b3a319bf1e3915c0a9
+        image: docker.io/ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4  # 0.40.19 (multi-arch index)
         ports:
         - name: http
           containerPort: 11434
         env:
         - name: OLLAMA_HOST
           value: 0.0.0.0:11434
+        # The node's AppArmor denies Ollama's signals to its own llama-server children
+        # (stacked label under no_new_privs), so an expired runner is never stopped and
+        # leaks ~2.5 GiB. Keep one runner loaded while models are on; pausing models
+        # (replicas 0) releases all memory.
         - name: OLLAMA_KEEP_ALIVE
-          value: 60s
+          value: 24h
         - name: OLLAMA_MAX_LOADED_MODELS
           value: '1'
         - name: OLLAMA_NUM_PARALLEL

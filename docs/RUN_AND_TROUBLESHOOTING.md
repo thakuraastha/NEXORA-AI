@@ -18,9 +18,16 @@ to run this installation.
 
 The VM has **6 vCPUs, 10 GiB RAM and a 60 GiB disk** (raised on 28 Nov 2026 from 2 vCPUs / 6 GiB:
 with the 3B model loaded, 6 GiB left about 300 MB free and VM-wide out-of-memory kills hit Ollama).
-Ollama has a **4 CPU / 4 GiB** limit and NEXORA sends `OLLAMA_NUM_THREAD=4`, with
+Ollama has a **4 CPU / 6 GiB** limit (6 GiB absorbs a brief overlap of two 3B runners) and NEXORA sends `OLLAMA_NUM_THREAD=4`, with
 one loaded model, one concurrent inference and one generation thread. Application
-calls use a 4096-token context and a 60-second model keep-alive. A model can remain
+calls use an 8192-token context (4096 output tokens) and a 24-hour model keep-alive.
+Ollama is pinned to stable 0.40.19. In this VM, AppArmor (5.0.2, Ubuntu 26.04) denies
+signals from a container process to its own children: under `allowPrivilegeEscalation: false`
+the children carry the stacked label `cri-containerd.apparmor.d//&unconfined`, which the
+default profile does not allow as a signal peer. Ollama therefore cannot stop an expired
+or replaced runner (about 2.5 GiB each leaks until the container restarts). The long
+keep-alive keeps one reused runner while models are on; **Pause local models** releases
+all of it. Check with `sudo dmesg | grep 'apparmor="DENIED".*signal'` inside the VM. A model can remain
 loaded briefly after a call; **Pause local models** stops the server and releases
 its process memory. Model files remain on the PVC. A container memory limit is a
 ceiling, not a reservation, and macOS swap may remain allocated after memory is freed.
@@ -126,7 +133,7 @@ NEXORA reads Code Llama's metadata and caps its context at about 4,096 tokens wi
 `OLLAMA_KV_CACHE_MB=2048`; at 16,384 tokens its KV cache alone would need about 8 GB.
 
 Downloading does not load the weights into memory. The light profile keeps the
-Ollama container limited to 4 GiB inside a 10 GiB VM. A 7B inference session may
+Ollama container limited to 6 GiB inside a 10 GiB VM. A 7B inference session may
 need more memory than that profile provides; if Ollama reports insufficient
 memory, use a smaller installed model or intentionally provision a larger runtime
 before inference. Do not repeatedly retry a memory-bound generation. Saved
