@@ -1,10 +1,22 @@
 import httpx
 import streamlit as st
-from client import setup, api, authorized, need_admin, BASE
+from client import setup, api, authorized, need_admin, BASE, invalidate, cached_get
 
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
 need_admin()
+with st.expander("Keep your Mac light", expanded=False):
+    st.write(
+        "The local cluster uses 6 vCPUs and 10 GB RAM. AI runs on your Mac's Ollama by default; the optional in-cluster model uses four threads and should be paused after AI work."
+    )
+    if (cached_get("models", "/api/models") or {}).get("runtime") == "host":
+        st.caption("AI runs on your Mac's Ollama, so there is no cluster model to pause.")
+    elif st.button("Pause local models to release memory", disabled=not authorized("operator")):
+        result = api("POST", "/api/deployments/ollama/power", json={"enabled": False})
+        if result:
+            invalidate("models")
+            st.success("Models paused. Saved projects and monitoring remain available.")
+    st.caption("To release the entire VM when finished: python -m scripts.workspace_control stop")
 if st.button("Create verified database backup", disabled=not authorized("operator")):
     result = api("POST", "/api/backups")
     if result:
@@ -69,3 +81,60 @@ saved_logs = st.session_state.get("operations.logs")
 if saved_logs and saved_logs["id"] == trace:
     st.caption(saved_logs["message"])
     st.code("\n".join(saved_logs["lines"]) or "No matching lines in the recent log window", language="text")
+
+with st.expander("Observed ablation experiments — Table V"):
+    st.caption(
+        "Controlled, isolated Kubernetes experiments. These counts are not estimates of production failure probability."
+    )
+    if st.button("Load observed ablation report"):
+        st.session_state["operations.ablation"] = api("GET", "/api/experiments/latest")
+    observed = st.session_state.get("operations.ablation")
+    if observed and observed.get("status") == "observed":
+        st.caption("Run: " + observed["run_id"] + " · namespace: " + observed["namespace"])
+        st.dataframe(observed["table"], hide_index=True, width="stretch")
+        st.json(observed["definitions"])
+        import json
+
+        st.download_button(
+            "Download complete observed evidence",
+            json.dumps(observed, indent=2),
+            file_name="nexora-ablation-" + observed["run_id"] + ".json",
+            mime="application/json",
+        )
+    elif observed:
+        st.info(observed.get("detail", "No completed run is available."))
+
+with st.expander("Verified runtime topology and service links"):
+    if st.button("Refresh Kubernetes topology"):
+        st.session_state["operations.topology"] = api("GET", "/api/operations/topology")
+    topology = st.session_state.get("operations.topology")
+    if topology:
+        st.caption("Observed at " + topology["observed_at"] + " · " + topology["execution"])
+        st.dataframe(topology["components"], hide_index=True)
+        st.dataframe(topology["nodes"], hide_index=True)
+        if topology.get("cluster_error"):
+            st.warning(topology["cluster_error"])
+        for label, url in topology["links"].items():
+            st.link_button(label, url)
+
+with st.expander("Workspace, GitHub and Grafana access guide"):
+    from pathlib import Path
+
+    guide = Path(__file__).resolve().parents[2] / "docs/ACCESS_GUIDE.md"
+    run_guide = guide.with_name("RUN_AND_TROUBLESHOOTING.md")
+    if run_guide.is_file():
+        st.download_button(
+            "Download complete run and troubleshooting guide",
+            run_guide.read_text(),
+            file_name="NEXORA-run-and-troubleshooting.md",
+            mime="text/markdown",
+        )
+    if guide.is_file():
+        st.download_button(
+            "Download access and credential guide",
+            guide.read_text(),
+            file_name="NEXORA-access-guide.md",
+            mime="text/markdown",
+        )
+    else:
+        st.info("The access guide is available in the project documentation.")

@@ -1,6 +1,6 @@
 import html
 import streamlit as st
-from client import setup, api, snapshot, snapshot_note, valid_name, authorized, need_admin
+from client import setup, api, snapshot, snapshot_note, valid_name, authorized, need_admin, activate_project
 
 setup("Overview")
 projects = api("GET", "/api/projects")
@@ -39,7 +39,8 @@ if projects is not None:
                         "validation": None,
                     }
                     st.session_state["generate.project"] = project["id"]
-                    st.switch_page("views/2_AI_Generator.py")
+                    activate_project(project["id"])
+                    st.switch_page("views/3_AST_Review.py")
         with st.expander("Project records"):
             st.dataframe(
                 [{k: p[k] for k in ["id", "name", "description", "template", "created_at"]} for p in projects],
@@ -102,7 +103,7 @@ if projects:
                 st.session_state["overview.notice"] = "Project details saved."
                 st.rerun()
         confirmed = st.checkbox(
-            "Delete this project and its source; retain unlinked operational history",
+            "Delete this project; scan snapshots and operational history remain",
             key=f"overview.delete.{selected_id}",
         )
         if st.button("Delete project", disabled=not (confirmed and authorized())):

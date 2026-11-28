@@ -11,8 +11,17 @@ HEALTHY_TEMPLATE = "nexora.ai/healthy-template"
 HEALTHY_REVISION = "nexora.ai/healthy-revision"
 
 
+def contains_expected(actual, expected):
+    """Compare the approved fields while allowing Kubernetes-added defaults."""
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(key in actual and contains_expected(actual[key], value) for key, value in expected.items())
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(actual) == len(expected) and all(contains_expected(a, e) for a, e in zip(actual, expected))
+    return actual == expected
+
+
 def wait_healthy(kube, name):
-    deadline = time.monotonic() + settings().rollout_timeout
+    deadline = time.monotonic() + getattr(kube, "rollout_timeout", settings().rollout_timeout)
     while time.monotonic() < deadline:
         current = kube.raw(name)
         if healthy(current):
@@ -32,7 +41,7 @@ def record_deployment(db, kube, data, status, project_id=None):
         namespace=kube.namespace,
         deployment_name=data["metadata"]["name"],
         image_reference=data["spec"]["template"]["spec"]["containers"][0]["image"],
-        revision=data["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
+        revision=(data["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
         status=status,
     )
     db.add(row)
@@ -50,13 +59,13 @@ def restore(kube, name, db, reason, previous, failed, deployment_id=None):
         # JSON Patch replaces the complete pod template, preserving its trusted probes/resources.
         kube.patch(name, {"spec": {"template": previous}})
         recovered = wait_healthy(kube, name)
-        if recovered["spec"]["template"]["spec"]["containers"] != previous["spec"]["containers"]:
+        if not contains_expected(recovered["spec"]["template"]["spec"]["containers"], previous["spec"]["containers"]):
             raise RuntimeError("Recovered containers differ from the reviewed previous template")
         kube.smoke(name)
         event.status = "recovered"
         OUTCOMES.labels("recovery", "recovered").inc()
         event.restored_revision = (
-            recovered["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", "")
+            (recovered["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", "")
         )
         record_deployment(db, kube, recovered, "recovered")
     except Exception as exc:
@@ -72,7 +81,7 @@ def rollback(kube, name, db, reason):
     kube.acquire(name)
     try:
         current = kube.raw(name)
-        annotations = current["metadata"].get("annotations", {})
+        annotations = current["metadata"].get("annotations") or {}
         saved = annotations.get(HEALTHY_TEMPLATE)
         if not saved:
             raise HTTPException(409, "No verified previous healthy template is recorded")
@@ -104,7 +113,7 @@ def deploy(kube, name, image, db, project_id=None):
         previous = before["spec"]["template"]
         annotations = {
             HEALTHY_TEMPLATE: json.dumps(previous),
-            HEALTHY_REVISION: before["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
+            HEALTHY_REVISION: (before["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
         }
         kube.patch(
             name,
@@ -118,7 +127,7 @@ def deploy(kube, name, image, db, project_id=None):
         )
         try:
             current = wait_healthy(kube, name)
-            if current["spec"]["template"]["spec"]["containers"] != template["spec"]["containers"]:
+            if not contains_expected(current["spec"]["template"]["spec"]["containers"], template["spec"]["containers"]):
                 raise RuntimeError("Unexpected image during rollout verification")
             kube.smoke(name)
             row = record_deployment(db, kube, current, "healthy", project_id)
@@ -139,7 +148,7 @@ def deploy(kube, name, image, db, project_id=None):
                 db,
                 f"New release failed: {type(exc).__name__}",
                 previous,
-                failed["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
+                (failed["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
                 row.id,
             )
             OUTCOMES.labels("release", "deployment_failed").inc()

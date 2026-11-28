@@ -10,7 +10,7 @@ spec:
   - name: nexora.application
     rules:
     - alert: NexoraUnavailable
-      expr: kube_deployment_status_replicas_available{namespace="nexora"} < 1
+      expr: (kube_deployment_status_replicas_available{namespace="nexora"} < 1) and on(namespace,deployment) (kube_deployment_spec_replicas{namespace="nexora"} > 0)
       for: 2m
       labels:
         severity: critical
@@ -57,7 +57,7 @@ spec:
       annotations:
         summary: Node filesystem headroom below 10 percent
     - alert: NexoraApiHighP95
-      expr: histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve"}[5m])))
+      expr: histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~"/api/generate|/api/generation-plans|/api/projects/.*/(chat|validate)|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve"}[5m])))
         > 0.5
       for: 5m
       labels:
@@ -80,10 +80,10 @@ spec:
         severity: critical
       annotations:
         summary: Backend server errors exceed 5 percent
-    - alert: NexoraBackendMetricsStale
-      expr: (time() - push_time_seconds{job="nexora-backend"} > 60) or absent(push_time_seconds{job="nexora-backend"})
+    - alert: NexoraBackendMetricsUnavailable
+      expr: (up{namespace="nexora",service="nexora-backend"} == 0) or absent(up{namespace="nexora",service="nexora-backend"})
       for: 2m
       labels:
         severity: critical
       annotations:
-        summary: Local backend metrics have not arrived; retained samples are stale
+        summary: Kubernetes backend metrics target cannot be scraped

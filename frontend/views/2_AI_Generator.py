@@ -1,9 +1,16 @@
+import json
 import streamlit as st
-from client import setup, api, valid_name, authorized, need_admin, snapshot, steps
-import re
+from client import setup, api, valid_name, snapshot, project_flow, activate_project, authorized, invalidate
+
+MODEL_START_SECONDS = 90
+MODEL_POLL_SECONDS = float(__import__("os").getenv("NEXORA_MODEL_POLL_SECONDS", "3"))
 
 setup("AI application generator")
-steps(0)
+active = project_flow(0)
+with st.expander("Supported application profiles"):
+    capabilities = snapshot("generation.capabilities", "/api/generation-capabilities")["value"]
+    if capabilities:
+        st.json(capabilities)
 config, assist = st.columns([1.3, 1], gap="large")
 with assist:
     st.subheader("Your AI engine")
@@ -33,12 +40,61 @@ with assist:
             unsafe_allow_html=True,
         )
         selected = next((item for item in catalog["models"] if item["name"] == model), {})
+        if selected.get("reason"):
+            st.caption(selected["profile"] + " · " + selected["reason"])
+            if selected.get("source"):
+                st.link_button("Model documentation / rationale", selected["source"])
+        if selected.get("observed", {}).get("tasks"):
+            observation = selected["observed"]
+            duration = observation.get("generation_seconds")
+            speed = observation.get("tokens_per_second")
+            st.caption(
+                f"Observed coding microtask: {observation['passed_tasks']}/{observation['tasks']} passed"
+                + (
+                    f" · {duration}s · {speed} tokens/s"
+                    if duration is not None
+                    else " · rejected before runtime validation"
+                )
+            )
+            if observation["passed_tasks"] < observation["tasks"]:
+                st.warning(
+                    "This model failed the recorded microtask. Treat generated code as a candidate; independent validation is required."
+                )
+            st.caption(selected["benchmark_scope"])
         if selected.get("size_bytes"):
             st.caption(f"{selected.get('family', 'Local model')} · {selected['size_bytes'] / 1024**3:.1f} GB on disk")
     else:
-        st.info("Start Ollama and install a model, then refresh. Your saved projects remain available below.")
+        st.info((catalog or {}).get("message", "Start local models, then refresh. Saved projects remain available."))
+    running = bool((catalog or {}).get("connected") or (catalog or {}).get("starting"))
+    if (catalog or {}).get("runtime") == "host":
+        st.caption("AI runs on your Mac's Ollama (GPU). It starts with your Mac; no cluster model to start or pause.")
+    elif st.button(
+        "Pause local models" if running else "Start local models",
+        disabled=not authorized("operator"),
+    ):
+        result = api("POST", "/api/deployments/ollama/power", json={"enabled": not running})
+        if result and result.get("enabled"):
+            # Scaling up returns at once; wait for Ollama so the page never caches a stale "unavailable".
+            import time
+
+            deadline = time.monotonic() + MODEL_START_SECONDS
+            with st.status("Starting local models… usually 10–30 seconds") as progress:
+                while time.monotonic() < deadline:
+                    time.sleep(MODEL_POLL_SECONDS)
+                    current = api("GET", "/api/models")
+                    if current and current.get("connected"):
+                        progress.update(label="Local models are ready", state="complete")
+                        break
+                else:
+                    progress.update(label="Models are still starting; use Refresh models shortly", state="error")
+        if result:
+            invalidate("models")
+            st.rerun()
+    st.caption(
+        "Run one model at a time. Pause models after AI work to release memory; saved projects and monitoring stay available."
+    )
     st.markdown(
-        """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A working Python API, tests, and deployment files. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; tests/ &nbsp; Dockerfile &nbsp; README</code></div>""",
+        """<div class="preview-panel"><span class="eyebrow">WHAT YOU'LL GET</span><h3>Your idea, with a strong foundation.</h3><p>A complete browser-app or Python API candidate, tests, and deployment files. Runtime checks are required before release. Preview the code and its quality checks before you approve anything.</p><code>app/ &nbsp; web/ &nbsp; tests/ &nbsp; deployment recipe &nbsp; README</code></div>""",
         unsafe_allow_html=True,
     )
     with st.expander("About model choices"):
@@ -48,7 +104,9 @@ with assist:
         st.caption("Hosted providers are not enabled in this workspace.")
 with config:
     st.subheader("What would you like to build?")
-    st.caption("Start with an idea")
+    st.caption(
+        "Describe the app domain, pages, user actions, data and acceptance examples. Browser apps can combine a UI with Python APIs; other framework/native runtimes require a supported profile."
+    )
     ideas = st.columns(3)
     for col, label, selected_template, example in [
         (
@@ -73,12 +131,25 @@ with config:
         if col.button(label, width="stretch"):
             st.session_state["generate.prompt"] = example
             st.session_state["generate.template"] = selected_template
+    strategy = st.radio(
+        "Build mode", ["Custom app · local AI", "Instant starter · unchanged template"], horizontal=True
+    )
+    strategy_value = "starter" if strategy.startswith("Instant") else "custom"
+    authoring = (
+        st.radio("Scope authoring", ["Local AI plan", "Developer JSON"], horizontal=True)
+        if strategy_value == "custom"
+        else "Local AI plan"
+    )
+    st.caption(
+        "Instant starters target 2–5 seconds. Custom multi-file generation depends on model speed and request size; validation runs separately."
+    )
     with st.form("generate"):
         name = st.text_input("Project name", "task-manager", key="generate.name", max_chars=62, persist_state="session")
         template = st.selectbox(
             "Template",
-            ["fastapi-tasks", "fastapi-notes", "fastapi-hello"],
+            ["fastapi-web", "fastapi-tasks", "fastapi-notes", "fastapi-hello"],
             format_func=lambda value: {
+                "fastapi-web": "Browser app · HTML/CSS/JavaScript + Python API",
                 "fastapi-tasks": "Task manager · organize and track",
                 "fastapi-notes": "Notes app · capture and search",
                 "fastapi-hello": "Simple API · start with the basics",
@@ -96,21 +167,94 @@ with config:
             placeholder="A task manager for my team, with priorities and due dates…",
         )
         st.caption("Be specific about what people should be able to do. You can review every file before release.")
+        manual_json = ""
+        if authoring == "Developer JSON":
+            st.caption(
+                "Write requirements with id, description and routes such as POST /api/add. Add concrete acceptance_checks with method, path, status, request_json and expected_json. Include GET / and GET /health. Saving scope does not approve generation or execution."
+            )
+            manual_json = st.text_area(
+                "Developer-authored scope JSON",
+                '{"requirements":[],"proposed_additions":[],"limitations":[],"acceptance_checks":[]}',
+                height=230,
+                max_chars=16000,
+            )
         submitted = st.form_submit_button(
-            "Generate for review", type="primary", width="stretch", icon=":material/auto_awesome:"
+            "Save developer scope" if authoring == "Developer JSON" else "Review app scope",
+            type="primary",
+            width="stretch",
+            icon=":material/auto_awesome:",
         )
 if submitted:
     if not valid_name(name):
         st.error("Use 2–62 lowercase letters, digits or hyphens, starting with a letter.")
     elif len(prompt.strip()) < 10:
         st.error("Describe the application using at least 10 characters.")
-    elif not model:
+    elif not model and strategy_value == "custom":
         st.error("Choose an installed Ollama model before generating.")
     else:
+        request = {
+            "project_name": name,
+            "prompt": prompt,
+            "template": template,
+            "model": model,
+            "strategy": strategy_value,
+        }
+        if authoring == "Developer JSON":
+            try:
+                scope = json.loads(manual_json)
+            except ValueError:
+                st.error("Scope must be valid JSON. No model or generation job was started.")
+                scope = None
+            plan = (
+                api("POST", "/api/generation-plans/manual", json={"request": request, "scope": scope})
+                if isinstance(scope, dict)
+                else None
+            )
+        else:
+            plan = api("POST", "/api/generation-plans", json=request)
+        if plan:
+            st.session_state["generate.scope"] = {"request": request, "plan": plan}
+scoped = st.session_state.get("generate.scope")
+if scoped:
+    request, plan = scoped["request"], scoped["plan"]
+    matches = request == {
+        "project_name": name,
+        "prompt": prompt,
+        "template": template,
+        "model": model,
+        "strategy": strategy_value,
+    }
+    st.subheader("Approve what will be built")
+    for feature in plan["requirements"]:
+        st.write("• " + feature["description"])
+        st.caption(" · ".join(feature["routes"]))
+    if plan.get("acceptance_checks"):
+        st.caption(
+            "Review these response examples against your request; runtime validation will enforce them independently of generated tests."
+        )
+        st.json(plan["acceptance_checks"])
+    additions = st.multiselect(
+        "Optional additions — only selected items are permitted",
+        [f["id"] for f in plan["proposed_additions"]],
+        format_func=lambda fid: next(f["description"] for f in plan["proposed_additions"] if f["id"] == fid),
+        key="generate.additions." + plan["plan_id"],
+    )
+    for limitation in plan["limitations"]:
+        st.warning(limitation)
+    with st.expander("Retrieved starter references"):
+        st.caption(plan["retrieval"])
+        for reference in plan["references"]:
+            st.caption(reference["id"])
+    accepted = st.checkbox(
+        "I approve this scope and the selected additions", key="generate.scope.approved." + plan["plan_id"]
+    )
+    if not matches:
+        st.warning("Inputs changed. Review a new app scope before generating.")
+    if st.button("Generate approved app", type="primary", disabled=not (matches and accepted)):
         result = api(
             "POST",
             "/api/generation-jobs",
-            json={"project_name": name, "prompt": prompt, "template": template, "model": model},
+            json={**request, "plan_id": plan["plan_id"], "scope_approved": True, "approved_additions": additions},
         )
         if result:
             st.query_params["generation_job"] = result["job_id"]
@@ -119,11 +263,19 @@ job_id = st.query_params.get("generation_job")
 if job_id:
     st.caption("This generation is saved on the backend. You can refresh this page or keep its URL to return.")
 
-    @st.fragment(run_every="3s")
+    terminal_key = "generation.terminal." + job_id
+
+    @st.fragment(run_every=None if st.session_state.get(terminal_key) else "1s")
     def job_progress():
         job = api("GET", f"/api/generation-jobs/{job_id}")
         if not job:
+            if st.session_state.get("api.last_status") == 404:
+                st.query_params.pop("generation_job", None)
+                st.rerun()
             return
+        if job["status"] in {"completed", "failed", "cancelled", "interrupted"} and not st.session_state.get(terminal_key):
+            st.session_state[terminal_key] = True
+            st.rerun()
         st.info(job["status"].title() + " · " + job["message"])
         if job.get("trace_id"):
             st.caption("Request trace: " + job["trace_id"])
@@ -137,6 +289,7 @@ if job_id:
                 result = job["result"]
                 st.session_state["generated"] = {**result, "approved_hash": ""}
                 st.session_state["generate.project"] = result["project_id"]
+                activate_project(result["project_id"])
                 st.query_params.pop("generation_job", None)
                 st.rerun()
 
@@ -155,6 +308,7 @@ if existing:
     )
     if st.button("Load project files"):
         p = by_id[pid]
+        activate_project(pid)
         st.session_state["generated"] = {
             "project_id": p["id"],
             "files": p["files"],
@@ -164,8 +318,21 @@ if existing:
             "validation": None,
         }
         st.session_state.pop("generate.published", None)
+        st.rerun()
 elif projects is not None:
     st.info("No generated projects saved yet.")
+if active and (
+    st.session_state.get("generated", {}).get("project_id") != active["id"]
+    or st.session_state.get("generated", {}).get("content_hash") != active["content_hash"]
+):
+    st.session_state["generated"] = {
+        "project_id": active["id"],
+        "files": active["files"],
+        "content_hash": active["content_hash"],
+        "approved_hash": active["approved_hash"],
+        "generation_mode": "saved project",
+        "validation": None,
+    }
 result = st.session_state.get("generated")
 if result:
     mode_label = {
@@ -189,119 +356,25 @@ if result:
     import zipfile
 
     bundle = io.BytesIO()
+    current_name = next(
+        (p["name"] for p in (projects or []) if p["id"] == result["project_id"]),
+        f"nexora-project-{result['project_id']}",
+    )
     with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
         for path, content in result["files"].items():
-            archive.writestr(path, content)
+            archive.writestr(current_name + "/" + path, content)
     st.download_button(
         "Download complete project",
         bundle.getvalue(),
-        file_name=f"nexora-project-{result['project_id']}.zip",
+        file_name=current_name + ".zip",
         mime="application/zip",
         on_click="ignore",
     )
-    if st.button("Analyze displayed Python files"):
-        reports = {}
-        for path, source in result["files"].items():
-            if path.endswith(".py"):
-                report = api(
-                    "POST",
-                    "/api/analyze",
-                    json={"source": source, "file_path": path, "project_id": result["project_id"]},
-                )
-                if report is not None:
-                    reports[path] = report
-        expected = sum(path.endswith(".py") for path in result["files"])
-        result["validation"] = reports if len(reports) == expected else None
-        st.session_state["generated"] = result
-    if result.get("validation") is None:
-        st.info("Analyze the displayed Python files to obtain a current review before approving this saved project.")
-    else:
-        findings = [issue for report in result["validation"].values() for issue in report["issues"]]
-        summary = st.columns(3)
-        summary[0].metric("Python files reviewed", len(result["validation"]))
-        summary[1].metric("Blocking findings", sum(i["severity"] == "error" for i in findings))
-        summary[2].metric("Warnings", sum(i["severity"] == "warning" for i in findings))
-        with st.expander("Static analysis results"):
-            st.json(result["validation"])
-    # Re-read approval/source metadata so changes in another page never leave a stale publish control.
-    current = api("GET", f"/api/projects/{result['project_id']}")
-    current_matches = current is not None and current["content_hash"] == result["content_hash"]
-    approved = current_matches and current["approved_hash"] == result["content_hash"]
-    if current is not None and not current_matches:
-        st.warning("The saved project changed. Reload its files and review them again.")
-    reviewed = bool(result.get("validation")) and all(
-        report["valid"]
-        and all(report.get("tools", {}).get(tool, {}).get("status") == "completed" for tool in ["ruff", "bandit"])
-        for report in result["validation"].values()
+    if result.get("timing"):
+        st.caption(f"Generation: {result['timing']['total_seconds']:.2f}s · cache hit: {result['timing']['cache_hit']}")
+    st.page_link(
+        "views/3_AST_Review.py", label="Continue to Code review →", query_params={"project_id": result["project_id"]}
     )
-    need_admin()
-    if approved:
-        st.success("These exact files are approved.")
-    if st.button(
-        "Approve these exact files", disabled=not (authorized() and current_matches and reviewed and not approved)
-    ):
-        response = api(
-            "POST", f"/api/projects/{result['project_id']}/approve", json={"content_hash": result["content_hash"]}
-        )
-        if response is not None:
-            st.rerun()
-    branch = st.text_input(
-        "Review branch",
-        f"nexora-review-{result['project_id']}-{result['content_hash'][:8]}",
-        key=f"generate.branch.{result['project_id']}",
+    st.caption(
+        "Code review includes source quality, dead-code suggestions, developer chat, isolated tests, and approved GitHub publication. Deployment remains optional."
     )
-    branch_valid = bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", branch)) and branch not in {"main", "master", "HEAD"}
-    if not branch_valid:
-        st.warning(
-            "Use a new review branch with 1–60 letters, digits, underscores or hyphens; main, master and HEAD are reserved."
-        )
-    published_state = st.session_state.get("generate.published")
-    already_published = bool(
-        published_state
-        and published_state["hash"] == result["content_hash"]
-        and published_state.get("branch") == branch
-    )
-    st.caption("Use a new branch name for each publication. Existing branches are never overwritten.")
-    if (
-        st.button(
-            "Push approved code and open pull request",
-            disabled=not (authorized() and approved and branch_valid and not already_published),
-        )
-        and not already_published
-    ):
-        published = api(
-            "POST",
-            f"/api/projects/{result['project_id']}/publish",
-            json={"content_hash": result["content_hash"], "branch": branch},
-        )
-        if published is not None:
-            st.session_state["generate.published"] = {
-                "hash": result["content_hash"],
-                "branch": branch,
-                "result": published,
-            }
-    published = st.session_state.get("generate.published")
-    if published and published["hash"] == result["content_hash"]:
-        st.success("Review branch and pull request created.")
-        st.link_button("Open pull request", published["result"]["pull_request_url"])
-
-if result:
-    with st.expander("Your next steps"):
-        st.write(
-            "Review these files → approve the exact version → open a pull request → merge after CI → approve a prepared release → monitor the app."
-        )
-        st.page_link("views/4_CI_CD.py", label="Continue to releases", icon=":material/rocket_launch:")
-        st.page_link("views/6_Monitoring.py", label="See app monitoring", icon=":material/monitoring:")
-
-if result:
-    if st.button("Track this project's journey"):
-        st.session_state["project.journey"] = api("GET", f"/api/projects/{result['project_id']}/journey")
-    journey = st.session_state.get("project.journey")
-    if journey and journey["project_id"] == result["project_id"]:
-        for stage in ["generation", "review", "ci", "release", "monitoring"]:
-            st.write(stage.title() + " · " + journey[stage])
-        for key, label in [("pull_request", "Open source review"), ("ci_url", "Open linked CI")]:
-            if journey.get(key):
-                st.link_button(label, journey[key])
-        for error in journey["errors"]:
-            st.warning(error)

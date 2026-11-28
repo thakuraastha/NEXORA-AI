@@ -1,12 +1,15 @@
 from functools import lru_cache
 from pathlib import Path
+import json
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=str(ROOT / ".env"), extra="ignore")
+    # Settings carry tokens: validation errors must never echo submitted values.
+    model_config = SettingsConfigDict(env_file=str(ROOT / ".env"), extra="ignore", hide_input_in_errors=True)
     database_url: str = f"sqlite:///{ROOT / 'data/nexora.db'}"
     admin_token: str = ""
     access_users_json: str = "{}"
@@ -18,8 +21,18 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_auth_mode: str = "token"
     github_repository: str = ""
+    # Used for personal GitHub account tokens only when no Kubernetes credential
+    # Secret is reachable (plain local uvicorn runs). Same trust level as .env.
+    github_credentials_file: str = str(ROOT / "data/github-credentials.json")
     ollama_url: str = "http://localhost:11434"
-    ollama_model: str = "codellama:latest"
+    ollama_num_thread: int | None = None
+    ollama_num_ctx: int = 16384
+    ollama_num_predict: int = 8192
+    # Upper bound for the per-request KV cache; caps the context of models without grouped-query attention.
+    ollama_kv_cache_mb: int = 2048
+    ollama_timeout_seconds: float = 300
+    ollama_keep_alive: str = "60s"
+    ollama_model: str = "qwen2.5-coder:7b"
     generation_mode: str = "llm"
     chroma_path: str = str(ROOT / "data/chroma")
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -30,6 +43,27 @@ class Settings(BaseSettings):
     prometheus_url: str = "http://localhost:9090"
     grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"
     rollout_timeout: int = 120
+    validation_namespace: str = "nexora-validation"
+    validation_image: str = ""
+    validation_kubeconfig: str = ""
+    validation_timeout_seconds: int = 140
+    # Optional Localhost AppArmor profile for validation pods (e.g. nexora-workload), so the
+    # runner can stop its own server. Empty keeps the runtime default profile.
+    validation_apparmor_profile: str = ""
+
+    @field_validator("access_users_json")
+    @classmethod
+    def validate_users(cls, value):
+        try:
+            users = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"ACCESS_USERS_JSON is not valid JSON (line {exc.lineno}, column {exc.colno})") from None
+        if not isinstance(users, dict):
+            raise ValueError("ACCESS_USERS_JSON must be an object")
+        for name, user in users.items():
+            if not isinstance(name, str) or not isinstance(user, dict) or user.get("role") not in {"viewer", "developer", "operator"} or not isinstance(user.get("token"), str) or not user["token"]:
+                raise ValueError("Each workspace user requires a token and viewer/developer/operator role")
+        return value
 
 
 @lru_cache

@@ -1,0 +1,8 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nexora-preview-deny-egress, namespace: nexora}
+spec:
+  podSelector:
+    matchLabels: {nexora.ai/generated: 'true'}
+  policyTypes: [Egress]
+  egress: []

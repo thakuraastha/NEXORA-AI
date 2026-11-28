@@ -1,4 +1,6 @@
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, DateTime
+from sqlalchemy.types import TypeDecorator
+from datetime import datetime, timezone
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from backend.core.config import ROOT, settings
 
@@ -12,6 +14,7 @@ if engine.dialect.name == "sqlite":
     @event.listens_for(engine, "connect")
     def sqlite_settings(connection, record):
         cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
@@ -20,8 +23,20 @@ if engine.dialect.name == "sqlite":
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 
+class UTCDateTime(TypeDecorator):
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+    def process_result_value(self, value, dialect):
+        return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+
 class Base(DeclarativeBase):
-    pass
+    type_annotation_map = {datetime: UTCDateTime()}
+
 
 
 def get_db():
@@ -32,4 +47,6 @@ def get_db():
 def initialize():
     from backend.models import tables  # noqa: F401
 
-    Base.metadata.create_all(engine)
+    from backend.core.migrations import upgrade
+
+    upgrade(engine)

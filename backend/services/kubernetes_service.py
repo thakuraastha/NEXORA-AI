@@ -4,6 +4,9 @@ from backend.core.config import settings
 from backend.core.telemetry import operation
 
 
+LEASE_NAME = "nexora-operation-lock"
+
+
 def valid_name(name):
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
         raise ValueError("Invalid Kubernetes resource name")
@@ -29,13 +32,20 @@ class KubernetesService:
         from kubernetes import client, config
 
         cfg = settings()
-        if write and not cfg.kube_write_config:
+        import os
+
+        in_cluster = bool(os.getenv("KUBERNETES_SERVICE_HOST"))
+        if write and not cfg.kube_write_config and not in_cluster:
             raise HTTPException(503, "KUBE_WRITE_CONFIG is required for authorized mutations")
         try:
             path = cfg.kube_write_config if write else (cfg.kube_read_config or cfg.kubeconfig)
-            if not path:
+            if in_cluster:
+                config.load_incluster_config()
+                api_client = client.ApiClient()
+            elif not path:
                 raise HTTPException(503, "Set an explicit read-only KUBE_READ_CONFIG for dashboard queries")
-            api_client = config.new_client_from_config(config_file=path or None)
+            else:
+                api_client = config.new_client_from_config(config_file=path)
             self.apps = client.AppsV1Api(api_client)
             self.core = client.CoreV1Api(api_client)
             self.coordination = client.CoordinationV1Api(api_client)
@@ -64,9 +74,9 @@ class KubernetesService:
             "desired_replicas": data["spec"].get("replicas", 1),
             "ready_replicas": data.get("status", {}).get("readyReplicas", 0),
             "images": [c["image"] for c in data["spec"]["template"]["spec"]["containers"]],
-            "revision": data["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", ""),
+            "revision": (data["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
             "conditions": data.get("status", {}).get("conditions", []),
-            "status": "healthy" if healthy(data) else "not_ready",
+            "status": "paused" if data["spec"].get("replicas", 1) == 0 else "healthy" if healthy(data) else "not_ready",
         }
 
     def deployments(self):
@@ -96,7 +106,7 @@ class KubernetesService:
         operations = []
         if "metadata" in body:
             current = self.raw(name)
-            annotations = {**current["metadata"].get("annotations", {}), **body["metadata"].get("annotations", {})}
+            annotations = {**(current["metadata"].get("annotations") or {}), **(body["metadata"].get("annotations") or {})}
             operations.append({"op": "add", "path": "/metadata/annotations", "value": annotations})
         if "spec" in body and "template" in body["spec"]:
             operations.append({"op": "replace", "path": "/spec/template", "value": body["spec"]["template"]})
@@ -119,27 +129,20 @@ class KubernetesService:
         import uuid
         from backend.core.config import ROOT
 
-        self.local_lock = (ROOT / "data/cluster-operation.lock").open("a")
+        lock_root = getattr(self, "operation_root", ROOT / "data")
+        lock_root.mkdir(parents=True, exist_ok=True)
+        self.local_lock = (lock_root / "cluster-operation.lock").open("a")
         try:
             fcntl.flock(self.local_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             self.local_lock.close()
             raise HTTPException(409, "Another local cluster operation is running") from exc
-        installation = ROOT / "data/controller-id"
+        installation = lock_root / "controller-id"
         if not installation.exists():
             installation.write_text(uuid.uuid4().hex)
         self.controller_id = installation.read_text().strip()
         try:
-            self.lease = self.coordination.create_namespaced_lease(
-                self.namespace,
-                {
-                    "apiVersion": "coordination.k8s.io/v1",
-                    "kind": "Lease",
-                    "metadata": {"name": "nexora-operation-lock"},
-                    "spec": {"holderIdentity": self.controller_id + ":" + name},
-                },
-                _request_timeout=10,
-            )
+            self.lease = self._claim_lease(name)
         except ApiException as exc:
             self.local_lock.close()
             if exc.status == 409:
@@ -149,14 +152,86 @@ class KubernetesService:
             self.local_lock.close()
             raise
 
-    def release(self):
+    def lease_seconds(self):
+        # No renewal loop: the duration must outlive one deploy plus its verified restoration.
+        timeout = getattr(self, "rollout_timeout", settings().rollout_timeout)
+        return max(600, 3 * int(timeout) + 120)
+
+    def _lease_body(self, name):
+        from datetime import datetime, timezone
+
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return {
+            "apiVersion": "coordination.k8s.io/v1",
+            "kind": "Lease",
+            "metadata": {"name": LEASE_NAME},
+            "spec": {
+                "holderIdentity": self.controller_id + ":" + name,
+                "leaseDurationSeconds": self.lease_seconds(),
+                "acquireTime": stamp,
+                "renewTime": stamp,
+            },
+        }
+
+    def lease_expired(self, lease):
+        from datetime import datetime, timedelta, timezone
+
+        spec, metadata = lease.spec, lease.metadata
+        started = spec.renew_time or spec.acquire_time or metadata.creation_timestamp
+        if started is None:
+            return False
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        # Leases written before durations were recorded fall back to the current bound.
+        duration = spec.lease_duration_seconds or self.lease_seconds()
+        return datetime.now(timezone.utc) > started + timedelta(seconds=duration)
+
+    def _claim_lease(self, name):
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            return self.coordination.create_namespaced_lease(self.namespace, self._lease_body(name), _request_timeout=10)
+        except ApiException as exc:
+            if exc.status != 409:
+                raise
+        current = self.coordination.read_namespaced_lease(LEASE_NAME, self.namespace, _request_timeout=10)
+        if not self.lease_expired(current):
+            raise HTTPException(
+                409, f"Another deployment operation holds the cluster lock ({current.spec.holder_identity or 'unknown holder'})"
+            )
+        # Delete only the exact expired object: a concurrent takeover changes uid/resourceVersion.
         try:
             self.coordination.delete_namespaced_lease(
-                "nexora-operation-lock",
+                LEASE_NAME,
+                self.namespace,
+                body={
+                    "preconditions": {
+                        "uid": current.metadata.uid,
+                        "resourceVersion": current.metadata.resource_version,
+                    }
+                },
+                _request_timeout=10,
+            )
+        except ApiException as exc:
+            if exc.status in {404, 409}:
+                raise HTTPException(409, "Another operation replaced the expired cluster lock; retry") from exc
+            raise
+        return self.coordination.create_namespaced_lease(self.namespace, self._lease_body(name), _request_timeout=10)
+
+    def release(self):
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            # The uid precondition never deletes a lease another operation now owns.
+            self.coordination.delete_namespaced_lease(
+                LEASE_NAME,
                 self.namespace,
                 body={"preconditions": {"uid": self.lease.metadata.uid}},
                 _request_timeout=10,
             )
+        except ApiException as exc:
+            if exc.status not in {404, 409}:
+                raise
         finally:
             self.local_lock.close()
 

@@ -1,4 +1,6 @@
-# NEXORA operations and recovery
+# Historical operations notes
+
+For the active Kubernetes installation, use [Run and troubleshooting guide](RUN_AND_TROUBLESHOOTING.md). The notes below describe earlier setups and are retained as historical observations. Their native-runtime and host-database commands are not current startup or PVC restore instructions.
 
 ## Initial service targets
 

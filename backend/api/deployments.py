@@ -10,8 +10,34 @@ from backend.schemas.requests import RollbackRequest, DeployRequest, DeliveryApp
 from backend.services.kubernetes_service import KubernetesService
 from backend.services.rollback_service import rollback, deploy
 from backend.services.github_service import GitHubService
+from pydantic import BaseModel, StrictBool
 
 router = APIRouter(tags=["Kubernetes"])
+
+
+class ModelPower(BaseModel):
+    enabled: StrictBool
+
+
+@router.post("/api/deployments/ollama/power", dependencies=[Depends(admin)])
+def model_power(body: ModelPower, db: Session = Depends(get_db)):
+    from backend.models.tables import GenerationJob
+    from backend.services.model_service import in_cluster_ollama
+
+    if not in_cluster_ollama():
+        raise HTTPException(409, "AI runs on the Mac's Ollama (OLLAMA_URL); it is not started or paused from NEXORA")
+
+    if not body.enabled and db.scalar(
+        select(GenerationJob).where(GenerationJob.status.in_(["queued", "running", "saving"]))
+    ):
+        raise HTTPException(409, "Finish or cancel the active generation before pausing models")
+    kube = KubernetesService(write=True)
+    external(
+        lambda: kube.apps.patch_namespaced_deployment_scale(
+            "ollama", kube.namespace, {"spec": {"replicas": 1 if body.enabled else 0}}, _request_timeout=10
+        )
+    )
+    return {"state": "starting" if body.enabled else "paused", "enabled": body.enabled}
 
 
 def external(call):
@@ -60,10 +86,23 @@ def undo(name: str, body: RollbackRequest, db: Session = Depends(get_db)):
 
 @router.post("/api/deployments/{name}/release", dependencies=[Depends(admin)])
 def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
-    if body.project_id is not None:
-        fetch(db, body.project_id)
-    GitHubService().verify_image(body.image)
-    result = external(lambda: deploy(KubernetesService(write=True), name, body.image, db, body.project_id))
+    if body.project_id is None:
+        raise HTTPException(409, "Select a reviewed project before authorizing a direct release")
+    from backend.api.workflow import require_runtime, verify_project_release
+    from backend.services.preflight_service import preflight
+
+    project = fetch(db, body.project_id)
+    require_runtime(db, project)
+    from backend.services.github_connections import project_service
+
+    gh = project_service(db, body.project_id)
+    gh.verify_image(body.image)
+    verify_project_release(gh, project, body.image.rsplit(":", 1)[1])
+    kube = KubernetesService(write=True)
+    checks = preflight(gh, kube, name, body.image)
+    if not checks["passed"]:
+        raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
+    result = external(lambda: deploy(kube, name, body.image, db, body.project_id))
     if result["status"] == "deployment_failed":
         raise HTTPException(502, detail=result)
     return result
@@ -91,19 +130,31 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
             raise HTTPException(409, "This delivery was already attempted; inspect its recorded result")
         gh = GitHubService()
         item = verify_delivery(gh, delivery_id, body.commit_sha)
+        if body.project_id is not None:
+            from backend.api.workflow import require_runtime, verify_project_release
+
+            project = fetch(db, body.project_id)
+            require_runtime(db, project)
+            verify_project_release(gh, project, body.commit_sha)
         from backend.services.preflight_service import preflight
 
         checks = preflight(gh, KubernetesService(write=True), "nexora-app", item["image"])
         if not checks["passed"]:
             raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
         row = PipelineRun(
-            github_run_id=key, commit_sha=body.commit_sha, image_reference=item["image"], status="locally_approved"
+            github_run_id=key,
+            commit_sha=body.commit_sha,
+            image_reference=item["image"],
+            status="locally_approved",
+            project_id=body.project_id,
         )
         db.add(row)
         db.commit()
         try:
             report(gh, delivery_id, "in_progress", "Local administrator approved exact tested image; verifying rollout")
-            result = external(lambda: deploy(KubernetesService(write=True), "nexora-app", item["image"], db))
+            result = external(
+                lambda: deploy(KubernetesService(write=True), "nexora-app", item["image"], db, body.project_id)
+            )
             from backend.models.tables import OperationReceipt
 
             db.merge(OperationReceipt(id=key, result=result))

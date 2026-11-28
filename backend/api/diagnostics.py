@@ -41,7 +41,16 @@ def fix(body: FixRequest, db: Session = Depends(get_db)):
         p = fetch(db, body.project_id)
         if p.files.get(body.file_path) != body.before:
             raise HTTPException(409, "Before text does not match current project file")
-    result = ai_call(lambda: diagnose(body.log))
+    result = None
+    if body.diagnosis_id is not None:
+        from backend.core.security import redact
+
+        previous = db.get(Diagnosis, body.diagnosis_id)
+        # Only the diagnosis of this exact (redacted) log may be reused.
+        if previous and previous.evidence_json.get("redacted_log") == redact(body.log):
+            result = previous.evidence_json
+    if result is None:
+        result = ai_call(lambda: diagnose(body.log))
     proposal = ai_call(lambda: suggest(body.log, body.file_path, body.before, result))
     row = Diagnosis(
         project_id=body.project_id,

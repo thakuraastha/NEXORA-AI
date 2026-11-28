@@ -1,0 +1,25 @@
+FROM docker.io/library/node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS javascript
+FROM docker.io/library/python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5
+# node --check parses generated browser JavaScript during generation; it never executes it.
+COPY --from=javascript /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.lock .
+RUN pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir -r requirements.lock && useradd --uid 10001 --create-home nexora && python -m pip uninstall -y pip && python -c "import shutil, sysconfig; shutil.rmtree(sysconfig.get_path('stdlib') + '/ensurepip', ignore_errors=True)"
+COPY backend backend
+COPY frontend frontend
+COPY .streamlit .streamlit
+COPY rag rag
+COPY templates templates
+COPY knowledge_base knowledge_base
+COPY scripts scripts
+COPY tests/fixtures tests/fixtures
+COPY .github .github
+COPY kubernetes kubernetes
+COPY monitoring monitoring
+COPY migrations ./migrations
+COPY docs ./docs
+RUN mkdir -p data && chown -R 10001:10001 data
+ENV PYTHONDONTWRITEBYTECODE=1
+USER 10001
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]

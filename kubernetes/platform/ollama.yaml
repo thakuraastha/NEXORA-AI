@@ -1,0 +1,100 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models
+  namespace: nexora
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 16Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ollama
+  namespace: nexora
+spec:
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ollama
+  template:
+    metadata:
+      labels:
+        app: ollama
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: ollama
+        image: docker.io/ollama/ollama@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4  # 0.40.19 (multi-arch index)
+        ports:
+        - name: http
+          containerPort: 11434
+        env:
+        - name: OLLAMA_HOST
+          value: 0.0.0.0:11434
+        # Runners stop on expiry because the pod uses the nexora-workload AppArmor profile.
+        - name: OLLAMA_KEEP_ALIVE
+          value: 60s
+        - name: OLLAMA_MAX_LOADED_MODELS
+          value: '1'
+        - name: OLLAMA_NUM_PARALLEL
+          value: '1'
+        - name: OLLAMA_CONTEXT_LENGTH
+          value: '4096'
+        - name: HOME
+          value: /tmp
+        - name: OLLAMA_MODELS
+          value: /models/models
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            cpu: '4'
+            # Room for a brief overlap of an expiring and a new 3B runner (~2.7 GiB each).
+            memory: 6Gi
+        readinessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 5
+        volumeMounts:
+        - name: models
+          mountPath: /models
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: models
+        persistentVolumeClaim:
+          claimName: ollama-models
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+        # Lets Ollama stop its own llama-server runners (see apparmor/nexora-workload).
+        appArmorProfile:
+          type: Localhost
+          localhostProfile: nexora-workload
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ollama
+  namespace: nexora
+spec:
+  selector:
+    app: ollama
+  ports:
+  - name: http
+    port: 11434
+    targetPort: http

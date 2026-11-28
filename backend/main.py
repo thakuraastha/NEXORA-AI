@@ -3,18 +3,43 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from backend.core.database import initialize
 from backend.core.telemetry import instrument
-from backend.api import projects, generator, analysis, pipelines, deployments, diagnostics, monitoring, operations
+from backend.api import (
+    projects,
+    generator,
+    analysis,
+    pipelines,
+    deployments,
+    diagnostics,
+    monitoring,
+    operations,
+    deadcode,
+    workflow,
+    repositories,
+    github_account,
+)
 
 
 @asynccontextmanager
 async def lifespan(app):
-    initialize()
+    from backend.core.database import get_db
+
+    if get_db not in app.dependency_overrides:
+        initialize()
     from backend.services.job_service import start_worker
 
     from backend.core.database import get_db
 
     if get_db not in app.dependency_overrides:
         start_worker()
+        from backend.services.deadcode.scans import recover_scans
+        from backend.core.database import SessionLocal
+
+        recover_scans(SessionLocal)
+        import threading
+        from backend.services.rag_service import warm_retrieval
+
+        # First diagnosis after a restart would otherwise pay ~20 s to load embeddings.
+        threading.Thread(target=warm_retrieval, daemon=True, name="nexora-rag-warmup").start()
     from backend.core.metrics_bridge import start_bridge
 
     bridge = start_bridge() if get_db not in app.dependency_overrides else None
@@ -53,3 +78,8 @@ app.include_router(diagnostics.router)
 app.include_router(monitoring.router)
 
 app.include_router(operations.router)
+
+app.include_router(deadcode.router)
+app.include_router(workflow.router)
+app.include_router(repositories.router)
+app.include_router(github_account.router)

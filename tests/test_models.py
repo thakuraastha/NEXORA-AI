@@ -4,6 +4,7 @@ import httpx
 import pytest
 from backend.core.config import settings, ROOT
 from backend.services import model_service
+from tests.staged_model import staged
 
 
 def response(payload, code=200):
@@ -49,7 +50,7 @@ def test_unknown_or_unavailable_model_cannot_generate(client, monkeypatch, name,
     result = client.post(
         "/api/generate",
         json={"project_name": "model-test", "prompt": "Create a task API", "template": "fastapi-tasks", "model": name},
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == status
     assert client.get("/api/projects").json() == []
 
@@ -73,20 +74,34 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
             }
         }
 
-    monkeypatch.setattr("backend.services.generator_service.complete_json", complete)
-    result = client.post(
-        "/api/generate",
-        json={
-            "project_name": "model-test",
-            "prompt": "Create a task API",
-            "template": "fastapi-tasks",
-            "model": "coder:latest",
+    monkeypatch.setattr("backend.services.generator_service.complete_json", staged(complete))
+    from backend.services.project_context import routes, starter_files
+
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json",
+        lambda *a, **kw: {
+            "requirements": [
+                {"id": "tasks", "description": "Task API", "routes": routes(starter_files("fastapi-tasks"))}
+            ],
+            "proposed_additions": [],
+            "limitations": [],
         },
     )
+    request = {
+        "project_name": "model-test",
+        "prompt": "Create a task API",
+        "template": "fastapi-tasks",
+        "model": "coder:latest",
+    }
+    plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"}).json()
+    result = client.post(
+        "/api/generate",
+        json={**request, "plan_id": plan["plan_id"], "scope_approved": True},
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     assert result.json()["model_used"] == "coder:latest"
     assert result.json()["provider"] == "ollama"
-    assert calls == ["coder:latest"]
+    assert calls and set(calls) == {"coder:latest"}  # one staged call per file, all on the chosen model
     assert settings().ollama_model == original
 
 
@@ -98,5 +113,5 @@ def test_model_name_cannot_be_an_arbitrary_endpoint(client):
             "prompt": "Create a task API",
             "model": "http://attacker.invalid/?secret=true",
         },
-    )
+     headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 422

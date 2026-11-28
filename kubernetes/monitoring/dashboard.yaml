@@ -5,82 +5,114 @@ metadata:
   namespace: monitoring
   labels:
     grafana_dashboard: '1'
+  annotations:
+    nexora.ai/generated-from: monitoring/grafana/dashboards/nexora.json
 data:
   nexora.json: "{\n  \"uid\": \"nexora\",\n  \"title\": \"NEXORA AI \\u2014 Kubernetes\
-    \ & Application Monitoring\",\n  \"schemaVersion\": 39,\n  \"version\": 2,\n \
+    \ & Application Monitoring\",\n  \"schemaVersion\": 39,\n  \"version\": 3,\n \
     \ \"refresh\": \"15s\",\n  \"time\": {\n    \"from\": \"now-30m\",\n    \"to\"\
     : \"now\"\n  },\n  \"templating\": {\n    \"list\": [\n      {\n        \"name\"\
     : \"datasource\",\n        \"type\": \"datasource\",\n        \"query\": \"prometheus\"\
     ,\n        \"current\": {\n          \"text\": \"Prometheus\",\n          \"value\"\
-    : \"prometheus\"\n        }\n      }\n    ]\n  },\n  \"panels\": [\n    {\n  \
-    \    \"id\": 1,\n      \"title\": \"CPU usage (cores)\",\n      \"type\": \"timeseries\"\
-    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
-    : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
-    : \"sum(rate(container_cpu_usage_seconds_total{namespace=\\\"nexora\\\",container=\\\
-    \"app\\\"}[5m]))\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"\
-    gridPos\": {\n        \"x\": 0,\n        \"y\": 0,\n        \"w\": 12,\n     \
-    \   \"h\": 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n  \
-    \        \"unit\": \"cores\"\n        }\n      }\n    },\n    {\n      \"id\"\
-    : 2,\n      \"title\": \"Memory working set\",\n      \"type\": \"timeseries\"\
-    ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
-    : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
-    : \"sum(container_memory_working_set_bytes{namespace=\\\"nexora\\\",container=\\\
-    \"app\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
-    : {\n        \"x\": 12,\n        \"y\": 0,\n        \"w\": 12,\n        \"h\"\
-    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
-    unit\": \"bytes\"\n        }\n      }\n    },\n    {\n      \"id\": 3,\n     \
-    \ \"title\": \"Ready pods\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
+    : \"prometheus\"\n        }\n      },\n      {\n        \"name\": \"namespace\"\
+    ,\n        \"type\": \"constant\",\n        \"query\": \"nexora\",\n        \"\
+    current\": {\n          \"text\": \"nexora\",\n          \"value\": \"nexora\"\
+    \n        }\n      },\n      {\n        \"name\": \"service\",\n        \"type\"\
+    : \"query\",\n        \"datasource\": {\n          \"type\": \"prometheus\",\n\
+    \          \"uid\": \"${datasource}\"\n        },\n        \"definition\": \"\
+    label_values(http_requests_total{namespace=\\\"$namespace\\\"}, service)\",\n\
+    \        \"query\": {\n          \"query\": \"label_values(http_requests_total{namespace=\\\
+    \"$namespace\\\"}, service)\",\n          \"refId\": \"service\"\n        },\n\
+    \        \"current\": {\n          \"text\": \"project-14-preview\",\n       \
+    \   \"value\": \"project-14-preview\"\n        },\n        \"refresh\": 1\n  \
+    \    }\n    ]\n  },\n  \"panels\": [\n    {\n      \"id\": 1,\n      \"title\"\
+    : \"CPU usage (cores)\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
     : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
-    \     },\n      \"targets\": [\n        {\n          \"expr\": \"sum(kube_pod_status_ready{namespace=\\\
-    \"nexora\\\",condition=\\\"true\\\"})\",\n          \"refId\": \"A\"\n       \
-    \ }\n      ],\n      \"gridPos\": {\n        \"x\": 0,\n        \"y\": 8,\n  \
-    \      \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\": {\n    \
-    \    \"defaults\": {\n          \"unit\": \"short\"\n        }\n      }\n    },\n\
-    \    {\n      \"id\": 4,\n      \"title\": \"Container restarts\",\n      \"type\"\
+    \     },\n      \"targets\": [\n        {\n          \"expr\": \"sum(rate(container_cpu_usage_seconds_total{namespace=\\\
+    \"$namespace\\\",pod=~\\\"$service-.+\\\",container=\\\"app\\\"}[5m]))\",\n  \
+    \        \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n       \
+    \ \"x\": 0,\n        \"y\": 0,\n        \"w\": 12,\n        \"h\": 8\n      },\n\
+    \      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"cores\"\
+    \n        }\n      },\n      \"description\": \"Series for the selected workload.\
+    \ Empty data is unavailable evidence, not zero. Backend latency panels describe\
+    \ the platform.\"\n    },\n    {\n      \"id\": 2,\n      \"title\": \"Memory\
+    \ working set\",\n      \"type\": \"timeseries\",\n      \"datasource\": {\n \
+    \       \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n\
+    \      \"targets\": [\n        {\n          \"expr\": \"sum(container_memory_working_set_bytes{namespace=\\\
+    \"$namespace\\\",pod=~\\\"$service-.+\\\",container=\\\"app\\\"})\",\n       \
+    \   \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n        \"x\"\
+    : 12,\n        \"y\": 0,\n        \"w\": 12,\n        \"h\": 8\n      },\n   \
+    \   \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"bytes\"\
+    \n        }\n      },\n      \"description\": \"Series for the selected workload.\
+    \ Empty data is unavailable evidence, not zero. Backend latency panels describe\
+    \ the platform.\"\n    },\n    {\n      \"id\": 3,\n      \"title\": \"Ready pods\"\
+    ,\n      \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\"\
+    : \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\"\
+    : [\n        {\n          \"expr\": \"sum(kube_pod_status_ready{namespace=\\\"\
+    $namespace\\\",pod=~\\\"$service-.+\\\",condition=\\\"true\\\"})\",\n        \
+    \  \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n        \"x\"\
+    : 0,\n        \"y\": 8,\n        \"w\": 12,\n        \"h\": 8\n      },\n    \
+    \  \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n\
+    \        }\n      },\n      \"description\": \"Series for the selected workload.\
+    \ Empty data is unavailable evidence, not zero. Backend latency panels describe\
+    \ the platform.\"\n    },\n    {\n      \"id\": 4,\n      \"title\": \"Container\
+    \ restarts\",\n      \"type\": \"timeseries\",\n      \"datasource\": {\n    \
+    \    \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n\
+    \      \"targets\": [\n        {\n          \"expr\": \"sum(kube_pod_container_status_restarts_total{namespace=\\\
+    \"$namespace\\\",pod=~\\\"$service-.+\\\"})\",\n          \"refId\": \"A\"\n \
+    \       }\n      ],\n      \"gridPos\": {\n        \"x\": 12,\n        \"y\":\
+    \ 8,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\": {\n\
+    \        \"defaults\": {\n          \"unit\": \"short\"\n        }\n      },\n\
+    \      \"description\": \"Series for the selected workload. Empty data is unavailable\
+    \ evidence, not zero. Backend latency panels describe the platform.\"\n    },\n\
+    \    {\n      \"id\": 5,\n      \"title\": \"HTTP request count\",\n      \"type\"\
     : \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
     \        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n        {\n\
-    \          \"expr\": \"sum(kube_pod_container_status_restarts_total{namespace=\\\
-    \"nexora\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
-    : {\n        \"x\": 12,\n        \"y\": 8,\n        \"w\": 12,\n        \"h\"\
-    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
-    unit\": \"short\"\n        }\n      }\n    },\n    {\n      \"id\": 5,\n     \
-    \ \"title\": \"HTTP request count\",\n      \"type\": \"timeseries\",\n      \"\
-    datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
-    \n      },\n      \"targets\": [\n        {\n          \"expr\": \"sum(http_requests_total{namespace=\\\
-    \"nexora\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
-    : {\n        \"x\": 0,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\"\
-    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
-    unit\": \"short\"\n        }\n      }\n    },\n    {\n      \"id\": 6,\n     \
-    \ \"title\": \"HTTP server error rate (5xx)\",\n      \"type\": \"timeseries\"\
+    \          \"expr\": \"sum(http_requests_total{namespace=\\\"$namespace\\\",service=\\\
+    \"$service\\\"})\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"\
+    gridPos\": {\n        \"x\": 0,\n        \"y\": 16,\n        \"w\": 12,\n    \
+    \    \"h\": 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n \
+    \         \"unit\": \"short\"\n        }\n      },\n      \"description\": \"\
+    Series for the selected workload. Empty data is unavailable evidence, not zero.\
+    \ Backend latency panels describe the platform.\"\n    },\n    {\n      \"id\"\
+    : 6,\n      \"title\": \"HTTP server error rate (5xx)\",\n      \"type\": \"timeseries\"\
     ,\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
     : \"${datasource}\"\n      },\n      \"targets\": [\n        {\n          \"expr\"\
-    : \"(sum(rate(http_requests_total{namespace=\\\"nexora\\\",status=~\\\"5..\\\"\
-    }[5m])) or (sum(rate(http_requests_total{namespace=\\\"nexora\\\"}[5m])) * 0))\
-    \ / clamp_min(sum(rate(http_requests_total{namespace=\\\"nexora\\\"}[5m])), 0.000001)\"\
-    ,\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n   \
-    \     \"x\": 12,\n        \"y\": 16,\n        \"w\": 12,\n        \"h\": 8\n \
-    \     },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
-    : \"percentunit\"\n        }\n      }\n    },\n    {\n      \"id\": 7,\n     \
-    \ \"title\": \"P95 request latency\",\n      \"type\": \"timeseries\",\n     \
-    \ \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
-    \n      },\n      \"targets\": [\n        {\n          \"expr\": \"histogram_quantile(0.95,\
-    \ sum by(le) (rate(http_request_duration_seconds_bucket{namespace=\\\"nexora\\\
-    \"}[5m])))\",\n          \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\"\
-    : {\n        \"x\": 0,\n        \"y\": 24,\n        \"w\": 12,\n        \"h\"\
-    : 8\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"\
-    unit\": \"s\"\n        }\n      }\n    },\n    {\n      \"id\": 8,\n      \"title\"\
-    : \"Deployment availability\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
-    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
-    \     },\n      \"targets\": [\n        {\n          \"expr\": \"kube_deployment_status_replicas_available{namespace=\\\
-    \"nexora\\\"} / kube_deployment_spec_replicas{namespace=\\\"nexora\\\"}\",\n \
-    \         \"refId\": \"A\"\n        }\n      ],\n      \"gridPos\": {\n      \
-    \  \"x\": 12,\n        \"y\": 24,\n        \"w\": 12,\n        \"h\": 8\n    \
-    \  },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
-    \ \"percentunit\"\n        }\n      }\n    },\n    {\n      \"id\": 9,\n     \
-    \ \"title\": \"API P95 latency\",\n      \"type\": \"timeseries\",\n      \"datasource\"\
-    : {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n \
-    \     },\n      \"targets\": [\n        {\n          \"expr\": \"histogram_quantile(0.95,\
-    \ sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~\\\"/api/generate|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\\\
+    : \"(sum(rate(http_requests_total{namespace=\\\"$namespace\\\",service=\\\"$service\\\
+    \",status=~\\\"5..\\\"}[5m])) or (sum(rate(http_requests_total{namespace=\\\"\
+    $namespace\\\",service=\\\"$service\\\"}[5m])) * 0)) / clamp_min(sum(rate(http_requests_total{namespace=\\\
+    \"$namespace\\\",service=\\\"$service\\\"}[5m])), 0.000001)\",\n          \"refId\"\
+    : \"A\"\n        }\n      ],\n      \"gridPos\": {\n        \"x\": 12,\n     \
+    \   \"y\": 16,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\"\
+    : {\n        \"defaults\": {\n          \"unit\": \"percentunit\"\n        }\n\
+    \      },\n      \"description\": \"Series for the selected workload. Empty data\
+    \ is unavailable evidence, not zero. Backend latency panels describe the platform.\"\
+    \n    },\n    {\n      \"id\": 7,\n      \"title\": \"P95 request latency\",\n\
+    \      \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\": \"\
+    prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\"\
+    : [\n        {\n          \"expr\": \"histogram_quantile(0.95, sum by(le) (rate(http_request_duration_seconds_bucket{namespace=\\\
+    \"$namespace\\\",service=\\\"$service\\\"}[5m])))\",\n          \"refId\": \"\
+    A\"\n        }\n      ],\n      \"gridPos\": {\n        \"x\": 0,\n        \"\
+    y\": 24,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\"\
+    : {\n        \"defaults\": {\n          \"unit\": \"s\"\n        }\n      },\n\
+    \      \"description\": \"Series for the selected workload. Empty data is unavailable\
+    \ evidence, not zero. Backend latency panels describe the platform.\"\n    },\n\
+    \    {\n      \"id\": 8,\n      \"title\": \"Deployment availability\",\n    \
+    \  \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n      \
+    \  {\n          \"expr\": \"kube_deployment_status_replicas_available{namespace=\\\
+    \"$namespace\\\",deployment=\\\"$service\\\"} / kube_deployment_spec_replicas{namespace=\\\
+    \"$namespace\\\",deployment=\\\"$service\\\"}\",\n          \"refId\": \"A\"\n\
+    \        }\n      ],\n      \"gridPos\": {\n        \"x\": 12,\n        \"y\"\
+    : 24,\n        \"w\": 12,\n        \"h\": 8\n      },\n      \"fieldConfig\":\
+    \ {\n        \"defaults\": {\n          \"unit\": \"percentunit\"\n        }\n\
+    \      },\n      \"description\": \"Series for the selected workload. Empty data\
+    \ is unavailable evidence, not zero. Backend latency panels describe the platform.\"\
+    \n    },\n    {\n      \"id\": 9,\n      \"title\": \"API P95 latency\",\n   \
+    \   \"type\": \"timeseries\",\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"${datasource}\"\n      },\n      \"targets\": [\n      \
+    \  {\n          \"expr\": \"histogram_quantile(0.95, sum by(le) (rate(nexora_api_duration_seconds_bucket{route!~\\\
+    \"/api/generate|/api/generation-plans|/api/projects/.*/(chat|validate)|/api/deployments/.*/(release|rollback|preflight)|/api/deliveries/.*/approve\\\
     \"}[5m])))\",\n          \"refId\": \"A\",\n          \"legendFormat\": \"{{model}}{{operation}}{{outcome}}\"\
     \n        },\n        {\n          \"refId\": \"B\",\n          \"expr\": \"nexora_latency_target_seconds{operation=\\\
     \"api\\\"}\",\n          \"legendFormat\": \"API target\"\n        }\n      ],\n\
@@ -155,4 +187,4 @@ data:
     \       \"tooltip\": {\n          \"mode\": \"multi\"\n        }\n      }\n  \
     \  }\n  ],\n  \"links\": [\n    {\n      \"title\": \"NEXORA request investigation\"\
     ,\n      \"type\": \"link\",\n      \"url\": \"http://127.0.0.1:8501/Workspace_Operations\"\
-    ,\n      \"targetBlank\": true,\n      \"keepTime\": true\n    }\n  ]\n}"
+    ,\n      \"targetBlank\": true,\n      \"keepTime\": true\n    }\n  ]\n}\n"

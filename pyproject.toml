@@ -1,6 +1,7 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+addopts = "-m 'not integration'"
 markers = ["integration: requires external infrastructure"]
 [tool.ruff]
 line-length = 120

@@ -1,16 +1,50 @@
 import math
 import streamlit as st
-from client import setup, snapshot, snapshot_note, steps
+from client import setup, snapshot, snapshot_note, project_flow
 
 setup("Monitoring")
-steps(3)
+active = project_flow(3)
+st.caption(
+    "Traffic includes probes, scrapes and verification requests. It is not a measurement of production user demand."
+)
+if active:
+    st.caption(
+        "Project workload cards are scoped to this project’s Kubernetes preview. Backend API, model latency and release-duration cards describe the NEXORA platform and are labelled separately."
+    )
+    if st.button("Verify this project's deployed version"):
+        from client import api
+
+        st.session_state[f"monitor.lineage.{active['id']}.{active['content_hash']}"] = api(
+            "GET", f"/api/projects/{active['id']}/journey"
+        )
+    lineage = st.session_state.get(f"monitor.lineage.{active['id']}.{active['content_hash']}")
+    if lineage:
+        st.info(lineage["monitoring"])
+        if lineage.get("image"):
+            st.code(lineage["image"], language="text")
+        for error in lineage["errors"]:
+            st.warning(error)
+    else:
+        st.info("Verify the deployed version to connect this project's release to cluster monitoring.")
 refresh = st.button("Retrieve live Prometheus metrics")
-record = snapshot("monitor.metrics", "/api/monitoring", refresh)
+record = snapshot(
+    "monitor.metrics." + str(active["id"] if active else "all"),
+    "/api/monitoring" + ("?project_id=" + str(active["id"]) if active else ""),
+    refresh,
+)
 snapshot_note(record)
 result = record["value"]
 if result is not None:
     st.link_button("Open real Grafana dashboard", result["grafana_url"])
     st.caption("Grafana has a separate administrator account. The README documents how to retrieve its local password.")
+    if result.get("scope"):
+        st.caption(
+            "Metric source: "
+            + result["scope"]["namespace"]
+            + "/"
+            + result["scope"]["workload"]
+            + " · platform latency cards remain workspace-wide"
+        )
     labels = [
         ("cpu_cores", "CPU usage", "cores", 1),
         ("memory_bytes", "Memory", "MiB", 1 / (1024**2)),
@@ -37,11 +71,14 @@ if result is not None:
     for metric, message in result.get("failures", {}).items():
         st.warning(f"{metric}: {message}")
     st.caption(result["note"])
+    history_key = "monitor.history." + str(active["id"] if active else "all")
     if st.button("Load last 30 minutes"):
         from client import api
 
-        st.session_state["monitor.history"] = api("GET", "/api/monitoring/history")
-    history = st.session_state.get("monitor.history")
+        st.session_state[history_key] = api(
+            "GET", "/api/monitoring/history" + ("?project_id=" + str(active["id"]) if active else "")
+        )
+    history = st.session_state.get(history_key)
     if history:
         import pandas as pd
 

@@ -1,14 +1,26 @@
 import re
 import streamlit as st
-from client import setup, api, snapshot, snapshot_note, authorized, need_admin, IMAGE_PATTERN
+from client import setup, api, snapshot, snapshot_note, authorized, need_admin, IMAGE_PATTERN, project_flow
 
 setup("Kubernetes deployments")
+active = project_flow(2)
 refresh = st.button("Refresh deployments and pods")
 record = snapshot("kube.deployments", "/api/deployments", refresh)
 snapshot_note(record)
 if record["value"] == []:
     st.info("No deployments exist in the configured namespace.")
-for dep in record["value"] or []:
+rows = record["value"] or []
+if active:
+    selected_name = f"project-{active['id']}-preview"
+    platform_rows = [row for row in rows if row["name"] != selected_name]
+    rows = [row for row in rows if row["name"] == selected_name]
+    with st.expander("Kubernetes platform services — separate from the selected project"):
+        st.dataframe(platform_rows, hide_index=True)
+    if not rows:
+        st.info(
+            "No Kubernetes preview exists for this project. Validate and publish its source; other platform pods are not evidence that this app is running."
+        )
+for dep in rows:
     name = dep["name"]
     st.subheader(name)
     cols = st.columns(3)
@@ -50,8 +62,8 @@ valid_image = bool(re.fullmatch(IMAGE_PATTERN, image))
 if image and not valid_image:
     st.warning("Enter a lowercase GHCR image reference with its full 40-character commit SHA.")
 need_admin()
-if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image)):
-    response = api("POST", "/api/deployments/nexora-app/release", json={"image": image})
+if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image and active)):
+    response = api("POST", "/api/deployments/nexora-app/release", json={"image": image, "project_id": active["id"]})
     st.session_state["kube.release"] = response
     st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("kube.deployments", "/api/deployments", True)
@@ -71,6 +83,16 @@ refresh_history = st.button("Load deployment history")
 history = snapshot("kube.history", "/api/deployment-history", refresh_history)
 snapshot_note(history)
 if history["value"]:
-    st.dataframe(history["value"], width="stretch", hide_index=True)
+    records = history["value"]
+    if active:
+        selected = [item for item in records if item.get("project_id") == active["id"]]
+        if selected:
+            st.dataframe(selected, width="stretch", hide_index=True)
+        else:
+            st.info("No release events are recorded for this project.")
+        with st.expander("Workspace deployment history — includes other projects and legacy releases"):
+            st.dataframe(records, width="stretch", hide_index=True)
+    else:
+        st.dataframe(records, width="stretch", hide_index=True)
 elif history["value"] == []:
     st.info("No deployment events recorded yet.")

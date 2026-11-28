@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import update
 from backend.core.database import get_db
-from backend.models.tables import Project, CodeReview
+from backend.models.tables import Project
 from backend.schemas.requests import GenerateRequest
 from backend.services.generator_service import generate
 from backend.core.security import content_hash
@@ -19,16 +19,28 @@ def models():
 
 def generation(body: GenerateRequest, db, job_id=None):
     try:
+        from backend.api.workflow import approved_scope
+
         if body.model is not None:
             from backend.services.model_service import validate_model
 
             validate_model(body.model)
-        result = generate(body.prompt, body.template, model_name=body.model)
+        scope = approved_scope(body, db)
+        options = {"model_name": body.model}
+        if scope:
+            options.update(scope=scope, strategy=body.strategy)
+        result = generate(body.prompt, body.template, **options)
     except HTTPException:
         raise
     except ValueError:
         raise
     except Exception as exc:
+        if "repeat limit" in str(exc).lower():
+            # Ollama stopped a looping model: a model-quality outcome, not an outage.
+            raise HTTPException(
+                422,
+                "The model got stuck repeating output and Ollama stopped it. Regenerate, narrow the scope or choose a larger model.",
+            ) from exc
         raise HTTPException(
             503, f"LLM generation unavailable ({type(exc).__name__}); check Ollama/model configuration"
         ) from exc
@@ -46,8 +58,18 @@ def generation(body: GenerateRequest, db, job_id=None):
     p = Project(name=body.project_name, prompt=body.prompt, template=body.template, files=result["files"])
     db.add(p)
     db.flush()
-    for path, report in result["validation"].items():
-        db.add(CodeReview(project_id=p.id, file_path=path, findings_json=report))
+    from backend.models.tables import ArtifactCheck
+    import uuid
+
+    db.add(
+        ArtifactCheck(
+            id=uuid.uuid4().hex,
+            project_id=p.id,
+            content_hash=content_hash(p.files),
+            kind="generation",
+            result={key: result.get(key) for key in ["scope", "timing", "model_used", "generation_mode"]},
+        )
+    )
     output = {"project_id": p.id, **result, "file_list": list(p.files), "content_hash": content_hash(p.files)}
     if job_id:
         from backend.models.tables import now
@@ -58,10 +80,19 @@ def generation(body: GenerateRequest, db, job_id=None):
         job.message = "Ready for review"
         job.updated_at = now()
     db.commit()
+    # Project review immediately includes a durable static scan of this saved version.
+    from backend.api.deadcode import create_scan
+    from backend.schemas.deadcode import ScanRequest
+
+    try:
+        create_scan(ScanRequest(mode="project", project_id=p.id, public_api=False), db)
+    except HTTPException:
+        # A full scan queue does not discard a successfully generated project.
+        pass
     return output
 
 
-@router.post("/api/generate", status_code=201)
+@router.post("/api/generate", status_code=201, deprecated=True)
 def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
     return generation(body, db)
 
@@ -69,7 +100,9 @@ def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
 @router.post("/api/generation-jobs", status_code=202)
 def create_job(body: GenerateRequest, db: Session = Depends(get_db)):
     from backend.services.job_service import submit
+    from backend.api.workflow import approved_scope
 
+    approved_scope(body, db)
     return submit(body, db)
 
 
@@ -106,3 +139,31 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(job)
     return {"job_id": job.id, "status": job.status}
+
+
+@router.get("/api/generation-capabilities")
+def capabilities():
+    return {
+        "profiles": [
+            {
+                "id": "fastapi-web",
+                "name": "Browser application",
+                "stack": "HTML, CSS, JavaScript and Python FastAPI",
+                "validation": "Python static checks, JavaScript syntax, isolated tests, HTTP startup, connected local assets and approved HTTP examples",
+            },
+            {
+                "id": "fastapi-hello",
+                "name": "Custom Python API",
+                "stack": "FastAPI, Pydantic and Python standard library",
+                "validation": "Python static checks, isolated tests and approved HTTP examples",
+            },
+        ],
+        "domain_scope": "Prompts can describe different application domains; generated behavior remains subject to scope review and independent validation.",
+        "unavailable_profiles": [
+            "Native iOS/Android",
+            "React/Next.js build toolchains",
+            "Java/.NET/Go/Rust services",
+            "Arbitrary dependency installation",
+        ],
+        "limits": "No system guarantees a correct running app for every prompt. Unsupported runtime requirements must be disclosed rather than silently translated to another stack.",
+    }

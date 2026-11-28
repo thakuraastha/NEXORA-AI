@@ -14,6 +14,38 @@ from backend.schemas.requests import GenerateRequest
 
 _lock = threading.Lock()
 _started = False
+log = logging.getLogger("nexora.jobs")
+
+
+def failure_message(exc):
+    """A redacted, actionable reason for a failed job; unknown errors stay generic."""
+    import httpx
+    from fastapi import HTTPException
+    from backend.core.security import redact
+
+    if isinstance(exc, HTTPException):
+        return redact(str(exc.detail))[:400]
+    if isinstance(exc, ValueError):
+        return redact(str(exc))[:400]
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "The model did not finish within OLLAMA_TIMEOUT_SECONDS. Narrow the scope or use a faster model profile."
+    if isinstance(exc, (httpx.ConnectError, ConnectionError)):
+        return "Ollama could not be reached. Start local models, then retry."
+    if "repeat limit" in str(exc).lower():
+        return "The model got stuck repeating output and Ollama stopped it. Regenerate, narrow the scope or choose a larger model."
+    return f"Generation failed ({type(exc).__name__}). Check model availability or refine the prompt."
+
+
+def worker_lock_path():
+    """One worker per database: the lock lives beside a SQLite file, not in a shared checkout folder."""
+    from pathlib import Path
+    from backend.core.database import engine
+
+    database = engine.url.database if engine.dialect.name == "sqlite" else None
+    if database and database != ":memory:":
+        path = Path(database)
+        return path.with_name(path.name + ".worker.lock")
+    return ROOT / "data/generation-worker.lock"
 
 
 def start_worker():
@@ -24,11 +56,12 @@ def start_worker():
         _started = True
 
     def work():
-        worker_lock = (ROOT / "data/generation-worker.lock").open("a")
+        worker_lock = worker_lock_path().open("a")
         try:
             fcntl.flock(worker_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             worker_lock.close()
+            log.warning("Generation worker not started: another process already owns %s", worker_lock_path())
             return
         # Keep this descriptor alive for the worker lifetime.
         # An interrupted inference is never replayed automatically.
@@ -57,7 +90,14 @@ def start_worker():
                         job.status = "running"
                         job.message = "Generating and validating source"
                         job.updated_at = now()
-                        body = GenerateRequest(**job.request_json)
+                        try:
+                            body = GenerateRequest(**job.request_json)
+                        except (ValueError, TypeError):
+                            job.status = "failed"
+                            job.message = "Stored generation request is invalid; submit a corrected request"
+                            job.updated_at = now()
+                            db.commit()
+                            continue
                         trace = job.request_json.get("_trace_id", job.id)
                         db.commit()
                 if identifier:
@@ -70,13 +110,15 @@ def start_worker():
                             with operation("generation_job"):
                                 # Cancellation is checked before the generation transaction commits.
                                 generation(body, db, job_id=identifier)
-                    except Exception:
-                        logging.getLogger("nexora.jobs").warning("Generation job failed: %s", identifier)
+                    except Exception as exc:
+                        logging.getLogger("nexora.jobs").warning(
+                            "Generation job failed: %s (%s)", identifier, type(exc).__name__
+                        )
                         with SessionLocal() as db:
                             job = db.get(GenerationJob, identifier)
                             if job.status != "cancelled":
                                 job.status = "failed"
-                                job.message = "Generation failed. Check model availability or refine the prompt."
+                                job.message = failure_message(exc)
                                 job.updated_at = now()
                                 db.commit()
                 else:
@@ -87,7 +129,15 @@ def start_worker():
                 )
                 threading.Event().wait(2)
 
-    threading.Thread(target=work, daemon=True, name="nexora-generation").start()
+    def supervised_work():
+        global _started
+        try:
+            work()
+        finally:
+            with _lock:
+                _started = False
+
+    threading.Thread(target=supervised_work, daemon=True, name="nexora-generation").start()
 
 
 def submit(body, db):

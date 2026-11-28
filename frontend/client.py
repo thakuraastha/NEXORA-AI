@@ -50,6 +50,7 @@ def request_error(message):
 
 def api(method, path, **kwargs):
     st.session_state.pop("api.last_error", None)
+    st.session_state.pop("api.last_status", None)
     token = st.session_state.get("admin_token", "").strip()
     if any(ord(char) < 32 or ord(char) > 126 for char in token):
         request_error("The admin token must be a single-line token. Paste only the value from ADMIN_TOKEN.")
@@ -63,6 +64,7 @@ def api(method, path, **kwargs):
             response.raise_for_status()
             return response.json() if response.content else {"status": "completed"}
     except httpx.HTTPStatusError as exc:
+        st.session_state["api.last_status"] = exc.response.status_code
         message = error_detail(exc.response)
         if exc.response.status_code == 401:
             message = "Enter a valid admin token in the sidebar for this action."
@@ -86,13 +88,35 @@ def snapshot(key, path, refresh=False):
         if value is not None:
             previous = {
                 "value": value,
-                "time": datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d %b %Y, %H:%M:%S IST"),
+                "time": datetime.now(ZoneInfo(os.getenv("DISPLAY_TIMEZONE", "Asia/Kolkata"))).strftime("%d %b %Y, %H:%M:%S %Z"),
                 "failed": False,
             }
         else:
             previous = {**(previous or {"value": None, "time": None}), "failed": True}
         st.session_state[key] = previous
     return previous
+
+
+CACHE_SECONDS = float(os.getenv("NEXORA_UI_CACHE_SECONDS", "30"))
+
+
+def cached_get(key, path, ttl=CACHE_SECONDS):
+    """Short-lived GET cache in this browser session only; failures are never cached."""
+    import time
+
+    entry = st.session_state.get("cache:" + key)
+    if entry and time.monotonic() - entry["at"] < ttl:
+        return entry["value"]
+    value = api("GET", path)
+    if value is not None:
+        st.session_state["cache:" + key] = {"value": value, "at": time.monotonic()}
+    return value
+
+
+def invalidate(*keys):
+    for key in keys:
+        st.session_state.pop("cache:" + key, None)
+        st.session_state.pop("snapshot:" + key, None)
 
 
 def snapshot_note(record):
@@ -176,4 +200,57 @@ def setup(title):
                 st.caption(access["actor"] + " · " + access["role"])
             else:
                 st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
+            st.caption("Workspace tokens unlock NEXORA. GitHub tokens belong in GitHub workspace, not this field.")
+            github = st.session_state.get("github.account") or {}
+            st.page_link(
+                "views/11_GitHub_Workspace.py",
+                label="GitHub: @" + github["login"] if github.get("connected") else "Connect GitHub",
+                icon=":material/link:",
+            )
             st.caption("Backend: " + BASE)
+
+
+def activate_project(project_id):
+    st.session_state["active.project"] = int(project_id)
+    st.query_params["project_id"] = str(project_id)
+
+
+def project_flow(stage):
+    """One project identity shared by Create, Review, Release and Monitor URLs."""
+    projects = api("GET", "/api/projects") or []
+    choices = {p["id"]: p for p in projects if p.get("files")}
+    requested = st.query_params.get("project_id", st.session_state.get("active.project"))
+    try:
+        requested = int(requested)
+    except (TypeError, ValueError):
+        requested = None
+    if not choices:
+        steps(stage)
+        st.caption("Create an app to start a connected project journey.")
+        return None
+    current = requested if requested in choices else next(iter(choices))
+    # A URL explicitly selecting a project wins over a previous page widget value.
+    if st.session_state.get(f"workflow.url.{stage}") != requested and requested in choices:
+        st.session_state[f"workflow.project.{stage}"] = requested
+        st.session_state[f"workflow.url.{stage}"] = requested
+    if st.session_state.get(f"workflow.project.{stage}") not in choices:
+        st.session_state.pop(f"workflow.project.{stage}", None)
+    selected = st.selectbox(
+        "Active project",
+        list(choices),
+        index=list(choices).index(current),
+        format_func=lambda pid: f"{choices[pid]['name']} · {pid}",
+        key=f"workflow.project.{stage}",
+    )
+    activate_project(selected)
+    project = choices[selected]
+    st.caption(f"{project['name']} · source {project['content_hash'][:12]} · project selection follows each step")
+    links = [
+        ("Create app", "views/2_AI_Generator.py"),
+        ("Code review", "views/3_AST_Review.py"),
+        ("Releases", "views/4_CI_CD.py"),
+        ("Monitoring", "views/6_Monitoring.py"),
+    ]
+    for index, (col, (label, path)) in enumerate(zip(st.columns(4), links)):
+        col.page_link(path, label=f"{index + 1:02} {label}", query_params={"project_id": selected}, width="stretch")
+    return project

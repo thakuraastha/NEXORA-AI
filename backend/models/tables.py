@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import ForeignKey, JSON, String, Text
+from sqlalchemy import ForeignKey, JSON, String, Text, Index, text
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.core.database import Base
 
@@ -10,6 +10,7 @@ def now():
 
 class Project(Base):
     __tablename__ = "projects"
+    __table_args__ = {"sqlite_autoincrement": True}
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(63))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -24,7 +25,7 @@ class Project(Base):
 class CodeReview(Base):
     __tablename__ = "code_reviews"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     file_path: Mapped[str]
     findings_json: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=now)
@@ -32,8 +33,9 @@ class CodeReview(Base):
 
 class PipelineRun(Base):
     __tablename__ = "pipeline_runs"
+    __table_args__ = (Index("uq_pipeline_github_run", "github_run_id", unique=True, sqlite_where=text("github_run_id != ''"), postgresql_where=text("github_run_id != ''")),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     github_run_id: Mapped[str] = mapped_column(default="")
     commit_sha: Mapped[str] = mapped_column(default="")
     image_reference: Mapped[str] = mapped_column(default="")
@@ -45,7 +47,7 @@ class PipelineRun(Base):
 class Deployment(Base):
     __tablename__ = "deployments"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     namespace: Mapped[str]
     deployment_name: Mapped[str]
     image_reference: Mapped[str]
@@ -57,7 +59,7 @@ class Deployment(Base):
 class Diagnosis(Base):
     __tablename__ = "diagnoses"
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id"))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     error_type: Mapped[str] = mapped_column(default="unknown")
     error_summary: Mapped[str]
     evidence_json: Mapped[dict] = mapped_column(JSON)
@@ -88,6 +90,24 @@ class GenerationJob(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class GenerationPlan(Base):
+    __tablename__ = "generation_plans"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    request_json: Mapped[dict] = mapped_column(JSON)
+    plan: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ArtifactCheck(Base):
+    __tablename__ = "artifact_checks"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    content_hash: Mapped[str] = mapped_column(index=True)
+    kind: Mapped[str]
+    result: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class TraceSpan(Base):
     __tablename__ = "trace_spans"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -96,7 +116,7 @@ class TraceSpan(Base):
     operation: Mapped[str]
     outcome: Mapped[str]
     duration_seconds: Mapped[float]
-    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
 
 
 class AuditEvent(Base):
@@ -116,3 +136,118 @@ class OperationReceipt(Base):
     id: Mapped[str] = mapped_column(primary_key=True)
     result: Mapped[dict] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadScan(Base):
+    __tablename__ = "dead_scans"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    source_key: Mapped[str] = mapped_column(index=True)
+    configuration: Mapped[dict] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(default="queued")
+    progress: Mapped[dict] = mapped_column(JSON, default=dict)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    sources: Mapped[dict] = mapped_column(JSON, default=dict)
+    analysis: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    completed_at: Mapped[datetime | None]
+
+
+class DeadFinding(Base):
+    __tablename__ = "dead_findings"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    source_key: Mapped[str] = mapped_column(index=True)
+    symbol_identity: Mapped[str]
+    status: Mapped[str] = mapped_column(default="open")
+    owner: Mapped[str] = mapped_column(default="")
+    resolution: Mapped[str] = mapped_column(default="")
+    first_seen: Mapped[datetime] = mapped_column(default=now)
+    last_seen: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadOccurrence(Base):
+    __tablename__ = "dead_occurrences"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("dead_scans.id"), index=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("dead_findings.id"), index=True)
+    evidence: Mapped[dict] = mapped_column(JSON)
+
+
+class DeadReviewEvent(Base):
+    __tablename__ = "dead_review_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("dead_findings.id"), index=True)
+    actor: Mapped[str]
+    status: Mapped[str]
+    reason: Mapped[str]
+    owner: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadPatch(Base):
+    __tablename__ = "dead_patches"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("dead_scans.id"), index=True)
+    finding_ids: Mapped[list] = mapped_column(JSON)
+    diff: Mapped[str] = mapped_column(Text)
+    modified_files: Mapped[dict] = mapped_column(JSON)
+    validation: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class GitHubConnection(Base):
+    __tablename__ = "github_connections"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    repository: Mapped[str] = mapped_column(String(220))
+    default_branch: Mapped[str] = mapped_column(String(200))
+    credential_ref: Mapped[str] = mapped_column(String(40))
+    account: Mapped[str] = mapped_column(String(100), default="")
+    permissions: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(100), default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class GitHubAccount(Base):
+    """One personal GitHub account per NEXORA user. The token itself never lives in SQLite."""
+
+    __tablename__ = "github_accounts"
+    # Deterministic per owner, so reconnecting revives connections made through this account.
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(100), unique=True)
+    login: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(200), default="")
+    html_url: Mapped[str] = mapped_column(String(300))
+    avatar_url: Mapped[str] = mapped_column(String(300), default="")
+    scopes: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ProjectGitHubBinding(Base):
+    __tablename__ = "project_github_bindings"
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("github_connections.id"))
+
+
+class RepositoryChange(Base):
+    __tablename__ = "repository_changes"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("github_connections.id"))
+    base_branch: Mapped[str] = mapped_column(String(200))
+    base_commit: Mapped[str] = mapped_column(String(64))
+    files: Mapped[dict] = mapped_column(JSON)
+    before_files: Mapped[dict] = mapped_column(JSON)
+    diff: Mapped[str] = mapped_column(Text)
+    approval_hash: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(default="review_required")
+    pull_request_url: Mapped[str] = mapped_column(default="")
+    publication_commit: Mapped[str] = mapped_column(default="")
+    branch: Mapped[str] = mapped_column(default="")
+    approved_by: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class DeadCodeRepositoryPublication(Base):
+    __tablename__ = "dead_code_repository_publications"
+    patch_id: Mapped[str] = mapped_column(ForeignKey("dead_patches.id"), primary_key=True)
+    change_id: Mapped[str] = mapped_column(ForeignKey("repository_changes.id"))

@@ -90,7 +90,7 @@ class UIBackend:
                 self.failures[path], json={"detail": "External integration unavailable"}, request=request
             )
         if method == "POST" and path == "/api/generation-jobs":
-            result = self.client.post("/api/generate", json=kwargs["json"])
+            result = self.client.post("/api/generate", json=kwargs["json"], headers=headers)
             if result.status_code != 201:
                 return httpx.Response(result.status_code, json=result.json(), request=request)
             self.job_result = result.json()
@@ -99,6 +99,21 @@ class UIBackend:
             return httpx.Response(
                 200,
                 json={"job_id": "ui-job", "status": "completed", "message": "Ready", "result": self.job_result},
+                request=request,
+            )
+        if method == "GET" and path.endswith("/journey"):
+            return httpx.Response(
+                200,
+                json={
+                    "project_id": int(path.split("/")[3]),
+                    "generation": "saved",
+                    "review": "approved",
+                    "ci": "success",
+                    "release": "awaiting approval",
+                    "monitoring": "not deployed",
+                    "commit_sha": "a" * 40,
+                    "errors": [],
+                },
                 request=request,
             )
         if method == "GET":
@@ -111,7 +126,7 @@ class UIBackend:
                     "jobs": [{"name": "verify", "conclusion": "success"}],
                 },
                 "/api/deployments": self.deployments,
-                "/api/deployments/nexora-app/pods": [
+                "/api/deployments/project-2-preview/pods": [
                     {
                         "name": "pod-1",
                         "phase": "Running",
@@ -141,7 +156,7 @@ def ui(client, monkeypatch):
     monkeypatch.syspath_prepend(str(FRONTEND))
     monkeypatch.setattr(settings(), "generation_mode", "template")
     for name, description in [("first-project", "First description"), ("second-project", "Second description")]:
-        result = client.post("/api/projects", json={"project_name": name, "description": description})
+        result = client.post("/api/projects", json={"project_name": name, "description": description}, headers={"Authorization": "Bearer test-secret"})
         assert result.status_code == 201
         with contextmanager(app.dependency_overrides[get_db])() as db:
             p = db.get(Project, result.json()["id"])
@@ -151,6 +166,23 @@ def ui(client, monkeypatch):
                 "README.md": name,
             }
             db.commit()
+    monkeypatch.setattr("backend.api.deadcode.schedule", lambda *a: None)
+    from backend.services.project_context import routes, starter_files
+
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json",
+        lambda instruction, data, *a, **kw: {
+            "requirements": [
+                {
+                    "id": "tasks",
+                    "description": "Task API",
+                    "routes": routes(starter_files("fastapi-web" if data.get("browser_app") else "fastapi-tasks")),
+                }
+            ],
+            "proposed_additions": [],
+            "limitations": [],
+        },
+    )
     backend = UIBackend(client)
     monkeypatch.setattr("backend.services.model_service.installed_models", lambda: backend.models)
     monkeypatch.setattr(httpx, "request", backend.request)
@@ -200,7 +232,7 @@ def clean(view):
 
 @pytest.mark.parametrize("name", [p.name for p in sorted((FRONTEND / "views").glob("*.py"))])
 def test_every_page_loads_without_auth_or_error_banners(ui, name):
-    clean(page(name))
+    clean(page("3_AST_Review.py" if name == "10_Dead_Code.py" else name))
     assert all(c[2].get("headers") == {} for c in ui.calls)
 
 
@@ -234,18 +266,15 @@ def test_token_survives_real_page_navigation(ui):
 
 def test_ast_default_is_valid_and_findings_stay_visible(ui):
     view = page("3_AST_Review.py")
+    field(view, "Workspace token").input("test-secret").run()
     button(view, "Analyze without execution").click().run()
-    clean(view)
-    assert any("No blocking" in s.value for s in view.success)
-    assert view.metric[0].value == "1"
-    view.multiselect[0].set_value(["error"]).run()
-    assert view.metric[0].value == "1"
-    assert view.info
-    view.text_area[0].input("def broken(").run()
+    assert not view.exception
+    assert any('"valid": true' in item.value for item in view.json)
+    next(item for item in view.text_area if item.label == "Python source").input("def broken(").run()
     assert any("source changed" in w.value for w in view.warning)
     button(view, "Analyze without execution").click().run()
     assert not view.exception
-    assert any("blocking syntax" in e.value for e in view.error)
+    assert any('"valid": false' in item.value for item in view.json)
 
 
 def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui):
@@ -263,6 +292,7 @@ def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui)
 
 def test_create_validates_before_request_and_roundtrips(ui):
     view = page("1_Overview.py")
+    field(view, "Workspace token").input("test-secret").run()
     field(view, "Project name").input("../invalid")
     button(view, "Create project").click().run()
     assert any("lowercase" in e.value for e in view.error)
@@ -275,47 +305,52 @@ def test_create_validates_before_request_and_roundtrips(ui):
 
 
 def test_saved_source_is_analyzed_before_approval_and_stale_hash_blocks_publish(ui):
-    view = page("2_AI_Generator.py")
+    view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
-    button(view, "Load project files").click().run()
-    assert button(view, "Approve these exact files").disabled
-    button(view, "Analyze displayed Python files").click().run()
-    clean(view)
-    assert not button(view, "Approve these exact files").disabled
-    button(view, "Approve these exact files").click().run()
-    clean(view)
-    assert not button(view, "Push approved code and open pull request").disabled
+    assert button(view, "Approve reviewed source").disabled
+    next(item for item in view.checkbox if item.label.startswith("I reviewed this exact")).check().run()
+    button(view, "Approve reviewed source").click().run()
+    assert any("exact source version is approved" in item.value for item in view.success)
+    assert button(view, "Publish approved code to GitHub").disabled
     ui.mutate_files(2)
     view.run()
-    assert button(view, "Push approved code and open pull request").disabled
-    assert any("saved project changed" in w.value for w in view.warning)
+    assert button(view, "Approve reviewed source").disabled
+    assert button(view, "Publish approved code to GitHub").disabled
 
 
 def test_generation_and_invalid_inputs(ui):
     view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("tiny")
-    button(view, "Generate for review").click().run()
+    button(view, "Review app scope").click().run()
     assert any("at least 10" in e.value for e in view.error)
     view.text_area[0].input("Create a simple task management app")
-    button(view, "Generate for review").click().run()
+    button(view, "Review app scope").click().run()
+    assert button(view, "Generate approved app").disabled
+    next(item for item in view.checkbox if item.label.startswith("I approve this scope")).check().run()
+    button(view, "Generate approved app").click().run()
     button(view, "Open generated project").click().run()
     clean(view)
     assert view.code
-    assert button(view, "Approve these exact files").disabled
+    assert any("Download complete project" in item.label for item in view.get("download_button"))
 
 
 def test_ci_details_and_authorization(ui):
     view = page("4_CI_CD.py")
-    assert button(view, "Dispatch CI on main").disabled
+    assert button(view, "Dispatch CI on the default branch").disabled
+    button(view, "Load / refresh project release evidence").click().run()
+    stages = [item.value for item in view.markdown]
+    assert any(text.startswith("CI · ") for text in stages) and not any(text.startswith("Ci · ") for text in stages)
     button(view, "Read actual job results").click().run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
     field(view, "Workspace token").input("test-secret").run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
-    assert not button(view, "Dispatch CI on main").disabled
+    assert not button(view, "Dispatch CI on the default branch").disabled
     clean(view)
 
 
 def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
+    ui.deployments.append({**ui.deployments[0], "name": "project-2-preview"})
     view = page("5_Kubernetes.py")
     button(view, "Read pod status").click().run()
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
@@ -352,6 +387,7 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     view = page("7_AI_Diagnostics.py")
     assert button(view, "Retrieve runbooks and diagnose").disabled
     assert button(view, "Suggest fix for this file").disabled
+    field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("Actual failure").run()
     button(view, "Retrieve runbooks and diagnose").click().run()
     clean(view)
@@ -359,6 +395,7 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     button(view, "Suggest fix for this file").click().run()
     clean(view)
     assert view.code[-1].language == "diff"
+    field(view, "Workspace token").input("").run()
     assert button(view, "Approve patch and stage in project").disabled
     view.selectbox[0].select(1).run()
     assert not any(b.label == "Approve patch and stage in project" for b in view.button)
@@ -394,6 +431,7 @@ def test_rollback_authorization_reason_and_confirmation_are_all_required(ui):
 
 
 def test_unavailable_backend_never_creates_invalid_json_viewer(ui):
+    ui.deployments.append({**ui.deployments[0], "name": "project-2-preview"})
     view = page("5_Kubernetes.py")
     button(view, "Read pod status").click().run()
     ui.offline = True
@@ -406,7 +444,7 @@ def test_unavailable_backend_never_creates_invalid_json_viewer(ui):
 
 def test_unavailable_analyzer_cannot_enable_approval(ui, monkeypatch):
     monkeypatch.setattr(
-        "backend.api.analysis.analyze",
+        "backend.services.ast_service.analyze",
         lambda *a: {
             "valid": True,
             "counts": {},
@@ -414,12 +452,12 @@ def test_unavailable_analyzer_cannot_enable_approval(ui, monkeypatch):
             "tools": {"ruff": {"status": "unavailable"}, "bandit": {"status": "completed"}},
         },
     )
-    view = page("2_AI_Generator.py")
+    view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
-    button(view, "Load project files").click().run()
-    button(view, "Analyze displayed Python files").click().run()
-    clean(view)
-    assert button(view, "Approve these exact files").disabled
+    next(item for item in view.checkbox if item.label.startswith("I reviewed this exact")).check().run()
+    button(view, "Approve reviewed source").click().run()
+    assert view.error
+    assert button(view, "Publish approved code to GitHub").disabled
 
 
 def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, monkeypatch):
@@ -434,23 +472,24 @@ def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, mo
                 "branch": body.branch,
             }
 
-    monkeypatch.setattr("backend.api.pipelines.GitHubService", GitHub)
-    p = ui.client.get("/api/projects/2").json()
-    ui.client.post(
-        "/api/projects/2/approve",
-        json={"content_hash": p["content_hash"]},
-        headers={"Authorization": "Bearer test-secret"},
+    monkeypatch.setattr("backend.services.github_connections.project_service", lambda db, project_id: GitHub())
+    monkeypatch.setattr(
+        "backend.services.artifact_validation.validate_runtime",
+        lambda files: {"status": "passed", "executor": "kubernetes", "detail": "test double"},
     )
-    view = page("2_AI_Generator.py")
+    p = ui.client.get("/api/projects/2").json()
+    auth = {"Authorization": "Bearer test-secret"}
+    ui.client.post("/api/projects/2/approve", json={"content_hash": p["content_hash"]}, headers=auth)
+    ui.client.post("/api/projects/2/validate", json={"content_hash": p["content_hash"], "approved": True}, headers=auth)
+    view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
-    button(view, "Load project files").click().run()
-    field(view, "Review branch").input("main").run()
-    assert button(view, "Push approved code and open pull request").disabled
-    field(view, "Review branch").input("review-from-ui").run()
-    button(view, "Push approved code and open pull request").click().run()
-    clean(view)
+    next(item for item in view.checkbox if item.label.startswith("Publish this validated")).check().run()
+    field(view, "GitHub review branch").input("main").run()
+    assert button(view, "Publish approved code to GitHub").disabled
+    field(view, "GitHub review branch").input("review-from-ui").run()
+    button(view, "Publish approved code to GitHub").click().run()
     view.run()
-    assert button(view, "Push approved code and open pull request").disabled
+    assert button(view, "Publish approved code to GitHub").disabled
     assert calls == ["review-from-ui"]
 
 
@@ -525,14 +564,15 @@ def test_delivery_approval_is_exact_and_requires_token(ui):
         for ident, char in [(7, "a"), (8, "b")]
     ]
     view = page("4_CI_CD.py")
+    button(view, "Load / refresh project release evidence").click().run()
     assert button(view, "Approve and deploy locally").disabled
     view.checkbox[0].check().run()
     assert button(view, "Approve and deploy locally").disabled
     field(view, "Workspace token").input("test-secret").run()
     assert not button(view, "Approve and deploy locally").disabled
-    view.selectbox[0].select(8).run()
-    assert button(view, "Approve and deploy locally").disabled
-    assert not view.checkbox[0].value
+    assert next(item for item in view.selectbox if item.label == "Tested delivery request").options == [
+        "7 · aaaaaaaaaaaa"
+    ]
     clean(view)
 
 
@@ -549,6 +589,7 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
     ]
     ui.failures["/api/deliveries/7/approve"] = 409
     view = page("4_CI_CD.py")
+    button(view, "Load / refresh project release evidence").click().run()
     field(view, "Workspace token").input("test-secret").run()
     view.checkbox[0].check().run()
     button(view, "Approve and deploy locally").click().run()
@@ -558,17 +599,20 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
 
 def test_generator_submits_selected_model(ui):
     view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
     next(item for item in view.selectbox if item.label == "Generation model").select("test-coder:latest").run()
-    button(view, "Generate for review").click().run()
+    button(view, "Review app scope").click().run()
     clean(view)
-    calls = [kwargs["json"] for method, path, kwargs in ui.calls if method == "POST" and path == "/api/generation-jobs"]
+    calls = [
+        kwargs["json"] for method, path, kwargs in ui.calls if method == "POST" and path == "/api/generation-plans"
+    ]
     assert calls[-1]["model"] == "test-coder:latest"
 
 
 def test_generator_without_models_preserves_saved_source(ui):
     ui.models.update({"connected": False, "models": []})
     view = page("2_AI_Generator.py")
-    button(view, "Generate for review").click().run()
+    button(view, "Review app scope").click().run()
     assert any("Choose an installed" in error.value for error in view.error)
     assert not any(path == "/api/generation-jobs" and method == "POST" for method, path, _ in ui.calls)
     button(view, "Load project files").click().run()
@@ -583,3 +627,181 @@ def test_starter_ideas_update_prompt_and_template(ui):
     assert "study notes" in view.text_area[0].value
     assert not any(method == "POST" for method, _, _ in ui.calls)
     clean(view)
+
+
+def test_dead_code_management_review_and_proposal_flow(ui, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from backend.services.deadcode.scans import run_scan
+
+    def synchronous_scan(identifier, db):
+        run_scan(identifier, sessionmaker(bind=db.get_bind(), expire_on_commit=False))
+
+    monkeypatch.setattr("backend.api.deadcode.schedule", synchronous_scan)
+    view = page("3_AST_Review.py")
+    assert any("Connect your workspace" in info.value for info in view.info)
+    field(view, "Workspace token").input("test-secret").run()
+    next(item for item in view.selectbox if item.label == "Source").select("Saved generated project").run()
+    button(view, "Start static scan").click().run()
+    clean(view)
+    assert any(item.label == "Inspect candidate" for item in view.selectbox)
+    next(item for item in view.selectbox if item.label == "Set review status").select("confirmed_unused").run()
+    assert any(item.label == "Review note / suppression reason" for item in view.text_area)
+    view.text_area[[item.label for item in view.text_area].index("Review note / suppression reason")].input(
+        "Reviewed all callers and application scope"
+    ).run()
+    button(view, "Save review").click().run()
+    clean(view)
+    bundle = next(item for item in view.multiselect if item.label == "Confirmed candidates to include")
+    bundle.select(bundle.options[0]).run()
+    button(view, "Propose removal bundle").click().run()
+    clean(view)
+    assert any("--- a/" in code.value for code in view.code)
+    button(view, "Check source version and static validation").click().run()
+    clean(view)
+    assert any("applicable_not_behaviorally_tested" in item.value for item in view.json)
+
+
+def test_embedded_dead_code_empty_state_does_not_hide_github_tab(ui):
+    view = page("3_AST_Review.py")
+    clean(view)
+    assert any("GitHub credentials stay on the backend" in item.value for item in view.info)
+
+
+def test_developer_scope_editor_avoids_model_planning(ui, monkeypatch):
+    monkeypatch.setattr(
+        "backend.api.workflow.complete_json", lambda *a, **kw: pytest.fail("Manual scope must not call a model")
+    )
+    view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
+    next(item for item in view.radio if item.label == "Scope authoring").set_value("Developer JSON").run()
+    next(item for item in view.text_area if item.label == "Developer-authored scope JSON").input(
+        json.dumps(
+            {
+                "requirements": [
+                    {
+                        "id": "browser",
+                        "description": "Browser calculator and Add API",
+                        "routes": ["GET /", "GET /health", "POST /api/add"],
+                    }
+                ],
+                "proposed_additions": [],
+                "limitations": [],
+                "acceptance_checks": [
+                    {
+                        "method": "POST",
+                        "path": "/api/add",
+                        "status": 200,
+                        "request_json": {"a": 2, "b": 3},
+                        "expected_json": {"result": 5},
+                    }
+                ],
+            }
+        )
+    )
+    button(view, "Save developer scope").click().run()
+    clean(view)
+    assert any(call[1] == "/api/generation-plans/manual" for call in ui.calls)
+    assert button(view, "Generate approved app").disabled
+
+
+def test_github_account_can_be_linked_from_the_github_page(ui, monkeypatch, tmp_path):
+    from tests.test_github_account import FakeAccount
+
+    monkeypatch.setattr(settings(), "github_credentials_file", str(tmp_path / "credentials.json"))
+    monkeypatch.setattr(settings(), "kube_write_config", "")
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+    monkeypatch.setattr("backend.api.github_account.GitHubAccountClient", FakeAccount)
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30)
+    view.session_state["admin_token"] = "test-secret"
+    view = view.run().switch_page("views/11_GitHub_Workspace.py").run()
+    clean(view)
+    assert any(item.label == "Create a GitHub token" for item in view.get("link_button"))
+    field(view, "GitHub personal access token").input("github_pat_ui_test_token")
+    next(item for item in view.button if item.label == "Connect GitHub account").click().run()
+    clean(view)
+    assert any("Connected as @octo" in item.value for item in view.success)
+    view.run()
+    assert any("github.com/octo" in item.value for item in view.markdown)
+    button(view, "Load my repositories").click().run()
+    clean(view)
+    assert next(item for item in view.selectbox if item.label == "Your repositories").value == "octo/private-app"
+
+
+def test_github_page_understands_and_stages_multi_file_changes(ui, monkeypatch):
+    from backend.api import repositories
+    from tests.test_repository_workspace import FakeGitHub
+
+    fake = FakeGitHub()
+    monkeypatch.setattr(repositories, "GitHubService", lambda **kw: fake)
+    monkeypatch.setattr(repositories.connections, "service", lambda *a: fake)
+    created = ui.client.post(
+        "/api/repositories/connections",
+        json={"repository": "owner/private", "use_workspace_credential": True},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert created.status_code == 201
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30)
+    view.session_state["admin_token"] = "test-secret"
+    view.session_state["github.account"] = {"connected": False, "help": ""}
+    view = view.run().switch_page("views/11_GitHub_Workspace.py").run()
+    clean(view)
+    assert [tab.label for tab in view.tabs][:3] == ["Understand code", "Make changes", "Dead code"]
+    button(view, "Load repository snapshot").click().run()
+    button(view, "Show file outline").click().run()
+    clean(view)
+    assert view.dataframe, "outline table missing"
+    field(view, "New file path").input("app/health.py")
+    next(item for item in view.text_area if item.label == "New file content").input("def health():\n    return 1\n")
+    view.run()
+    button(view, "Stage new file").click().run()
+    button(view, "Stage deletion").click().run()
+    clean(view)
+    assert any("`add` app/health.py" in item.value for item in view.markdown)
+    assert any("`delete` app/main.py" in item.value for item in view.markdown)
+    button(view, "Prepare exact diff for review").click().run()
+    clean(view)
+    assert any("/dev/null" in item.value for item in view.code)
+    assert any("1 added" in item.value and "1 deleted" in item.value for item in view.caption)
+    assert not any(method == "POST" for method, _, _ in fake.calls)
+
+
+def test_review_files_activates_the_selected_project_before_switching(ui):
+    view = page("1_Overview.py")
+    target = next(item for item in view.button if item.label == "Review files →" and item.key.endswith(".2"))
+    target.click().run()
+    clean(view)
+    assert view.session_state["active.project"] == 2
+    assert view.title[0].value == "A second look at your code"
+    selected = next(item for item in view.selectbox if item.label == "Active project")
+    assert selected.value == 2
+
+
+def test_start_local_models_waits_until_ollama_is_ready(ui, monkeypatch):
+    ready = copy.deepcopy(ui.models)
+    ui.models.clear()
+    ui.models.update({"provider": "ollama", "connected": False, "paused": True, "models": [], "message": "Local models are paused"})
+    original = ui.request
+    state = {"polls": 0}
+
+    def request(method, url, **kwargs):
+        path = urlsplit(url).path
+        if method == "POST" and path == "/api/deployments/ollama/power":
+            ui.models.clear()
+            ui.models.update({"provider": "ollama", "connected": False, "starting": True, "models": [], "message": "starting"})
+            return httpx.Response(200, json={"state": "starting", "enabled": True}, request=httpx.Request(method, url))
+        if method == "GET" and path == "/api/models" and ui.models.get("starting"):
+            state["polls"] += 1
+            if state["polls"] >= 2:
+                ui.models.clear()
+                ui.models.update(copy.deepcopy(ready))
+        return original(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setenv("NEXORA_MODEL_POLL_SECONDS", "0")
+    view = page("2_AI_Generator.py")
+    field(view, "Workspace token").input("test-secret").run()
+    button(view, "Start local models").click().run()
+    clean(view)
+    assert state["polls"] >= 2
+    assert any("Connected to Ollama" in item.value for item in view.markdown)
+    assert not any("unavailable" in item.value.lower() for item in view.info)

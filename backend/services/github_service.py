@@ -7,10 +7,64 @@ from backend.core.config import ROOT, settings
 from backend.core.security import content_hash
 
 
+API_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def checked(response):
+    if response.is_error:
+        try:
+            message = response.json().get("message", "request failed")
+        except (ValueError, AttributeError):
+            message = "request failed"
+        raise HTTPException(502, f"GitHub API returned {response.status_code}: {message}")
+    try:
+        return response.json() if response.content else {}
+    except ValueError as exc:
+        raise HTTPException(502, "GitHub returned an invalid JSON response") from exc
+
+
+class GitHubAccountClient:
+    """Account-level calls (/user, /user/repos) made with one person's own token."""
+
+    def __init__(self, token):
+        self.headers = {"Authorization": "Bearer " + token, **API_HEADERS}
+
+    def request(self, method, path, **kwargs):
+        from backend.core.telemetry import operation
+
+        with operation("github"):
+            try:
+                with httpx.Client(base_url="https://api.github.com/", headers=self.headers, timeout=30) as session:
+                    response = session.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "GitHub could not be reached; check the network and retry") from exc
+            return checked(response), response.headers
+
+    def user(self):
+        return self.request("GET", "user")
+
+    def repositories(self):
+        result, _ = self.request(
+            "GET",
+            "user/repos",
+            params={"per_page": 100, "sort": "updated", "affiliation": "owner,collaborator,organization_member"},
+        )
+        return result
+
+    def create_repository(self, name, private, description=""):
+        result, _ = self.request(
+            "POST",
+            "user/repos",
+            # auto_init creates the default branch, which review-branch publishing needs.
+            json={"name": name, "private": private, "description": description, "auto_init": True},
+        )
+        return result
+
+
 class GitHubService:
-    def __init__(self):
+    def __init__(self, repository=None, token=None):
         cfg = settings()
-        token = cfg.github_token
+        token = token or cfg.github_token
         if not token and cfg.github_auth_mode == "cli":
             try:
                 token = subprocess.run(
@@ -18,37 +72,31 @@ class GitHubService:
                 ).stdout.strip()
             except (OSError, subprocess.SubprocessError) as exc:
                 raise HTTPException(503, "GitHub CLI login unavailable") from exc
-        if not token or not cfg.github_repository:
+        if not token or not (repository or cfg.github_repository):
             raise HTTPException(503, "Configure GITHUB_TOKEN (or explicit GITHUB_AUTH_MODE=cli) and GITHUB_REPOSITORY")
-        self.repo = cfg.github_repository
-        self.client = httpx.Client(
-            base_url=f"https://api.github.com/repos/{self.repo}/",
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-            timeout=30,
-        )
+        self.external_repository = bool(repository and repository.lower() != cfg.github_repository.lower())
+        self.repo = repository or cfg.github_repository
+        self.base_url = f"https://api.github.com/repos/{self.repo}/"
+        self.headers = {"Authorization": "Bearer " + token, **API_HEADERS}
 
     def request(self, method, path, **kwargs):
         from backend.core.telemetry import operation, request_id
 
         with operation("github"):
-            response = self.client.request(
-                method,
-                path,
-                headers={
-                    "X-Request-ID": request_id.get(),
-                    "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
-                },
-                **kwargs,
-            )
-        if response.is_error:
-            raise HTTPException(
-                502, f"GitHub API returned {response.status_code}: {response.json().get('message', 'request failed')}"
-            )
-        return response.json() if response.content else {}
+            try:
+                with httpx.Client(base_url=self.base_url, headers=self.headers, timeout=30) as session:
+                    response = session.request(
+                        method,
+                        self.base_url.rstrip("/") if not path else path,
+                        headers={
+                            "X-Request-ID": request_id.get(),
+                            "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
+                        },
+                        **kwargs,
+                    )
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "GitHub could not be reached; check network access") from exc
+            return checked(response)
 
     def runs(self):
         return self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]
@@ -64,7 +112,7 @@ class GitHubService:
             and run.get("head_branch") == "main"
             and run.get("conclusion") == "success"
             and run.get("name") == "NEXORA CI"
-            and run.get("head_repository", {}).get("full_name", "").lower() == self.repo.lower()
+            and (run.get("head_repository") or {}).get("full_name", "").lower() == self.repo.lower()
         )
         return {
             "run_id": run["id"],
@@ -108,12 +156,13 @@ class GitHubService:
         tree_sha = self.request("GET", f"git/commits/{base}")["tree"]["sha"]
         existing_tree = self.request("GET", f"git/trees/{tree_sha}", params={"recursive": 1})["tree"]
         is_platform = any(entry["path"] == "backend/main.py" for entry in existing_tree)
-        if is_platform:
+        if is_platform or self.external_repository:
             prefix = f"generated_projects/{project.name}/"
             files = {prefix + path: source for path, source in project.files.items()}
-            files[".nexora/project.json"] = json.dumps(
-                {"path": prefix.rstrip("/"), "project_name": project.name, "project_id": project.id}
-            )
+            if is_platform:
+                files[".nexora/project.json"] = json.dumps(
+                    {"path": prefix.rstrip("/"), "project_name": project.name, "project_id": project.id}
+                )
         else:
             files = dict(project.files)
             # Trusted infrastructure is copied only to standalone app repositories.

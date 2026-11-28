@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from sqlalchemy import select
-from datetime import datetime
 from backend.core.database import get_db
 from backend.core.security import admin
 from backend.api.projects import fetch
@@ -17,20 +16,50 @@ def runs(db: Session = Depends(get_db)):
     gh = GitHubService()
     normalized = []
     for run in gh.runs():
-        item = gh.normalize(run)
-        row = db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == str(run["id"])))
-        if row is None:
-            row = PipelineRun(github_run_id=str(run["id"]))
-            db.add(row)
-        row.commit_sha = item["commit_sha"]
-        row.image_reference = item["image_reference"] or ""
-        row.status = item["conclusion"] or item["status"]
-        row.started_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-        if run["status"] == "completed":
-            row.completed_at = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
-        normalized.append(item)
-    db.commit()
+        normalized.append(gh.normalize(run))
     return normalized
+
+
+@router.post("/api/pipelines/sync", dependencies=[Depends(admin)])
+def sync(db: Session = Depends(get_db)):
+    """Explicitly record GitHub runs; idempotent per GitHub run id, safe under concurrent calls."""
+    from datetime import datetime
+    from sqlalchemy.exc import IntegrityError
+
+    def stamp(value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+    gh = GitHubService()
+    created = updated = 0
+    for run in gh.runs():
+        item = gh.normalize(run)
+        values = {
+            "commit_sha": item["commit_sha"],
+            "image_reference": item["image_reference"] or "",
+            "status": item["conclusion"] or item["status"],
+            "started_at": stamp(run.get("created_at")),
+            "completed_at": stamp(run.get("updated_at")) if run.get("status") == "completed" else None,
+        }
+        key = str(run["id"])
+        for _ in range(2):
+            row = db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == key))
+            if row is None:
+                row = PipelineRun(github_run_id=key)
+                db.add(row)
+                created += 1
+            else:
+                updated += 1
+            for name, value in values.items():
+                if value is not None or name == "completed_at":
+                    setattr(row, name, value)
+            try:
+                db.commit()
+                break
+            except IntegrityError:
+                # Another request inserted the same run first; update its row instead.
+                db.rollback()
+                created -= 1
+    return {"created": created, "updated": updated}
 
 
 @router.get("/api/pipelines/{run_id}")
@@ -42,8 +71,11 @@ def run(run_id: int):
 def trigger(body: TriggerRequest, db: Session = Depends(get_db)):
     if body.project_id is not None:
         fetch(db, body.project_id)
-    gh = GitHubService()
-    gh.request("POST", f"actions/workflows/{body.workflow}/dispatches", json={"ref": "main"})
+    from backend.services.github_connections import project_service
+
+    gh = project_service(db, body.project_id) if body.project_id is not None else GitHubService()
+    branch = gh.request("GET", "").get("default_branch", "main")
+    gh.request("POST", f"actions/workflows/{body.workflow}/dispatches", json={"ref": branch})
     event = PipelineRun(project_id=body.project_id, status="dispatch_requested")
     db.add(event)
     db.commit()
@@ -57,7 +89,12 @@ def trigger(body: TriggerRequest, db: Session = Depends(get_db)):
 @router.post("/api/projects/{project_id}/publish", dependencies=[Depends(admin)], status_code=201)
 def publish(project_id: int, body: PublishRequest, db: Session = Depends(get_db)):
     project = fetch(db, project_id)
-    result = GitHubService().publish(project, body)
+    from backend.api.workflow import require_runtime
+
+    require_runtime(db, project)
+    from backend.services.github_connections import project_service
+
+    result = project_service(db, project_id).publish(project, body)
     project.repository_url = result["pull_request_url"]
     db.commit()
     return result

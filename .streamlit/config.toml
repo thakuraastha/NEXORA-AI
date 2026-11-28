@@ -1,15 +1,22 @@
 [theme]
-base = "light"
-primaryColor = "#7551e8"
-backgroundColor = "#f6f7fb"
-secondaryBackgroundColor = "#eef0f7"
-textColor = "#192337"
+base = "dark"
+primaryColor = "#D5B893"
+backgroundColor = "#0e1621"
+secondaryBackgroundColor = "#121e2e"
+textColor = "#cdd6e4"
 font = "sans-serif"
+borderColor = "#304055"
+codeBackgroundColor = "#0a0f18"
+dataframeHeaderBackgroundColor = "#25344F"
+chartCategoricalColors = ["#D5B893", "#a8bfd4", "#617891", "#4ec98f", "#d78a83", "#aa9bd1"]
 [theme.sidebar]
-backgroundColor = "#101827"
-secondaryBackgroundColor = "#1d293c"
-textColor = "#e3e8f3"
-primaryColor = "#bca7ff"
+backgroundColor = "#0a0f18"
+secondaryBackgroundColor = "#17253a"
+textColor = "#cdd6e4"
+primaryColor = "#D5B893"
 [server]
 address = "127.0.0.1"
 headless = true
+
+[browser]
+gatherUsageStats = false
