@@ -7,6 +7,57 @@ from backend.core.config import ROOT, settings
 from backend.core.security import content_hash
 
 
+API_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def checked(response):
+    if response.is_error:
+        try:
+            message = response.json().get("message", "request failed")
+        except (ValueError, AttributeError):
+            message = "request failed"
+        raise HTTPException(502, f"GitHub API returned {response.status_code}: {message}")
+    return response.json() if response.content else {}
+
+
+class GitHubAccountClient:
+    """Account-level calls (/user, /user/repos) made with one person's own token."""
+
+    def __init__(self, token):
+        self.headers = {"Authorization": "Bearer " + token, **API_HEADERS}
+
+    def request(self, method, path, **kwargs):
+        from backend.core.telemetry import operation
+
+        with operation("github"):
+            try:
+                with httpx.Client(base_url="https://api.github.com/", headers=self.headers, timeout=30) as session:
+                    response = session.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, "GitHub could not be reached; check the network and retry") from exc
+            return checked(response), response.headers
+
+    def user(self):
+        return self.request("GET", "user")
+
+    def repositories(self):
+        result, _ = self.request(
+            "GET",
+            "user/repos",
+            params={"per_page": 100, "sort": "updated", "affiliation": "owner,collaborator,organization_member"},
+        )
+        return result
+
+    def create_repository(self, name, private, description=""):
+        result, _ = self.request(
+            "POST",
+            "user/repos",
+            # auto_init creates the default branch, which review-branch publishing needs.
+            json={"name": name, "private": private, "description": description, "auto_init": True},
+        )
+        return result
+
+
 class GitHubService:
     def __init__(self, repository=None, token=None):
         cfg = settings()
@@ -24,11 +75,7 @@ class GitHubService:
         self.repo = repository or cfg.github_repository
         self.client = httpx.Client(
             base_url=f"https://api.github.com/repos/{self.repo}/",
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
+            headers={"Authorization": "Bearer " + token, **API_HEADERS},
             timeout=30,
         )
 
@@ -47,12 +94,7 @@ class GitHubService:
                 },
                 **kwargs,
             )
-            if response.is_error:
-                raise HTTPException(
-                    502,
-                    f"GitHub API returned {response.status_code}: {response.json().get('message', 'request failed')}",
-                )
-            return response.json() if response.content else {}
+            return checked(response)
 
     def runs(self):
         return self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]

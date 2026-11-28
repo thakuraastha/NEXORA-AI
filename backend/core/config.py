@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_auth_mode: str = "token"
     github_repository: str = ""
+    # Used for personal GitHub account tokens only when no Kubernetes credential
+    # Secret is reachable (plain local uvicorn runs). Same trust level as .env.
+    github_credentials_file: str = str(ROOT / "data/github-credentials.json")
     ollama_url: str = "http://localhost:11434"
     ollama_num_thread: int = 1
     ollama_num_ctx: int = 4096

@@ -1,15 +1,28 @@
-"""Repository-scoped connections. PATs stay in a named Kubernetes Secret, not SQLite."""
+"""Repository connections and personal GitHub accounts.
+
+Tokens never live in SQLite. Inside Kubernetes (or with KUBE_WRITE_CONFIG) they are
+stored in the named ``nexora-github-connections`` Secret. In a plain local run they
+fall back to an owner-only (0600) JSON file under ``data/``, the same trust level as
+the repository-root ``.env`` that already holds the workspace token.
+"""
 
 import base64
+import hashlib
+import json
+import os
 import re
+import threading
+from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import HTTPException
 from kubernetes import client, config
 from backend.core.config import settings
 from backend.services.github_service import GitHubService
-from backend.models.tables import GitHubConnection, ProjectGitHubBinding
+from backend.models.tables import GitHubAccount, GitHubConnection, ProjectGitHubBinding
 
 SECRET_NAME = "nexora-github-connections"
+ACCOUNT_PREFIX = "account:"
+_file_lock = threading.Lock()
 
 
 def repository_name(value):
@@ -34,9 +47,11 @@ def repository_name(value):
     return value
 
 
-def credential_api():
-    import os
+def kubernetes_store_available():
+    return bool(os.getenv("KUBERNETES_SERVICE_HOST") or settings().kube_write_config)
 
+
+def credential_api():
     if os.getenv("KUBERNETES_SERVICE_HOST"):
         config.load_incluster_config()
         api = client.ApiClient()
@@ -47,13 +62,41 @@ def credential_api():
     return client.CoreV1Api(api)
 
 
-def save_token(identifier, token):
+def _read_file_store():
+    path = Path(settings().github_credentials_file)
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, "Local GitHub credential file is unreadable; reconnect the account") from exc
+
+
+def _write_file_store(values):
+    path = Path(settings().github_credentials_file)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(values, handle)
+    os.replace(temporary, path)
+    os.chmod(path, 0o600)
+
+
+def _update_file_store(identifier, token):
+    with _file_lock:
+        values = _read_file_store()
+        if token is None:
+            values.pop(identifier, None)
+        else:
+            values[identifier] = token
+        _write_file_store(values)
+
+
+def _patch_secret(identifier, value):
     try:
         credential_api().patch_namespaced_secret(
-            SECRET_NAME,
-            settings().kube_namespace,
-            {"data": {identifier: base64.b64encode(token.encode()).decode()}},
-            _request_timeout=10,
+            SECRET_NAME, settings().kube_namespace, {"data": {identifier: value}}, _request_timeout=10
         )
     except HTTPException:
         raise
@@ -63,7 +106,25 @@ def save_token(identifier, token):
         ) from exc
 
 
+def save_token(identifier, token):
+    if not kubernetes_store_available():
+        return _update_file_store(identifier, token)
+    _patch_secret(identifier, base64.b64encode(token.encode()).decode())
+
+
+def delete_token(identifier):
+    if not kubernetes_store_available():
+        return _update_file_store(identifier, None)
+    # A null value in a merge patch removes only this key from the shared Secret.
+    _patch_secret(identifier, None)
+
+
 def read_token(identifier):
+    if not kubernetes_store_available():
+        token = _read_file_store().get(identifier)
+        if not token:
+            raise HTTPException(503, "GitHub credential unavailable; reconnect this repository or account")
+        return token
     try:
         secret = credential_api().read_namespaced_secret(SECRET_NAME, settings().kube_namespace, _request_timeout=10)
         return base64.b64decode(secret.data[identifier]).decode()
@@ -73,17 +134,49 @@ def read_token(identifier):
         raise HTTPException(503, "GitHub credential unavailable; reconnect this repository") from exc
 
 
-def connection(db, identifier):
+def account_id(owner):
+    return hashlib.sha256(("github-account:" + owner).encode()).hexdigest()[:32]
+
+
+def owner_account(db, owner):
+    return db.get(GitHubAccount, account_id(owner))
+
+
+def account_token(db, owner):
+    account = owner_account(db, owner)
+    if not account:
+        raise HTTPException(409, "Connect your GitHub account first")
+    return read_token(account.id)
+
+
+def connection_token(db, row):
+    if row.credential_ref == "workspace":
+        return None
+    if row.credential_ref.startswith(ACCOUNT_PREFIX):
+        account = db.get(GitHubAccount, row.credential_ref.removeprefix(ACCOUNT_PREFIX))
+        if not account:
+            raise HTTPException(
+                409, "This repository was connected through a GitHub account that is now disconnected; reconnect it"
+            )
+        return read_token(account.id)
+    return read_token(row.credential_ref)
+
+
+def visible(row, actor, role):
+    """Connections are private to their creator; operators and legacy unowned rows stay visible."""
+    return not row.created_by or row.created_by == actor or role == "operator"
+
+
+def connection(db, identifier, actor=None, role=None):
     row = db.get(GitHubConnection, identifier)
-    if not row:
+    if not row or (actor is not None and not visible(row, actor, role)):
         raise HTTPException(404, "GitHub connection not found")
     return row
 
 
 def service(db, identifier):
     row = connection(db, identifier)
-    token = None if row.credential_ref == "workspace" else read_token(row.credential_ref)
-    return GitHubService(repository=row.repository, token=token)
+    return GitHubService(repository=row.repository, token=connection_token(db, row))
 
 
 def project_service(db, project_id):
@@ -104,5 +197,13 @@ def public_connection(row):
         "account": row.account,
         "permissions": row.permissions,
         "created_at": row.created_at,
-        "credential": "workspace credential" if row.credential_ref == "workspace" else "Kubernetes Secret",
+        "credential": credential_label(row),
     }
+
+
+def credential_label(row):
+    if row.credential_ref == "workspace":
+        return "workspace credential"
+    if row.credential_ref.startswith(ACCOUNT_PREFIX):
+        return "your GitHub account"
+    return "repository token"

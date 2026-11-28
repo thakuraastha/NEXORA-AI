@@ -205,6 +205,21 @@ class GitHubConnection(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class GitHubAccount(Base):
+    """One personal GitHub account per NEXORA user. The token itself never lives in SQLite."""
+
+    __tablename__ = "github_accounts"
+    # Deterministic per owner, so reconnecting revives connections made through this account.
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(100), unique=True)
+    login: Mapped[str] = mapped_column(String(100))
+    name: Mapped[str] = mapped_column(String(200), default="")
+    html_url: Mapped[str] = mapped_column(String(300))
+    avatar_url: Mapped[str] = mapped_column(String(300), default="")
+    scopes: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
 class ProjectGitHubBinding(Base):
     __tablename__ = "project_github_bindings"
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), primary_key=True)

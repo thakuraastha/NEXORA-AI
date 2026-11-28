@@ -125,6 +125,24 @@ The sidebar groups pages into Workspace, Delivery, and Insights. Home provides a
 
 `POST /api/generate` accepts an optional `model` name. Explicit choices must match the backend's current local model catalog and apply only to that request; they never overwrite the workspace default. The response includes `provider` and `model_used`. Model generation requires a matching `plan_id` from `POST /api/generation-plans` and `scope_approved=true`; optional additions require their stored IDs. The durable UI uses `/api/generation-jobs`. Unchanged trusted starter mode has a separate fast path and does not claim custom prompt implementation.
 
+## Link your GitHub account
+Each NEXORA user can link their own GitHub account instead of sharing the workspace `GITHUB_TOKEN`. Open **GitHub workspace** (or the sidebar link **Connect your GitHub account**), enter the workspace token, then paste a GitHub personal access token: fine-grained with Contents and Pull requests read/write (add Workflows to publish CI files), or classic with the `repo` scope. NEXORA verifies it with `GET /user`, shows `Connected as @login` with a profile link, and lets you:
+
+- **Load my repositories**, pick one and **Connect this repository**. It then appears under *Connected repository* and can be bound to a generated project's source PR.
+- **Create a new GitHub repository**. It is created with `auto_init`, so `main` exists immediately, and is connected automatically.
+- **Disconnect GitHub account**. This deletes the stored token. Repositories connected through it stay listed and work again after you relink.
+
+The token is never stored in SQLite or returned by the API. Inside Kubernetes it is stored in the `nexora-github-connections` Secret. In a plain local `uvicorn` run it is stored in `data/github-credentials.json` with mode 0600 (override with `GITHUB_CREDENTIALS_FILE`), the same trust level as `.env`. Accounts and repository connections are private to the user who created them; operators can see all connections. API: `GET/POST/DELETE /api/github/account`, `GET/POST /api/github/account/repositories`, `POST /api/github/account/repositories/connect`.
+
+### Working on a connected repository
+Pick a connected repository and click **Load repository snapshot**. This pins an exact commit. Three tabs then cover the developer workflow; nothing reaches GitHub until you approve an exact diff.
+
+- **Understand code.** **Show file outline** lists classes, functions and methods with line ranges, signatures, FastAPI routes, docstrings and the calls each one makes. It needs no model; Python is parsed with `ast` and never imported or executed, and other languages are scanned for definition keywords. **Ask local AI about this file** answers a question about the file using its source and outline. The answer is read-only, and long files are truncated with a notice.
+- **Make changes.** Edit, add or delete files (the AI suggestion helper is available while editing). Every staged change becomes one proposal. **Prepare exact diff for review** shows added, modified and deleted counts plus the unified diff. Approval creates a new branch and pull request; it never merges. The backend rejects deleting missing files, adding over a directory, Python that does not compile, `.env` and `.github/workflows/` files, and added credentials.
+- **Dead code.** The dead-code review opens with this repository preselected. You scan it, confirm candidates, and get a deterministic removal patch, which is checked by syntax, ruff, format and bandit. An approved patch is published as a pull request. Scans can only use repository connections you can see.
+
+API: `GET /api/repositories/connections/{id}/outline`, `POST …/explain`, and `POST …/changes`, where in `files` a `null` value deletes a path.
+
 ## GitHub CI/CD configuration
 1. Create/choose an initialized repository with default branch `main`. In the platform repository, publishing adds app files under `generated_projects/<name>/` and a reviewed `.nexora/project.json` selector; platform source and workflows are preserved. In a standalone initialized app repository, publishing adds app files and trusted infrastructure at its root.
 2. Set `GITHUB_REPOSITORY` and a suitably scoped `GITHUB_TOKEN` in `.env`. Restart the backend after changes. Alternatively set `GITHUB_AUTH_MODE=cli` to explicitly use the existing `gh auth login` session; no credential is copied to source files. This workspace is configured in CLI mode for `thakuraastha/NEXORA-AI`. Docker images should use a scoped token instead because the GitHub CLI is not installed in the backend image.
