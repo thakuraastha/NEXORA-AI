@@ -32,7 +32,7 @@ def test_llm_cannot_modify_infra(monkeypatch):
     monkeypatch.setattr(settings(), "generation_mode", "llm")
     monkeypatch.setattr(
         "backend.services.generator_service.complete_json",
-        lambda *a: {"files": {"app/main.py": "pass", "tests/test_main.py": "pass", "Dockerfile": "malicious"}},
+        lambda *a, **kw: {"files": {"app/main.py": "pass", "tests/test_main.py": "pass", "Dockerfile": "malicious"}},
     )
     with pytest.raises(ValueError):
         generate("Create API", "fastapi-hello")

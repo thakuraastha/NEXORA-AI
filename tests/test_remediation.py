@@ -613,3 +613,33 @@ def test_looping_model_is_retried_once_with_light_sampling(monkeypatch):
     assert llm_service.complete_json("Build", {"x": 1}, {"type": "object"}) == {"ok": True}
     assert [b["temperature"] for b in builds] == [0, 0.3]
     assert builds[0]["repeat_penalty"] is None and builds[1]["repeat_penalty"] == 1.1
+
+
+
+def test_syntax_feedback_names_the_line_and_code():
+    from backend.services.generator_service import validate_files
+
+    source = "from fastapi import Path\n\ndef update(item_id: int = Path(...), item: dict):\n    return item\n"
+    with pytest.raises(ValueError) as error:
+        validate_files({"app/main.py": source})
+    message = str(error.value)
+    assert "app/main.py line 3" in message and "Offending code: def update(" in message
+
+
+def test_generation_repairs_use_recovery_sampling(monkeypatch):
+    from backend.core.config import settings
+    from backend.services import generator_service
+
+    monkeypatch.setattr(settings(), "generation_mode", "llm")
+    generator_service._cache.clear()
+    seen = []
+
+    def model(instruction, data, *args, **kwargs):
+        seen.append((data.get("validation_feedback") is not None, kwargs.get("recovery")))
+        return {"files": {"app/main.py": "def broken(:\n    pass\n", "tests/test_main.py": "def test_x():\n    assert True\n"}}
+
+    monkeypatch.setattr(generator_service, "complete_json", lambda i, d, *a, **kw: {"source": model(i, d, *a, **kw)["files"].get(d["target_path"], "")})
+    with pytest.raises(ValueError):
+        generator_service.generate("A greeting API please", "fastapi-hello")
+    # Only the very first request is deterministic; every retry or repair uses recovery sampling.
+    assert seen[0] == (False, False) and len(seen) == 6 and all(item == (True, True) for item in seen[1:])

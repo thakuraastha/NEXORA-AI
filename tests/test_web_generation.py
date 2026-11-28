@@ -5,6 +5,7 @@ from backend.services.project_context import starter_files, routes
 from backend.services.web_contract import validate_web
 from backend.services.generator_service import generate, validate_routing_contract
 from backend.core.config import settings
+from tests.staged_model import staged
 
 
 def test_browser_starter_has_connected_full_project():
@@ -37,7 +38,7 @@ def test_custom_browser_generation_requires_actual_frontend(monkeypatch):
     base = starter_files("fastapi-web")
     monkeypatch.setattr(
         "backend.services.generator_service.complete_json",
-        lambda *a, **kw: {"files": {p: base[p] for p in ["app/main.py", "tests/test_main.py"]}},
+        staged(lambda *a, **kw: {"files": {p: base[p] for p in ["app/main.py", "tests/test_main.py"]}}),
     )
     with pytest.raises(ValueError, match="browser files"):
         generate("Build a browser timer with pause and reset", "fastapi-web")
@@ -58,19 +59,20 @@ def test_model_repair_cannot_change_scope_or_trusted_dependencies(monkeypatch):
 
     def model(instruction, data, *args, **kwargs):
         calls.append(data)
-        return (
-            {"files": {**good, "requirements.txt": "unapproved-dependency==1.0"}}
-            if len(calls) == 1
-            else {"files": good}
-        )
+        # The model can only answer for the file it is asked for; it is never asked
+        # for requirements.txt. A broken first app/main.py triggers a per-file repair.
+        if data["target_path"] == "app/main.py" and len(calls) == 1:
+            return {"source": "def broken("}
+        return {"source": good[data["target_path"]]}
 
     monkeypatch.setattr("backend.services.generator_service.complete_json", model)
     result = generate("Controlled bounded browser repair test", "fastapi-web")
-    assert len(calls) == 2 and "requirements.txt" in calls[1]["validation_feedback"]
+    assert {c["target_path"] for c in calls} == set(names)
+    assert calls[1]["target_path"] == "app/main.py" and "app/main.py line 1" in calls[1]["validation_feedback"]
     assert calls[0]["request"] == calls[1]["request"]
     assert calls[0]["approved_scope"] == calls[1]["approved_scope"]
     assert result["files"]["requirements.txt"] == base["requirements.txt"]
-    assert result["timing"]["admission_attempts"] == 2
+    assert result["timing"]["admission_attempts"] == 1
 
 
 def test_model_repair_remains_bounded_and_keeps_admission_gate(monkeypatch):
@@ -81,10 +83,11 @@ def test_model_repair_remains_bounded_and_keeps_admission_gate(monkeypatch):
         calls.append(True)
         return {"files": {"app/main.py": "def broken("}}
 
-    monkeypatch.setattr("backend.services.generator_service.complete_json", model)
+    monkeypatch.setattr("backend.services.generator_service.complete_json", staged(model))
     with pytest.raises(ValueError):
         generate("Controlled invalid browser repair test", "fastapi-web")
-    assert len(calls) == 2
+    # Three bounded attempts, each allowing one targeted retry of the failing file.
+    assert len(calls) == 6
 
 
 def test_static_checks_do_not_require_a_writable_ruff_cache(tmp_path, monkeypatch):
@@ -109,7 +112,7 @@ def test_inference_keeps_scope_but_bounds_duplicate_source_context(monkeypatch):
         seen.append(data)
         return {"files": base}
 
-    monkeypatch.setattr("backend.services.generator_service.complete_json", model)
+    monkeypatch.setattr("backend.services.generator_service.complete_json", staged(model))
     scope = {
         "features": [{"id": "browser", "description": "Trusted browser greeting", "routes": routes(base)}],
         "limitations": [],

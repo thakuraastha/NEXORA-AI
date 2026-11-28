@@ -75,7 +75,7 @@ class OutputTruncated(ValueError):
     pass
 
 
-def complete_json(instruction, data, schema=None, model_name=None, output_tokens=None):
+def complete_json(instruction, data, schema=None, model_name=None, output_tokens=None, recovery=False):
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.messages import SystemMessage
     from langchain_ollama import ChatOllama
@@ -127,7 +127,7 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
     payload = {"data": json.dumps(redact_tree(data))}
     with operation("ollama_generation", model_name or cfg.ollama_model):
         try:
-            response = (prompt_for(instruction) | build(schema or "json")).invoke(payload)
+            response = (prompt_for(instruction) | build(schema or "json", recovery=recovery)).invoke(payload)
         except Exception as exc:
             if model_looped(exc):
                 response = (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
