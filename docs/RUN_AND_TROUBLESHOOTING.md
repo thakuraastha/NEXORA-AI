@@ -20,8 +20,11 @@ The VM has **6 vCPUs, 10 GiB RAM and a 60 GiB disk** (raised on 28 Nov 2026 from
 with the 3B model loaded, 6 GiB left about 300 MB free and VM-wide out-of-memory kills hit Ollama).
 Ollama has a **4 CPU / 6 GiB** limit (6 GiB absorbs a brief overlap of two 3B runners) and NEXORA sends `OLLAMA_NUM_THREAD=4`, with
 one loaded model, one concurrent inference and one generation thread. Application
-calls use an 8192-token context (4096 output tokens) and a 60-second model keep-alive.
-Ollama is pinned to stable 0.40.19.
+AI requests go to the Mac's Ollama by default (`host.lima.internal:11434`, forwarded by Lima to
+the Mac's loopback; `brew services` keeps it running, upgrade with `brew upgrade ollama`) using
+`qwen2.5-coder:7b` at a 16384-token context. The in-cluster Ollama described here is the
+alternative runtime: an 8192-token context (4096 output tokens) and a 60-second model keep-alive,
+pinned to stable 0.40.19.
 
 **AppArmor profile.** In this VM (Ubuntu 26.04, AppArmor 5.0.2) container processes run
 under the stacked label `<profile>//&unconfined` because `allowPrivilegeEscalation: false`
