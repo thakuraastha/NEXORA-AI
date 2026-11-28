@@ -16,12 +16,17 @@ to run this installation.
 | AI on demand | Light mode plus one Ollama server/model | Custom generation or developer chat |
 | Fully stopped | The NEXORA VM and its owned port forwards are stopped | Finished working; reclaim VM resources |
 
-The VM is capped at **2 CPUs and 6 GiB RAM**. Ollama has a **1 CPU / 4 GiB** limit,
+The VM has **6 vCPUs, 10 GiB RAM and a 60 GiB disk** (raised on 28 Nov 2026 from 2 vCPUs / 6 GiB:
+with the 3B model loaded, 6 GiB left about 300 MB free and VM-wide out-of-memory kills hit Ollama).
+Ollama has a **4 CPU / 4 GiB** limit and NEXORA sends `OLLAMA_NUM_THREAD=4`, with
 one loaded model, one concurrent inference and one generation thread. Application
 calls use a 4096-token context and a 60-second model keep-alive. A model can remain
 loaded briefly after a call; **Pause local models** stops the server and releases
 its process memory. Model files remain on the PVC. A container memory limit is a
 ceiling, not a reservation, and macOS swap may remain allocated after memory is freed.
+On a 16 GB Mac, quit Docker Desktop while the workspace runs: its VM can claim up to its
+own memory limit (7.8 GiB here) on top of this 10 GiB VM. To resize the VM: stop the
+workspace, run `limactl edit nexora-k8s --cpus 6 --memory 10`, then start it again.
 
 Unused ablation fixture Deployments are scaled to zero. Do not run image builds,
 model benchmarks, fault experiments and custom generation together on this Mac.
@@ -121,7 +126,7 @@ NEXORA reads Code Llama's metadata and caps its context at about 4,096 tokens wi
 `OLLAMA_KV_CACHE_MB=2048`; at 16,384 tokens its KV cache alone would need about 8 GB.
 
 Downloading does not load the weights into memory. The light profile keeps the
-Ollama container limited to 4 GiB inside a 6 GiB VM. A 7B inference session may
+Ollama container limited to 4 GiB inside a 10 GiB VM. A 7B inference session may
 need more memory than that profile provides; if Ollama reports insufficient
 memory, use a smaller installed model or intentionally provision a larger runtime
 before inference. Do not repeatedly retry a memory-bound generation. Saved

@@ -524,3 +524,40 @@ def test_generation_worker_lock_is_per_database(monkeypatch, tmp_path):
     monkeypatch.setattr(database, "engine", create_engine(f"sqlite:///{tmp_path}/two.db"))
     second = job_service.worker_lock_path()
     assert first == tmp_path / "one.db.worker.lock" and second == tmp_path / "two.db.worker.lock"
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (RuntimeError("prediction aborted, token repeat limit reached (status code: -1)"), "stuck repeating"),
+        (TimeoutError("timed out"), "OLLAMA_TIMEOUT_SECONDS"),
+        (ConnectionError("connection refused"), "Start local models"),
+        (KeyError("files"), "Generation failed (KeyError)"),
+        (__import__("fastapi").HTTPException(422, "Generated routes do not match the approved scope; AI service unavailable"), "Generated routes do not match"),
+        (RuntimeError("upstream unavailable"), "Generation failed (RuntimeError)"),
+        (ValueError("token=ghp_" + "a" * 36 + " invalid"), "[REDACTED]"),
+    ],
+)
+def test_failed_generation_jobs_explain_the_cause(error, expected):
+    from backend.services.job_service import failure_message
+
+    message = failure_message(error)
+    assert expected in message and "ghp_" not in message
+
+
+def test_looping_model_is_reported_as_a_model_outcome_not_an_outage(client, monkeypatch):
+    from backend.api import generator
+
+    def looping(*args, **kwargs):
+        raise RuntimeError("prediction aborted, token repeat limit reached (status code: -1)")
+
+    monkeypatch.setattr(generator, "generate", looping)
+    from backend.core.config import settings
+
+    monkeypatch.setattr(settings(), "generation_mode", "template")
+    response = client.post(
+        "/api/generate",
+        json={"project_name": "loop-demo", "prompt": "A task API with create and list", "template": "fastapi-tasks"},
+        headers={"Authorization": "Bearer test-secret"},
+    )
+    assert response.status_code == 422 and "stuck repeating" in response.json()["detail"]
