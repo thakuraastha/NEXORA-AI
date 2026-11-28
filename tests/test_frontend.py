@@ -339,6 +339,8 @@ def test_ci_details_and_authorization(ui):
     view = page("4_CI_CD.py")
     assert button(view, "Dispatch CI on the default branch").disabled
     button(view, "Load / refresh project release evidence").click().run()
+    stages = [item.value for item in view.markdown]
+    assert any(text.startswith("CI · ") for text in stages) and not any(text.startswith("Ci · ") for text in stages)
     button(view, "Read actual job results").click().run()
     assert any("jobs" in json.loads(item.value) for item in view.json)
     field(view, "Workspace token").input("test-secret").run()
