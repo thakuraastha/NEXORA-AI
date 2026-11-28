@@ -1,6 +1,6 @@
 # NEXORA AI — Remediation Report
 
-Branch `fix/kubernetes-verified-workflow`, working tree on 28 Nov 2026 (base commit `fa02b84`). Nothing in this report has been committed, pushed or deployed.
+Branch `fix/kubernetes-verified-workflow`, working tree on 28 Nov 2026 (base commit `f429f90`). Nothing in this report has been committed, pushed or deployed.
 
 ## A. Executive summary
 
@@ -15,7 +15,7 @@ The audit found problems in seven areas:
 
 The work was done in two passes:
 
-1. **Earlier pass, uncommitted, author not recorded.** It was present when this session started; its files were modified between 15:29 and 16:36 IST, after commit `fa02b84`. It covered most of phases 1, 2, 4, 7, 8, 9, 10, 11 and 14. Every one of its changes was re-checked here, not assumed.
+1. **Earlier pass, uncommitted, author not recorded.** It was present when this session started; its files were modified between 15:29 and 16:36 IST, after commit `f429f90`. It covered most of phases 1, 2, 4, 7, 8, 9, 10, 11 and 14. Every one of its changes was re-checked here, not assumed.
 2. **This session.** It verified those changes, filled the remaining gaps and fixed six new issues found during verification (N1–N6 below).
 
 Current status:
@@ -256,7 +256,7 @@ Standalone release with verified recovery:
 
 ## J. Remaining manual actions
 
-Done since the first version of this report: the platform image is rebuilt and running in the cluster (`e999fa3`), non-root Ollama is confirmed, and CI is green on the pull request. See section K.
+Done since the first version of this report: the platform image is rebuilt and running in the cluster (`f6b3bd4`), non-root Ollama is confirmed, and CI is green on the pull request. See section K.
 
 1. **Credential rotation:** if the token-like `GITHUB_TOKEN` value that was once in the working-tree `.env.example` was a real token, revoke it on GitHub. It never reached git history.
 2. **AppArmor:** fixed with the `nexora-workload` Localhost profile (see K). Monitoring components (Grafana plugins, config reloader) still log harmless `SIGURG` denials under the default profile; they are outside NEXORA's manifests.
@@ -275,7 +275,7 @@ Done since the first version of this report: the platform image is rebuilt and r
 ## K. Live validation (28 Nov 2026)
 
 **Rollout:**
-- Image `localhost/nexora-platform:e999fa3` was built from the pushed commit, imported into K3s containerd and rolled out to `nexora-backend` and `nexora-frontend` with automatic undo on failure. The first attempt referenced an unregistered digest and was rolled back automatically, so the second used the commit tag.
+- Image `localhost/nexora-platform:f6b3bd4` was built from the pushed commit, imported into K3s containerd and rolled out to `nexora-backend` and `nexora-frontend` with automatic undo on failure. The first attempt referenced an unregistered digest and was rolled back automatically, so the second used the commit tag.
 - Before rolling out, the live database was backed up (`data/backups/pre-remediation-rollout-20261128T132024Z.sqlite`, 0600, SHA-256 matches the in-cluster copy, integrity ok).
 - The database was already at migration `0001`; every table's row count is unchanged.
 
@@ -291,7 +291,7 @@ Done since the first version of this report: the platform image is rebuilt and r
 | In-cluster runtime validation (`fastapi-hello`, `fastapi-web`, `fastapi-tasks`) | passed, about 5–7 s each (N1 fixed live) |
 | Non-root Ollama (uid 10001, `restricted` namespace) | serves all 5 models from the existing volume |
 | Release stage wording | "not started · publish a GitHub pull request to run CI" |
-| CI on the pull request (`902d77e`) | verify, 4 platform image scans, secret scan: all success |
+| CI on the pull request (`4bcae8d`) | verify, 4 platform image scans, secret scan: all success |
 
 **Deploy and rollback:** run live on a disposable clone of `nexora-app` through `rollback_service`:
 
@@ -341,7 +341,7 @@ The backend image idles at 103 MiB; the in-cluster backend uses about 120 MiB.
 - **VM:** `~/.lima/nexora-k8s/lima.yaml` went from 2 vCPUs / 6 GiB to **6 vCPUs / 10 GiB**; the disk was already 60 GiB. Stop, edit and start took about 30 s, and the previous files are kept in the session scratchpad.
 - **Ollama:** limits are now **4 CPUs / 6 GiB** with `OLLAMA_NUM_THREAD=4`. The extra 2 GiB of memory was my addition, made after measuring a 4 GiB OOM.
 - **Keep-alive:** `OLLAMA_KEEP_ALIVE=24h` for both the server and the backend.
-- **Cluster build:** `localhost/nexora-platform:1383777`.
+- **Cluster build:** `localhost/nexora-platform:03a4cde`.
 
 **Memory with the 3B model loaded:**
 
@@ -459,7 +459,7 @@ The two browser apps in the final run needed 2 and 3 attempts. The samples are s
 
 **Browser apps don't meet the 1-minute goal.** One generated in 75 s. A typical browser app takes about 2 minutes, because three files are generated in sequence at about 24 tokens/s. A larger or faster model, or GPU inference, is needed to make it consistent.
 
-**Final platform check (commit 6f7f68b):**
+**Final platform check (commit cedc04c):**
 
 | Check | Result |
 |---|---|

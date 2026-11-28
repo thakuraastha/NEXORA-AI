@@ -31,7 +31,7 @@ NEXORA runs on Google Cloud. Every push to `main` on GitHub builds and deploys i
 
 | Check | Result |
 |---|---|
-| GitHub-triggered deploys | `b102aaa` (manual run) and `165f654` (started by the push to `main`): build, push and deploy all succeeded; the first took 9 minutes |
+| GitHub-triggered deploys | `215610a` (manual run) and `18605b1` (started by the push to `main`): build, push and deploy all succeeded; the first took 9 minutes |
 | Pods | 13 running across `nexora`, `monitoring` and `kube-system` |
 | Studio and Grafana | 200 through the IAP tunnels; Studio pages load without exceptions |
 | Prometheus | 14 of 14 targets up |
