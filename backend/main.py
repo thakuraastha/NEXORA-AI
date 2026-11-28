@@ -35,6 +35,11 @@ async def lifespan(app):
         from backend.core.database import SessionLocal
 
         recover_scans(SessionLocal)
+        import threading
+        from backend.services.rag_service import warm_retrieval
+
+        # First diagnosis after a restart would otherwise pay ~20 s to load embeddings.
+        threading.Thread(target=warm_retrieval, daemon=True, name="nexora-rag-warmup").start()
     from backend.core.metrics_bridge import start_bridge
 
     bridge = start_bridge() if get_db not in app.dependency_overrides else None

@@ -36,6 +36,19 @@ MAX_EVIDENCE_LINES = 400
 DIAGNOSIS_OUTPUT_TOKENS = 2048
 
 
+def warm_retrieval():
+    """Load the embedding model and runbook index once, off the request path."""
+    import logging
+
+    try:
+        from rag.retriever import store
+
+        store().similarity_search("CrashLoopBackOff ModuleNotFoundError", k=1)
+        logging.getLogger("nexora.rag").info("Retrieval warmed up")
+    except Exception as exc:  # the first diagnosis will load it instead
+        logging.getLogger("nexora.rag").info("Retrieval warm-up skipped: %s", type(exc).__name__)
+
+
 def signal_blocks(lines):
     """Index groups for failure evidence; a Python traceback stays together with its exception line."""
     blocks, i = [], 0
