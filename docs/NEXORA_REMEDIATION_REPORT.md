@@ -19,7 +19,7 @@ The work was done in two passes:
 2. **This session.** It verified those changes, filled the remaining gaps and fixed six new issues found during verification (N1–N6 below).
 
 Current status:
-- 249 unit tests pass and 12 are deselected as integration tests.
+- 257 unit tests pass and 12 are deselected as integration tests.
 - Ruff is clean.
 - Bandit reports the same 7 medium-severity findings as `HEAD`, none new, and the two checked are false positives.
 - 10 integration tests passed against the live K3s cluster; 2 were skipped because they need Docker or GitHub opt-in.
@@ -132,7 +132,7 @@ Statuses: **Fixed and verified** · **Fixed but requires live validation** · **
 | Command | Result |
 |---|---|
 | `.venv/bin/pytest -q` (baseline at session start) | 225 passed, 12 deselected |
-| `.venv/bin/pytest -q` (final) | **249 passed, 12 deselected** |
+| `.venv/bin/pytest -q` (final) | **257 passed, 12 deselected** |
 | `.venv/bin/ruff check .` | All checks passed |
 | `.venv/bin/bandit -q -r backend scripts rag -ll` | 7 medium / 0 high, identical to `HEAD`. Two inspected (`preflight_service` "requests" is a variable; the `/tmp` mount is pod-scoped) are false positives |
 | `pytest -m integration` with `KUBE_READ_CONFIG`/`VALIDATION_KUBECONFIG=data/k3s-kubeconfig`, the cluster `VALIDATION_IMAGE` and `NEXORA_KUBE_TEST=1` | First run: 9 failed (stale `.env` endpoint), then 4–5 failed (N1). **After the N1 fix: 10 passed, 2 skipped** (Docker daemon test, GitHub runs test) |
@@ -256,13 +256,84 @@ Standalone release with verified recovery:
 
 ## J. Remaining manual actions
 
+Done since the first version of this report: the platform image is rebuilt and running in the cluster (`e999fa3`), non-root Ollama is confirmed, and CI is green on the pull request. See section K.
+
 1. **Credential rotation:** if the token-like `GITHUB_TOKEN` value that was once in the working-tree `.env.example` was a real token, revoke it on GitHub. It never reached git history.
-2. **Rebuild and redeploy the platform image** (`kubernetes/platform/Containerfile`). The running backend still has the N1 validation failure and none of these fixes; its first start will run the schema migration with a backup.
-3. **Non-root Ollama:** after `models-on`, confirm the pod starts and can read and pull models on the existing PVC. Model files written earlier by root may need an ownership fix, which an operator must do; the namespace policy must not be relaxed.
-4. **CI:** push a branch and confirm the `verify`, `platform-security`, `secrets` and `publish` jobs (needs your approval to push).
-5. **Local `.env`:** point `KUBE_READ_CONFIG`/`KUBE_WRITE_CONFIG` at scoped K3s kubeconfigs. Regenerate them with `NEXORA_ADMIN_KUBECONFIG=data/k3s-kubeconfig scripts/kubeconfigs.sh`.
-6. **Test servers from the GitHub-account session** (ports 8010 and 8511): disconnect the GitHub account in that UI before stopping them, and close test PRs #1 and #2 and delete `nexora-account-live-test` on GitHub.
-7. **Optional:**
+2. **In-cluster AI capacity (decision needed):** the 6 GiB Lima VM has about 300 MB free while `qwen2.5-coder:3b` is loaded. Any other allocation (a backend restart, validation Jobs) can trigger a VM-wide OOM that kills Ollama. Options:
+   - raise the VM to 8 GiB (`limactl edit nexora-k8s`, VM restart);
+   - use `qwen2.5-coder:1.5b` in the cluster;
+   - point `OLLAMA_URL` at the Mac's Ollama, which is about 19 tokens/s versus 1 CPU in the VM.
+3. **Project 15's stored "Runtime validation: failed"** dates from the old image's cleanup bug. Re-run **Validate runnable project** in Code review (needs the workspace token) to replace it.
+4. **Optional cleanup** (blocked by the session's permission policy, harmless):
+   - `kubectl --kubeconfig=data/k3s-kubeconfig -n monitoring delete pod nexora-monitoring-kube-state-metrics-698bbf7466-fvsjz`
+   - delete old failed Jobs in `nexora-validation`.
+5. **Local `.env`:** `KUBE_READ_CONFIG`/`KUBE_WRITE_CONFIG` point at kubeconfigs minted for the old Minikube endpoint. Regenerate them with `NEXORA_ADMIN_KUBECONFIG=data/k3s-kubeconfig scripts/kubeconfigs.sh`.
+6. **Host Ollama** is v0.32.15 (cluster v0.40.18). NEXORA now falls back when the schema grammar is unsupported, but upgrading the host Ollama restores grammar-constrained output.
+7. **Test servers from the GitHub-account session** (ports 8010 and 8511): disconnect the GitHub account in that UI before stopping them, and close test PRs #1 and #2 and delete `nexora-account-live-test` on GitHub.
+8. **Optional:**
    - evaluate `BAAI/bge-small-en-v1.5` (needs a model download);
-   - measure RAM and CPU during a Qwen 7B generation;
-   - recreate the existing previews (`project-14/15-preview`) to drop them to one replica.
+   - recreate `project-14/15-preview` to drop them to one replica;
+   - `nexora-app` also runs 2 replicas of an in-memory starter.
+
+## K. Live validation (28 Nov 2026)
+
+**Rollout:**
+- Image `localhost/nexora-platform:e999fa3` was built from the pushed commit, imported into K3s containerd and rolled out to `nexora-backend` and `nexora-frontend` with automatic undo on failure. The first attempt referenced an unregistered digest and was rolled back automatically, so the second used the commit tag.
+- Before rolling out, the live database was backed up (`data/backups/pre-remediation-rollout-20261128T132024Z.sqlite`, 0600, SHA-256 matches the in-cluster copy, integrity ok).
+- The database was already at migration `0001`; every table's row count is unchanged.
+
+**Services** (all checked on the deployed build):
+
+| Check | Result |
+|---|---|
+| Port-forwarded endpoints (backend, Studio, Prometheus, Grafana, Ollama, 2 previews) | 7/7 HTTP 200 |
+| Backend parameter-free GET routes | 16 × 200, 8 × 401 (sign-in required), 0 other |
+| Write routes without a token | all 401 |
+| Prometheus targets | 18/18 up; Grafana NEXORA dashboard provisioned (13 panels) |
+| Studio pages | 11/11 load with no exceptions |
+| In-cluster runtime validation (`fastapi-hello`, `fastapi-web`, `fastapi-tasks`) | passed, about 5–7 s each (N1 fixed live) |
+| Non-root Ollama (uid 10001, `restricted` namespace) | serves all 5 models from the existing volume |
+| Release stage wording | "not started · publish a GitHub pull request to run CI" |
+| CI on the pull request (`902d77e`) | verify, 4 platform image scans, secret scan: all success |
+
+**Deploy and rollback:** run live on a disposable clone of `nexora-app` through `rollback_service`:
+
+| Action | Result | Time |
+|---|---|---|
+| Deploy | healthy | 4.1 s |
+| Operator rollback | recovered to the previous image | 4.1 s |
+| Failing image | automatically restored and verified | 62.7 s |
+| Expired lease | taken over | — |
+| Live lease | second controller refused with 409 | — |
+
+**Full workflow** on the new code (host `qwen2.5-coder:7b`, Kubernetes validation Jobs): 14 of 15 steps pass.
+- **Generation and review:** AI plan 48 s, full-app generation 116 s, AST/Ruff/Bandit, approval.
+- **AI help:** code chat 21 s, dead-code scan, RAG diagnosis 22 s (correct runbooks), AI fix 57 s, journey.
+- **Validation:** runtime validation of the AI-generated app correctly **failed**. The app returned `{"id": 1, "title": "Example", "content": ""}` where its approved example required `done`, so the independent check caught a wrong candidate.
+
+**Found and fixed during this validation:**
+
+| Issue | Fix |
+|---|---|
+| Light profile set to a 16,384 context, OOMKilled in the 4 GiB container | `OLLAMA_NUM_CTX=4096`, `OLLAMA_NUM_PREDICT=2048`; 4,096 measured at 2.4 GiB peak, 8,192 OOMKilled |
+| Older host Ollama rejects the planning schema grammar | single plain-JSON retry with the schema in the instructions |
+| List response bodies rejected whole AI plans | keep the status check, drop the uncomparable body |
+| Generation jobs stuck "queued" when two local backends share a checkout | worker lock per database, warning when it cannot start |
+| `oauthlib` HIGH CVE; arm64-only Node digest; CUDA torch exhausting runner disk | `oauthlib` 4.0.1; multi-arch index digest; CPU-only torch |
+| "Start local models" cached a stale "unavailable" | "starting" state; the UI waits up to 90 s for readiness |
+
+**Measured performance:**
+- **Qwen2.5-Coder 7B on the Mac host:** 4.78 GB RSS (5.18 GB physical footprint), 18.8 tokens/s, full valid app in 78 s.
+- **Qwen2.5-Coder 3B in the cluster (1 CPU):** about 2.4 GiB peak, 2,050-token prompt in 106 s; planning took 308 s.
+- **VM-wide OOMs:** observed when other allocations coincided with a loaded model (J2).
+
+**Images:**
+
+| Image | Uncompressed | Compressed in K3s |
+|---|---|---|
+| backend | 3.14 GB | — |
+| platform | 3.14 GB | 638 MiB (old image: 658 MiB) |
+| frontend | 875 MB | — |
+| validation | 488 MB | — |
+
+The backend image idles at 103 MiB; the in-cluster backend uses about 120 MiB.
