@@ -259,7 +259,7 @@ Standalone release with verified recovery:
 Done since the first version of this report: the platform image is rebuilt and running in the cluster (`e999fa3`), non-root Ollama is confirmed, and CI is green on the pull request. See section K.
 
 1. **Credential rotation:** if the token-like `GITHUB_TOKEN` value that was once in the working-tree `.env.example` was a real token, revoke it on GitHub. It never reached git history.
-2. **AppArmor signal denials (decision needed):** the VM's AppArmor stops container processes from signalling their own children (details in K). A proper fix is a Localhost AppArmor profile in the VM that also allows the stacked peer label; `restricted` Pod Security permits Localhost profiles. Until then, the 24 h keep-alive avoids runner expiry. Changing a model or context options can still leak a runner, which the 6 GiB limit absorbs once.
+2. **AppArmor:** fixed with the `nexora-workload` Localhost profile (see K). Monitoring components (Grafana plugins, config reloader) still log harmless `SIGURG` denials under the default profile; they are outside NEXORA's manifests.
 3. **Project 15's stored "Runtime validation: failed"** dates from the old image's cleanup bug. Re-run **Validate runnable project** in Code review (needs the workspace token) to replace it.
 4. **Optional cleanup** (blocked by the session's permission policy, harmless):
    - `kubectl --kubeconfig=data/k3s-kubeconfig -n monitoring delete pod nexora-monitoring-kube-state-metrics-698bbf7466-fvsjz`
@@ -390,3 +390,27 @@ The backend image idles at 103 MiB; the in-cluster backend uses about 120 MiB.
 **Final in-cluster run** (0.40.19, 4 threads, 8,192 context, 24 h keep-alive):
 - **Passed:** planning 88 s, RAG diagnosis 50 s, AI fix 45 s; one reused runner and no new restarts.
 - **Generation:** stopped by Ollama because `qwen2.5-coder:3b` looped. It's now reported as such, and the host `qwen2.5-coder:7b` generates valid apps.
+
+### AppArmor profile `nexora-workload` (fix for the runner leak)
+
+**Profile:**
+- `kubernetes/platform/apparmor/nexora-workload` contains containerd's default container rules (mount, `/proc`, `/sys` and security-fs denials unchanged) plus `signal` and `ptrace` read rules for the stacked peer label `nexora-workload//&unconfined`.
+- It's loaded in the VM from `/etc/apparmor.d` (survives reboots).
+- `scripts/apparmor_profile.sh` installs it, and `workspace_control start` loads it if missing.
+- Ollama and the backend use it, and validation Jobs opt in with `VALIDATION_APPARMOR_PROFILE=nexora-workload`. Pod Security stays `restricted`.
+
+**Verified live, including after a VM reboot:**
+
+| Check | Result |
+|---|---|
+| Ollama process label | `nexora-workload//&unconfined (enforce)` |
+| Expired runner (keep-alive 10 s) | exits in about 10 s (previously never) |
+| Runner replaced by different options | one runner left |
+| `keep_alive 0` | unloads |
+| Ollama keep-alive | back to 60 s |
+| Validation Jobs (`fastapi-hello`, `fastapi-web`) | passed; the runner stopped its server cleanly with no cleanup note |
+| Backend subprocess timeout kill | 1.0 s; `terminate()` on a child exits -15 |
+| Signal denials since boot for Ollama, uvicorn and python | 0; the remaining ones are Grafana plugins, the config reloader and system pods |
+| Final in-cluster run | planning 41 s, RAG diagnosis 46 s, AI fix 43 s; 0 Ollama restarts, one runner |
+
+`qwen2.5-coder:3b` generation is still sometimes stopped for looping, and is reported as such.

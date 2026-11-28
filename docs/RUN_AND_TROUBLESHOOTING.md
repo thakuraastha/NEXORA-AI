@@ -20,14 +20,20 @@ The VM has **6 vCPUs, 10 GiB RAM and a 60 GiB disk** (raised on 28 Nov 2026 from
 with the 3B model loaded, 6 GiB left about 300 MB free and VM-wide out-of-memory kills hit Ollama).
 Ollama has a **4 CPU / 6 GiB** limit (6 GiB absorbs a brief overlap of two 3B runners) and NEXORA sends `OLLAMA_NUM_THREAD=4`, with
 one loaded model, one concurrent inference and one generation thread. Application
-calls use an 8192-token context (4096 output tokens) and a 24-hour model keep-alive.
-Ollama is pinned to stable 0.40.19. In this VM, AppArmor (5.0.2, Ubuntu 26.04) denies
-signals from a container process to its own children: under `allowPrivilegeEscalation: false`
-the children carry the stacked label `cri-containerd.apparmor.d//&unconfined`, which the
-default profile does not allow as a signal peer. Ollama therefore cannot stop an expired
-or replaced runner (about 2.5 GiB each leaks until the container restarts). The long
-keep-alive keeps one reused runner while models are on; **Pause local models** releases
-all of it. Check with `sudo dmesg | grep 'apparmor="DENIED".*signal'` inside the VM. A model can remain
+calls use an 8192-token context (4096 output tokens) and a 60-second model keep-alive.
+Ollama is pinned to stable 0.40.19.
+
+**AppArmor profile.** In this VM (Ubuntu 26.04, AppArmor 5.0.2) container processes run
+under the stacked label `<profile>//&unconfined` because `allowPrivilegeEscalation: false`
+sets no_new_privs, and containerd's default profile does not accept that label as a signal
+peer. Without a fix, Ollama cannot stop expired runners (each leaks about 2.5 GiB), the
+validation runner cannot stop its server and subprocess timeouts cannot kill their child.
+Ollama, the backend and validation Jobs therefore use the Localhost profile
+`nexora-workload` (`kubernetes/platform/apparmor/nexora-workload`): containerd's default
+rules plus signal/ptrace-read for the stacked label. Pod Security stays `restricted`.
+`scripts/workspace_control.py start` loads it if missing; install it manually with
+`scripts/apparmor_profile.sh`. Check for regressions inside the VM with
+`sudo dmesg | grep 'apparmor="DENIED".*signal'`. A model can remain
 loaded briefly after a call; **Pause local models** stops the server and releases
 its process memory. Model files remain on the PVC. A container memory limit is a
 ceiling, not a reservation, and macOS swap may remain allocated after memory is freed.
