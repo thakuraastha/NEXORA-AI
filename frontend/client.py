@@ -58,7 +58,7 @@ def api(method, path, **kwargs):
     headers = {"Authorization": "Bearer " + token} if token else {}
     timeout = kwargs.pop("timeout", 300 if method != "GET" else 30)
     try:
-        with st.spinner("Contacting NEXORA AI…"):
+        with st.spinner("Loading workspace data..."):
             response = httpx.request(method, BASE + path, headers=headers, timeout=timeout, **kwargs)
             st.session_state["api.last_request_id"] = response.headers.get("X-Request-ID", "")
             response.raise_for_status()
@@ -81,7 +81,7 @@ def api(method, path, **kwargs):
 
 
 def snapshot(key, path, refresh=False):
-    key = "snapshot:" + key
+    key = "snapshot:" + fingerprint(st.session_state.get("admin_token", "")) + ":" + key
     previous = st.session_state.get(key)
     if previous is None or refresh:
         value = api("GET", path)
@@ -104,6 +104,7 @@ def cached_get(key, path, ttl=CACHE_SECONDS):
     """Short-lived GET cache in this browser session only; failures are never cached."""
     import time
 
+    key = fingerprint(st.session_state.get("admin_token", "")) + ":" + key
     entry = st.session_state.get("cache:" + key)
     if entry and time.monotonic() - entry["at"] < ttl:
         return entry["value"]
@@ -115,6 +116,7 @@ def cached_get(key, path, ttl=CACHE_SECONDS):
 
 def invalidate(*keys):
     for key in keys:
+        key = fingerprint(st.session_state.get("admin_token", "")) + ":" + key
         st.session_state.pop("cache:" + key, None)
         st.session_state.pop("snapshot:" + key, None)
 
@@ -143,72 +145,51 @@ def steps(active=0):
     )
 
 
-def setup(title):
+def apply_theme():
     from pathlib import Path
-
-    st.set_page_config(page_title="NEXORA · " + title, page_icon="✦", layout="wide")
     st.markdown("<style>" + (Path(__file__).parent / "style.css").read_text() + "</style>", unsafe_allow_html=True)
-    titles = {
-        "Development command center": (
-            "Your ideas. Ready to build.",
-            "A little inspiration. A clear path to your next app.",
-        ),
-        "Overview": ("Your workspace", "All your projects, with everything you need to move them forward."),
-        "AI application generator": ("Create something new.", "Describe your idea. Choose your model. Make it yours."),
-        "AST code review": (
-            "A second look at your code",
-            "Understand quality and security findings before you release.",
-        ),
-        "CI/CD pipelines": ("Ready for release", "Follow your builds and approve exactly what goes live."),
-        "Kubernetes deployments": ("Your running apps", "A clear view of deployment health, pods, and releases."),
-        "Monitoring": ("A pulse on your app", "Live performance, availability, and the signals that matter."),
-        "AI failure diagnostics": (
-            "Let's work through it",
-            "Turn a failure log into an explanation and a reviewed next step.",
-        ),
-        "Recovery and rollback history": (
-            "Back to a healthy release",
-            "Review recovery history and restore a verified previous version.",
-        ),
-    }
-    heading, description = titles.get(title, (title, "Build smarter. Deploy with confidence."))
-    st.caption("WORKSPACE / " + title.upper())
-    st.title(heading)
-    st.caption(description)
-    with st.sidebar:
-        st.markdown(
-            '<div class="side-note">Your local AI development studio.<br>Built around your ideas.</div>',
-            unsafe_allow_html=True,
-        )
-        with st.expander("Workspace access", expanded=False):
-            st.text_input(
-                "Workspace token",
-                type="password",
-                key="admin_token",
-                persist_state="session",
-                help="Your local workspace token unlocks approvals and deployment actions.",
-            )
-            if st.button("Check workspace access"):
-                access = api("GET", "/api/access")
-                if access:
-                    st.session_state["workspace.access"] = {
-                        **access,
-                        "token_hash": fingerprint(st.session_state.get("admin_token", "").strip()),
-                    }
-            access = st.session_state.get("workspace.access")
-            if access and access.get("token_hash") == fingerprint(st.session_state.get("admin_token", "").strip()):
-                st.caption(access["actor"] + " · " + access["role"])
-            else:
-                st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
-            st.caption("Workspace tokens unlock NEXORA. GitHub tokens belong in GitHub workspace, not this field.")
-            github = st.session_state.get("github.account") or {}
-            st.page_link(
-                "views/11_GitHub_Workspace.py",
-                label="GitHub: @" + github["login"] if github.get("connected") else "Connect GitHub",
-                icon=":material/link:",
-            )
-            st.caption("Backend: " + BASE)
 
+
+def setup(title):
+    titles = {"Development command center": "Dashboard", "Overview": "Projects",
+              "AI application generator": "Create app", "AST code review": "Code review",
+              "CI/CD pipelines": "Releases", "Kubernetes deployments": "Deployments",
+              "AI failure diagnostics": "Troubleshoot", "Recovery and rollback history": "Recovery",
+              "Workspace operations": "Workspace tools", "Incident memory": "Incidents", "Operations": "Watchdog"}
+    heading = titles.get(title, title)
+    st.set_page_config(page_title="NEXORA STUDIO | " + heading, page_icon=":material/terminal:", layout="wide")
+    st.title(heading)
+
+
+def workspace_access():
+    with st.expander("Workspace Access", expanded=False):
+        st.text_input(
+            "Workspace token",
+            type="password",
+            key="admin_token",
+            persist_state="session",
+            help="Your workspace token unlocks approvals and deployment actions.",
+        )
+        if st.button("Check workspace access"):
+            access = api("GET", "/api/access")
+            if access:
+                st.session_state["workspace.access"] = {
+                    **access,
+                    "token_hash": fingerprint(st.session_state.get("admin_token", "").strip()),
+                }
+        access = st.session_state.get("workspace.access")
+        if access and access.get("token_hash") == fingerprint(st.session_state.get("admin_token", "").strip()):
+            st.caption(access["actor"] + " · " + access["role"])
+        else:
+            st.caption("Token entered · check access" if authorized() else "Browsing mode · approvals are locked")
+        st.caption("Workspace tokens unlock NEXORA. GitHub tokens belong in GitHub workspace, not this field.")
+        github = st.session_state.get("github.account") or {}
+        st.page_link(
+            "views/11_GitHub_Workspace.py",
+            label="GitHub: @" + github["login"] if github.get("connected") else "Connect GitHub",
+            icon=":material/link:",
+        )
+        st.caption("Backend: " + BASE)
 
 def activate_project(project_id):
     st.session_state["active.project"] = int(project_id)
@@ -246,11 +227,30 @@ def project_flow(stage):
     project = choices[selected]
     st.caption(f"{project['name']} · source {project['content_hash'][:12]} · project selection follows each step")
     links = [
-        ("Create app", "views/2_AI_Generator.py"),
-        ("Code review", "views/3_AST_Review.py"),
-        ("Releases", "views/4_CI_CD.py"),
-        ("Monitoring", "views/6_Monitoring.py"),
-    ]
-    for index, (col, (label, path)) in enumerate(zip(st.columns(4), links)):
-        col.page_link(path, label=f"{index + 1:02} {label}", query_params={"project_id": selected}, width="stretch")
+        ("Plan", "2_AI_Generator"), ("Generate", "2_AI_Generator"), ("Review", "3_AST_Review"),
+        ("Validate", "3_AST_Review"), ("Secure", "20_Security"), ("Build", "16_Pipelines"),
+        ("Test", "16_Pipelines"), ("Release", "4_CI_CD"), ("Deploy", "5_Kubernetes"), ("Monitor", "6_Monitoring")]
+    with st.expander("Application lifecycle", expanded=False):
+        for offset in (0, 5):
+            for col, (label, name) in zip(st.columns(5), links[offset:offset + 5]):
+                col.page_link(f"views/{name}.py", label=label, query_params={"project_id": selected}, width="stretch")
+        key = f"journey.{selected}.{project['content_hash']}"
+        if st.button("Retrieve lifecycle evidence", key="refresh." + key):
+            st.session_state[key] = api("GET", f"/api/projects/{selected}/journey")
+        evidence = st.session_state.get(key)
+        if evidence:
+            st.dataframe([{"stage": label, "observed state": evidence.get(field, "Not recorded")}
+                          for label, field in [("Generation", "generation"), ("Review", "review"), ("CI build / test / secure", "ci"),
+                                               ("Release / deploy", "release"), ("Monitoring", "monitoring")]], hide_index=True)
+            if evidence.get("commit_sha"):
+                st.caption("Commit " + evidence["commit_sha"])
+            for error in evidence.get("errors", []):
+                st.warning(error)
+        else:
+            st.caption("Lifecycle evidence has not been retrieved for this source version. Opening a page does not mark a stage complete.")
     return project
+
+
+def professional_text(text):
+    """Presentation for platform narrative only; never apply to raw evidence or user input."""
+    return re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0E\uFE0F\u200D]", "", str(text))

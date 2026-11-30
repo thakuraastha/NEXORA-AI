@@ -1,0 +1,28 @@
+# Read-only evidence for operator-authenticated Studio pages. No rollout or policy mutation.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-studio-rollouts-reader, namespace: nexora-delivery}
+rules:
+- apiGroups: [argoproj.io]
+  resources: [rollouts]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-studio-rollouts-reader, namespace: nexora-delivery}
+subjects: [{kind: ServiceAccount, name: nexora-deployer, namespace: nexora}]
+roleRef: {kind: Role, name: nexora-studio-rollouts-reader, apiGroup: rbac.authorization.k8s.io}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: nexora-studio-policy-reader}
+rules:
+- apiGroups: [kyverno.io]
+  resources: [clusterpolicies]
+  verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: nexora-studio-policy-reader}
+subjects: [{kind: ServiceAccount, name: nexora-deployer, namespace: nexora}]
+roleRef: {kind: ClusterRole, name: nexora-studio-policy-reader, apiGroup: rbac.authorization.k8s.io}

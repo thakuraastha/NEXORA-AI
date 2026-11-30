@@ -771,7 +771,7 @@ def test_review_files_activates_the_selected_project_before_switching(ui):
     target.click().run()
     clean(view)
     assert view.session_state["active.project"] == 2
-    assert view.title[0].value == "A second look at your code"
+    assert view.title[0].value == "Code review"
     selected = next(item for item in view.selectbox if item.label == "Active project")
     assert selected.value == 2
 
@@ -805,3 +805,54 @@ def test_start_local_models_waits_until_ollama_is_ready(ui, monkeypatch):
     assert state["polls"] >= 2
     assert any("Connected to Ollama" in item.value for item in view.markdown)
     assert not any("unavailable" in item.value.lower() for item in view.info)
+
+
+def test_approved_navigation_and_access_survive_reruns(ui):
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
+    assert view.title[0].value == "Dashboard"
+    groups = [e.label for e in view.sidebar.expander]
+    assert groups == ["Development", "CI/CD", "Infrastructure", "Security", "Observability", "Reliability", "Intelligence", "Administration", "Workspace Access"]
+    assert not any(view.session_state["nav." + name] for name in groups[:-1])
+    field(view, "Workspace token").input("test-secret").run()
+    view.switch_page("views/20_Security.py").run()
+    clean(view)
+    assert view.session_state["nav.Security"]
+    selected = view.session_state["active.project"]
+    view.session_state["nav.Security"] = False
+    view.run()
+    assert not view.session_state["nav.Security"]
+    view.switch_page("views/16_Pipelines.py").run()
+    clean(view)
+    assert view.session_state["nav.CI/CD"]
+    assert view.session_state["active.project"] == selected
+    assert field(view, "Workspace token").value == "test-secret"
+
+
+def test_cached_response_is_never_reused_for_another_token(ui):
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
+    original = len([c for c in ui.calls if c[1] == "/api/projects"])
+    field(view, "Workspace token").input("test-secret").run()
+    assert len([c for c in ui.calls if c[1] == "/api/projects"]) > original
+    clean(view)
+
+
+def test_new_studio_endpoints_keep_operator_auth_and_do_not_expose_secrets(client):
+    for path in ["configuration", "knowledge", "integrations/terraform", "integrations/nagios"]:
+        assert client.get("/api/studio/" + path).status_code == 401
+        response = client.get("/api/studio/" + path, headers={"Authorization": "Bearer test-secret"})
+        assert response.status_code == 200
+        assert "test-secret" not in response.text
+    cfg = client.get("/api/studio/configuration", headers={"Authorization": "Bearer test-secret"}).json()
+    assert "admin_token" not in cfg['settings'] and "github_token" not in cfg['settings']
+    assert client.get('/api/studio/integrations/unknown', headers={"Authorization": "Bearer test-secret"}).status_code == 404
+
+
+def test_platform_copy_is_emoji_free_without_rewriting_source_or_user_input(ui):
+    import re
+    pattern = re.compile(r"[\U0001F000-\U0001FAFF\u2600-\u27BF]")
+    for path in FRONTEND.rglob('*.py'):
+        assert not pattern.search(path.read_text()), path
+    from client import professional_text
+    original = 'Source literal: ' + chr(0x1F680)
+    assert chr(0x1F680) not in professional_text(original)
+    assert original.endswith(chr(0x1F680))

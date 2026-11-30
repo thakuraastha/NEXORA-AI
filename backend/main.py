@@ -14,6 +14,7 @@ from backend.api import (
     healing,
     gitops,
     observability,
+    studio,
     monitoring,
     operations,
     deadcode,
@@ -97,3 +98,5 @@ app.include_router(deadcode.router)
 app.include_router(workflow.router)
 app.include_router(repositories.router)
 app.include_router(github_account.router)
+
+app.include_router(studio.router)

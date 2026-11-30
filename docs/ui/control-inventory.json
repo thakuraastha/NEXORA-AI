@@ -1,0 +1,1227 @@
+{
+  "frontend/__init__.py": [],
+  "frontend/app.py": [
+    {
+      "control": "page_link",
+      "label": "dashboard",
+      "line": 22
+    },
+    {
+      "control": "expander",
+      "label": "group",
+      "line": 25
+    },
+    {
+      "control": "page_link",
+      "label": "child",
+      "line": 27
+    }
+  ],
+  "frontend/assistant.py": [
+    {
+      "control": "selectbox",
+      "label": "'Assistant model'",
+      "line": 13
+    },
+    {
+      "control": "expander",
+      "label": "'Analyze a separate Python snippet'",
+      "line": 51
+    },
+    {
+      "control": "button",
+      "label": "'Analyze without execution'",
+      "line": 60
+    },
+    {
+      "control": "expander",
+      "label": "'Model interpretation \u2014 verify against source'",
+      "line": 22
+    },
+    {
+      "control": "expander",
+      "label": "'Retrieved source citations'",
+      "line": 25
+    }
+  ],
+  "frontend/client.py": [
+    {
+      "control": "selectbox",
+      "label": "'Active project'",
+      "line": 219
+    },
+    {
+      "control": "expander",
+      "label": "'Workspace Access'",
+      "line": 165
+    },
+    {
+      "control": "text_input",
+      "label": "'Workspace token'",
+      "line": 166
+    },
+    {
+      "control": "button",
+      "label": "'Check workspace access'",
+      "line": 173
+    },
+    {
+      "control": "page_link",
+      "label": "'views/11_GitHub_Workspace.py'",
+      "line": 187
+    },
+    {
+      "control": "expander",
+      "label": "'Application lifecycle'",
+      "line": 233
+    },
+    {
+      "control": "button",
+      "label": "'Retrieve lifecycle evidence'",
+      "line": 238
+    },
+    {
+      "control": "page_link",
+      "label": "f'views/{name}.py'",
+      "line": 236
+    }
+  ],
+  "frontend/home.py": [
+    {
+      "control": "button",
+      "label": "'Refresh dashboard'",
+      "line": 5
+    },
+    {
+      "control": "page_link",
+      "label": "'views/2_AI_Generator.py'",
+      "line": 37
+    },
+    {
+      "control": "page_link",
+      "label": "'views/6_Monitoring.py'",
+      "line": 48
+    },
+    {
+      "control": "page_link",
+      "label": "'views/20_Security.py'",
+      "line": 55
+    },
+    {
+      "control": "page_link",
+      "label": "'views/14_Operations.py'",
+      "line": 56
+    },
+    {
+      "control": "page_link",
+      "label": "f'views/{path}.py'",
+      "line": 60
+    },
+    {
+      "control": "selectbox",
+      "label": "'Active project'",
+      "line": 28
+    },
+    {
+      "control": "page_link",
+      "label": "'views/3_AST_Review.py'",
+      "line": 34
+    }
+  ],
+  "frontend/navigation.py": [],
+  "frontend/views/10_Dead_Code.py": [
+    {
+      "control": "selectbox",
+      "label": "'Source snapshot'",
+      "line": 134
+    },
+    {
+      "control": "tabs",
+      "label": "['Candidates & review', 'Graph & limitations', 'Compare & export']",
+      "line": 196
+    },
+    {
+      "control": "expander",
+      "label": "'New source scan'",
+      "line": 25
+    },
+    {
+      "control": "button",
+      "label": "'Start static scan'",
+      "line": 104
+    },
+    {
+      "control": "selectbox",
+      "label": "'File'",
+      "line": 199
+    },
+    {
+      "control": "selectbox",
+      "label": "'Review status'",
+      "line": 200
+    },
+    {
+      "control": "selectbox",
+      "label": "'Confidence'",
+      "line": 213
+    },
+    {
+      "control": "download_button",
+      "label": "'Export findings JSON'",
+      "line": 442
+    },
+    {
+      "control": "download_button",
+      "label": "'Export findings CSV'",
+      "line": 462
+    },
+    {
+      "control": "selectbox",
+      "label": "'Source'",
+      "line": 28
+    },
+    {
+      "control": "button",
+      "label": "'Cancel scan'",
+      "line": 161
+    },
+    {
+      "control": "selectbox",
+      "label": "'Inspect candidate'",
+      "line": 243
+    },
+    {
+      "control": "button",
+      "label": "'Propose removal bundle'",
+      "line": 314
+    },
+    {
+      "control": "download_button",
+      "label": "'Download full directed graph'",
+      "line": 420
+    },
+    {
+      "control": "selectbox",
+      "label": "'Compare with earlier snapshot'",
+      "line": 431
+    },
+    {
+      "control": "button",
+      "label": "'Compare source scans'",
+      "line": 436
+    },
+    {
+      "control": "text_input",
+      "label": "'Directory inside NEXORA'",
+      "line": 42
+    },
+    {
+      "control": "selectbox",
+      "label": "'Set review status'",
+      "line": 280
+    },
+    {
+      "control": "text_input",
+      "label": "'Workspace owner (optional)'",
+      "line": 287
+    },
+    {
+      "control": "button",
+      "label": "'Save review'",
+      "line": 291
+    },
+    {
+      "control": "button",
+      "label": "'Check source version and static validation'",
+      "line": 328
+    },
+    {
+      "control": "download_button",
+      "label": "'Download proposed patch'",
+      "line": 390
+    },
+    {
+      "control": "expander",
+      "label": "'Unresolved relationships'",
+      "line": 418
+    },
+    {
+      "control": "selectbox",
+      "label": "'Saved project'",
+      "line": 49
+    },
+    {
+      "control": "expander",
+      "label": "'Evidence and known callers'",
+      "line": 259
+    },
+    {
+      "control": "expander",
+      "label": "'Review audit trail'",
+      "line": 299
+    },
+    {
+      "control": "button",
+      "label": "'Apply developer-approved removal'",
+      "line": 347
+    },
+    {
+      "control": "text_input",
+      "label": "'Source collection name'",
+      "line": 58
+    },
+    {
+      "control": "selectbox",
+      "label": "'Repository connection for scan'",
+      "line": 74
+    },
+    {
+      "control": "text_input",
+      "label": "'Configured repository branch'",
+      "line": 83
+    },
+    {
+      "control": "button",
+      "label": "'Publish approved removal as a pull request'",
+      "line": 369
+    }
+  ],
+  "frontend/views/11_GitHub_Workspace.py": [
+    {
+      "control": "button",
+      "label": "'Disconnect GitHub account'",
+      "line": 54
+    },
+    {
+      "control": "button",
+      "label": "'Load my repositories'",
+      "line": 63
+    },
+    {
+      "control": "selectbox",
+      "label": "'Connected repository'",
+      "line": 181
+    },
+    {
+      "control": "text_input",
+      "label": "'Repository branch'",
+      "line": 197
+    },
+    {
+      "control": "button",
+      "label": "'Load repository snapshot'",
+      "line": 199
+    },
+    {
+      "control": "selectbox",
+      "label": "'File to understand'",
+      "line": 262
+    },
+    {
+      "control": "button",
+      "label": "'Show file outline'",
+      "line": 264
+    },
+    {
+      "control": "tabs",
+      "label": "['Edit a file', 'Add a file', 'Delete a file']",
+      "line": 341
+    },
+    {
+      "control": "text_input",
+      "label": "'Pull request title'",
+      "line": 404
+    },
+    {
+      "control": "button",
+      "label": "'Prepare exact diff for review'",
+      "line": 407
+    },
+    {
+      "control": "button",
+      "label": "'Approve and create pull request'",
+      "line": 434
+    },
+    {
+      "control": "selectbox",
+      "label": "'Your repositories'",
+      "line": 70
+    },
+    {
+      "control": "button",
+      "label": "'Connect this repository'",
+      "line": 83
+    },
+    {
+      "control": "expander",
+      "label": "'Create a new GitHub repository'",
+      "line": 90
+    },
+    {
+      "control": "expander",
+      "label": "'Connect a repository by URL (workspace credential or a repository token)'",
+      "line": 154
+    },
+    {
+      "control": "button",
+      "label": "\"Use this repository for this generated project's source PR\"",
+      "line": 193
+    },
+    {
+      "control": "tabs",
+      "label": "['Understand code', 'Make changes']",
+      "line": 214
+    },
+    {
+      "control": "tabs",
+      "label": "['Understand code', 'Make changes', 'Dead code']",
+      "line": 217
+    },
+    {
+      "control": "expander",
+      "label": "'Ask local AI about this file'",
+      "line": 303
+    },
+    {
+      "control": "selectbox",
+      "label": "'Explanation model'",
+      "line": 310
+    },
+    {
+      "control": "button",
+      "label": "'Explain with local AI'",
+      "line": 313
+    },
+    {
+      "control": "text_input",
+      "label": "'New file path'",
+      "line": 378
+    },
+    {
+      "control": "button",
+      "label": "'Stage new file'",
+      "line": 380
+    },
+    {
+      "control": "button",
+      "label": "'Unstage'",
+      "line": 401
+    },
+    {
+      "control": "text_input",
+      "label": "'GitHub personal access token'",
+      "line": 34
+    },
+    {
+      "control": "form_submit_button",
+      "label": "'Connect GitHub account'",
+      "line": 35
+    },
+    {
+      "control": "text_input",
+      "label": "'Repository name'",
+      "line": 92
+    },
+    {
+      "control": "text_input",
+      "label": "'Description (optional)'",
+      "line": 93
+    },
+    {
+      "control": "form_submit_button",
+      "label": "'Create repository on GitHub'",
+      "line": 95
+    },
+    {
+      "control": "text_input",
+      "label": "'GitHub repository URL'",
+      "line": 156
+    },
+    {
+      "control": "text_input",
+      "label": "'GitHub personal access token'",
+      "line": 160
+    },
+    {
+      "control": "form_submit_button",
+      "label": "'Verify and connect repository'",
+      "line": 165
+    },
+    {
+      "control": "selectbox",
+      "label": "'Repository file'",
+      "line": 344
+    },
+    {
+      "control": "selectbox",
+      "label": "'File to delete'",
+      "line": 389
+    },
+    {
+      "control": "button",
+      "label": "'Stage deletion'",
+      "line": 390
+    },
+    {
+      "control": "expander",
+      "label": "'Source at this commit'",
+      "line": 301
+    },
+    {
+      "control": "button",
+      "label": "'Stage this edit'",
+      "line": 372
+    },
+    {
+      "control": "button",
+      "label": "'Open in editor'",
+      "line": 348
+    },
+    {
+      "control": "expander",
+      "label": "'Ask local AI to suggest a change'",
+      "line": 354
+    },
+    {
+      "control": "selectbox",
+      "label": "'Repository change model'",
+      "line": 357
+    },
+    {
+      "control": "button",
+      "label": "'Prepare AI suggestion'",
+      "line": 358
+    }
+  ],
+  "frontend/views/12_Incident_Memory.py": [
+    {
+      "control": "expander",
+      "label": "title",
+      "line": 22
+    }
+  ],
+  "frontend/views/13_Self_Healing.py": [
+    {
+      "control": "expander",
+      "label": "'Start a run manually'",
+      "line": 15
+    },
+    {
+      "control": "text_input",
+      "label": "'Deployment in nexora-chaos'",
+      "line": 16
+    },
+    {
+      "control": "button",
+      "label": "'Detect and diagnose now'",
+      "line": 17
+    },
+    {
+      "control": "expander",
+      "label": "f\"#{run['id']} \u00b7 {run['namespace']}/{run['deployment']} \u00b7 {run['status']} \u00b7 {run['alert']}\"",
+      "line": 25
+    },
+    {
+      "control": "button",
+      "label": "'Approve and redeploy'",
+      "line": 49
+    },
+    {
+      "control": "button",
+      "label": "'Reject'",
+      "line": 53
+    }
+  ],
+  "frontend/views/14_Operations.py": [
+    {
+      "control": "expander",
+      "label": "label",
+      "line": 43
+    }
+  ],
+  "frontend/views/15_Assistant.py": [],
+  "frontend/views/16_Pipelines.py": [],
+  "frontend/views/17_GitOps.py": [],
+  "frontend/views/18_Rollouts.py": [],
+  "frontend/views/19_Terraform.py": [],
+  "frontend/views/1_Overview.py": [
+    {
+      "control": "button",
+      "label": "'Refresh pipeline and cluster health'",
+      "line": 67
+    },
+    {
+      "control": "expander",
+      "label": "'Start a blank project'",
+      "line": 52
+    },
+    {
+      "control": "text_input",
+      "label": "'Project name'",
+      "line": 54
+    },
+    {
+      "control": "text_input",
+      "label": "'Description'",
+      "line": 55
+    },
+    {
+      "control": "form_submit_button",
+      "label": "'Create project'",
+      "line": 56
+    },
+    {
+      "control": "expander",
+      "label": "'Project settings'",
+      "line": 87
+    },
+    {
+      "control": "selectbox",
+      "label": "'Project to edit'",
+      "line": 90
+    },
+    {
+      "control": "text_input",
+      "label": "'Updated description'",
+      "line": 97
+    },
+    {
+      "control": "button",
+      "label": "'Save project details'",
+      "line": 101
+    },
+    {
+      "control": "button",
+      "label": "'Delete project'",
+      "line": 109
+    },
+    {
+      "control": "expander",
+      "label": "'Project records'",
+      "line": 44
+    },
+    {
+      "control": "button",
+      "label": "'Review files \u2192'",
+      "line": 32
+    }
+  ],
+  "frontend/views/20_Security.py": [],
+  "frontend/views/21_Vulnerabilities.py": [],
+  "frontend/views/22_Policies.py": [],
+  "frontend/views/23_Logs.py": [],
+  "frontend/views/24_Chaos.py": [],
+  "frontend/views/25_Knowledge.py": [],
+  "frontend/views/26_Benchmarks.py": [],
+  "frontend/views/27_Models.py": [],
+  "frontend/views/28_Audit.py": [],
+  "frontend/views/29_Configuration.py": [],
+  "frontend/views/2_AI_Generator.py": [
+    {
+      "control": "expander",
+      "label": "'Supported application profiles'",
+      "line": 10
+    },
+    {
+      "control": "button",
+      "label": "'Refresh models'",
+      "line": 18
+    },
+    {
+      "control": "selectbox",
+      "label": "'Generation model'",
+      "line": 24
+    },
+    {
+      "control": "button",
+      "label": "'Generate approved app'",
+      "line": 253
+    },
+    {
+      "control": "selectbox",
+      "label": "'Reload an existing project for review'",
+      "line": 303
+    },
+    {
+      "control": "button",
+      "label": "'Load project files'",
+      "line": 309
+    },
+    {
+      "control": "download_button",
+      "label": "'Download complete project'",
+      "line": 366
+    },
+    {
+      "control": "page_link",
+      "label": "'views/3_AST_Review.py'",
+      "line": 375
+    },
+    {
+      "control": "button",
+      "label": "'Pause local models' if running else 'Start local models'",
+      "line": 71
+    },
+    {
+      "control": "expander",
+      "label": "'About model choices'",
+      "line": 100
+    },
+    {
+      "control": "button",
+      "label": "label",
+      "line": 131
+    },
+    {
+      "control": "text_input",
+      "label": "'Project name'",
+      "line": 147
+    },
+    {
+      "control": "selectbox",
+      "label": "'Template'",
+      "line": 148
+    },
+    {
+      "control": "form_submit_button",
+      "label": "'Save developer scope' if authoring == 'Developer JSON' else 'Review app scope'",
+      "line": 181
+    },
+    {
+      "control": "expander",
+      "label": "'Retrieved starter references'",
+      "line": 244
+    },
+    {
+      "control": "expander",
+      "label": "'Explore generated source'",
+      "line": 348
+    },
+    {
+      "control": "selectbox",
+      "label": "'Preview file'",
+      "line": 350
+    },
+    {
+      "control": "download_button",
+      "label": "'Download this file'",
+      "line": 352
+    },
+    {
+      "control": "button",
+      "label": "'Cancel generation'",
+      "line": 284
+    },
+    {
+      "control": "button",
+      "label": "'Open generated project'",
+      "line": 288
+    }
+  ],
+  "frontend/views/3_AST_Review.py": [
+    {
+      "control": "tabs",
+      "label": "['Source & validation', 'Developer assistant', 'Dead-code review', 'GitHub changes']",
+      "line": 20
+    },
+    {
+      "control": "selectbox",
+      "label": "'Project file'",
+      "line": 26
+    },
+    {
+      "control": "download_button",
+      "label": "'Download complete project ZIP'",
+      "line": 35
+    },
+    {
+      "control": "button",
+      "label": "'Approve reviewed source'",
+      "line": 69
+    },
+    {
+      "control": "button",
+      "label": "'Validate runnable project'",
+      "line": 78
+    },
+    {
+      "control": "text_input",
+      "label": "'GitHub review branch'",
+      "line": 98
+    },
+    {
+      "control": "button",
+      "label": "'Publish approved code to GitHub'",
+      "line": 106
+    },
+    {
+      "control": "expander",
+      "label": "'Static quality and security findings'",
+      "line": 55
+    },
+    {
+      "control": "page_link",
+      "label": "'views/4_CI_CD.py'",
+      "line": 118
+    },
+    {
+      "control": "expander",
+      "label": "'Runtime evidence and limitations'",
+      "line": 92
+    }
+  ],
+  "frontend/views/4_CI_CD.py": [
+    {
+      "control": "button",
+      "label": "'Refresh delivery requests'",
+      "line": 45
+    },
+    {
+      "control": "button",
+      "label": "'Refresh workflow runs'",
+      "line": 124
+    },
+    {
+      "control": "button",
+      "label": "'Dispatch CI on the default branch'",
+      "line": 154
+    },
+    {
+      "control": "button",
+      "label": "'Load / refresh project release evidence'",
+      "line": 14
+    },
+    {
+      "control": "selectbox",
+      "label": "'Tested delivery request'",
+      "line": 54
+    },
+    {
+      "control": "button",
+      "label": "'Check release readiness'",
+      "line": 63
+    },
+    {
+      "control": "button",
+      "label": "'Approve and deploy locally'",
+      "line": 76
+    },
+    {
+      "control": "expander",
+      "label": "'Delivery request history \u2014 preparation is separate from rollout'",
+      "line": 106
+    },
+    {
+      "control": "expander",
+      "label": "f\"{run['workflow']} \u00b7 {run_id} \u00b7 {run['conclusion'] or run['status']}\"",
+      "line": 145
+    },
+    {
+      "control": "button",
+      "label": "'Read actual job results'",
+      "line": 148
+    },
+    {
+      "control": "expander",
+      "label": "f\"Release {delivery['delivery_id']} \u00b7 {delivery.get('stage', delivery['local_status'])}\"",
+      "line": 110
+    },
+    {
+      "control": "button",
+      "label": "'Reconcile actual cluster result'",
+      "line": 116
+    }
+  ],
+  "frontend/views/5_Kubernetes.py": [
+    {
+      "control": "button",
+      "label": "'Refresh deployments and pods'",
+      "line": 7
+    },
+    {
+      "control": "text_input",
+      "label": "'Exact tested image'",
+      "line": 58
+    },
+    {
+      "control": "button",
+      "label": "'Deploy and verify; recover on failure'",
+      "line": 65
+    },
+    {
+      "control": "button",
+      "label": "'Load deployment history'",
+      "line": 82
+    },
+    {
+      "control": "button",
+      "label": "'Read pod status'",
+      "line": 34
+    },
+    {
+      "control": "expander",
+      "label": "'Kubernetes platform services \u2014 separate from the selected project'",
+      "line": 17
+    },
+    {
+      "control": "expander",
+      "label": "'Deployment details and conditions'",
+      "line": 32
+    },
+    {
+      "control": "expander",
+      "label": "'Workspace deployment history \u2014 includes other projects and legacy releases'",
+      "line": 93
+    },
+    {
+      "control": "expander",
+      "label": "'Container status details'",
+      "line": 52
+    }
+  ],
+  "frontend/views/6_Monitoring.py": [
+    {
+      "control": "tabs",
+      "label": "['Application Metrics', 'Platform Health', 'Nagios Checks']",
+      "line": 29
+    },
+    {
+      "control": "button",
+      "label": "\"Verify this project's deployed version\"",
+      "line": 14
+    },
+    {
+      "control": "button",
+      "label": "'Retrieve live Prometheus metrics'",
+      "line": 31
+    },
+    {
+      "control": "button",
+      "label": "'Read active alerts'",
+      "line": 118
+    },
+    {
+      "control": "button",
+      "label": "'Retrieve platform topology'",
+      "line": 131
+    },
+    {
+      "control": "page_link",
+      "label": "'views/23_Logs.py'",
+      "line": 149
+    },
+    {
+      "control": "button",
+      "label": "'Load last 30 minutes'",
+      "line": 77
+    },
+    {
+      "control": "expander",
+      "label": "'Latency targets and investigation'",
+      "line": 102
+    },
+    {
+      "control": "expander",
+      "label": "'Raw Prometheus series and sample timestamps'",
+      "line": 97
+    }
+  ],
+  "frontend/views/7_AI_Diagnostics.py": [
+    {
+      "control": "button",
+      "label": "'Retrieve runbooks and diagnose'",
+      "line": 15
+    },
+    {
+      "control": "selectbox",
+      "label": "'Project'",
+      "line": 52
+    },
+    {
+      "control": "selectbox",
+      "label": "'Approved file'",
+      "line": 60
+    },
+    {
+      "control": "button",
+      "label": "'Suggest fix for this file'",
+      "line": 65
+    },
+    {
+      "control": "button",
+      "label": "'Approve patch and stage in project'",
+      "line": 92
+    },
+    {
+      "control": "expander",
+      "label": "'Current file before proposing a change'",
+      "line": 63
+    },
+    {
+      "control": "expander",
+      "label": "ref['source']",
+      "line": 44
+    }
+  ],
+  "frontend/views/8_Rollback_History.py": [
+    {
+      "control": "button",
+      "label": "'Refresh rollback history'",
+      "line": 6
+    },
+    {
+      "control": "text_input",
+      "label": "'Deployment name'",
+      "line": 13
+    },
+    {
+      "control": "text_input",
+      "label": "'Reason'",
+      "line": 14
+    },
+    {
+      "control": "button",
+      "label": "'Request manual rollback'",
+      "line": 24
+    },
+    {
+      "control": "expander",
+      "label": "'Interrupted operation recovery'",
+      "line": 45
+    },
+    {
+      "control": "button",
+      "label": "'Inspect operation lock'",
+      "line": 49
+    },
+    {
+      "control": "text_input",
+      "label": "'Expected currently healthy image'",
+      "line": 54
+    },
+    {
+      "control": "button",
+      "label": "'Recover matching interrupted lock'",
+      "line": 56
+    }
+  ],
+  "frontend/views/9_Workspace_Operations.py": [
+    {
+      "control": "button",
+      "label": "'Create verified database backup'",
+      "line": 20
+    },
+    {
+      "control": "button",
+      "label": "'Read audit history'",
+      "line": 48
+    },
+    {
+      "control": "text_input",
+      "label": "'Request trace ID'",
+      "line": 52
+    },
+    {
+      "control": "button",
+      "label": "'Inspect trace'",
+      "line": 53
+    },
+    {
+      "control": "button",
+      "label": "'Load slow operations for this time window'",
+      "line": 64
+    },
+    {
+      "control": "expander",
+      "label": "'AI runtime resource controls'",
+      "line": 8
+    },
+    {
+      "control": "button",
+      "label": "'Prepare backup download'",
+      "line": 29
+    },
+    {
+      "control": "button",
+      "label": "'Read correlated local logs'",
+      "line": 76
+    },
+    {
+      "control": "expander",
+      "label": "'Observed ablation experiments \u2014 Table V'",
+      "line": 85
+    },
+    {
+      "control": "button",
+      "label": "'Load observed ablation report'",
+      "line": 89
+    },
+    {
+      "control": "expander",
+      "label": "'Verified runtime topology and service links'",
+      "line": 107
+    },
+    {
+      "control": "button",
+      "label": "'Refresh Kubernetes topology'",
+      "line": 108
+    },
+    {
+      "control": "expander",
+      "label": "'Workspace, GitHub and Grafana access guide'",
+      "line": 120
+    },
+    {
+      "control": "button",
+      "label": "'Pause local models to release memory'",
+      "line": 14
+    },
+    {
+      "control": "download_button",
+      "label": "'Download database backup'",
+      "line": 43
+    },
+    {
+      "control": "download_button",
+      "label": "'Download complete observed evidence'",
+      "line": 98
+    },
+    {
+      "control": "download_button",
+      "label": "'Download complete run and troubleshooting guide'",
+      "line": 126
+    },
+    {
+      "control": "download_button",
+      "label": "'Download access and credential guide'",
+      "line": 133
+    }
+  ],
+  "frontend/workspaces.py": [
+    {
+      "control": "button",
+      "label": "label",
+      "line": 14
+    },
+    {
+      "control": "button",
+      "label": "'Dispatch CI'",
+      "line": 38
+    },
+    {
+      "control": "page_link",
+      "label": "'views/4_CI_CD.py'",
+      "line": 42
+    },
+    {
+      "control": "page_link",
+      "label": "'views/7_AI_Diagnostics.py'",
+      "line": 43
+    },
+    {
+      "control": "tabs",
+      "label": "['Alertmanager alerts', 'Request traces and logs']",
+      "line": 122
+    },
+    {
+      "control": "page_link",
+      "label": "'views/14_Operations.py'",
+      "line": 184
+    },
+    {
+      "control": "selectbox",
+      "label": "'Workflow run'",
+      "line": 67
+    },
+    {
+      "control": "button",
+      "label": "'Retrieve security job results'",
+      "line": 69
+    },
+    {
+      "control": "button",
+      "label": "'Retrieve current alerts'",
+      "line": 124
+    },
+    {
+      "control": "button",
+      "label": "'Load recent slow operations'",
+      "line": 134
+    },
+    {
+      "control": "text_input",
+      "label": "'Request ID'",
+      "line": 139
+    },
+    {
+      "control": "button",
+      "label": "'Read correlated evidence'",
+      "line": 141
+    },
+    {
+      "control": "page_link",
+      "label": "'views/7_AI_Diagnostics.py'",
+      "line": 167
+    },
+    {
+      "control": "page_link",
+      "label": "'views/12_Incident_Memory.py'",
+      "line": 168
+    },
+    {
+      "control": "page_link",
+      "label": "'views/2_AI_Generator.py'",
+      "line": 198
+    },
+    {
+      "control": "page_link",
+      "label": "'views/11_GitHub_Workspace.py'",
+      "line": 219
+    },
+    {
+      "control": "page_link",
+      "label": "'views/9_Workspace_Operations.py'",
+      "line": 220
+    },
+    {
+      "control": "page_link",
+      "label": "'views/13_Self_Healing.py'",
+      "line": 233
+    },
+    {
+      "control": "expander",
+      "label": "f\"{row['workflow']} \u00b7 {row['run_id']} \u00b7 {row.get('conclusion') or row['status']}\"",
+      "line": 30
+    },
+    {
+      "control": "button",
+      "label": "'Load job evidence'",
+      "line": 33
+    },
+    {
+      "control": "download_button",
+      "label": "'Download observed results'",
+      "line": 180
+    },
+    {
+      "control": "text_input",
+      "label": "'Filter runbook files'",
+      "line": 161
+    },
+    {
+      "control": "expander",
+      "label": "row['name']",
+      "line": 165
+    },
+    {
+      "control": "expander",
+      "label": "model['name']",
+      "line": 193
+    },
+    {
+      "control": "expander",
+      "label": "item['name']",
+      "line": 89
+    }
+  ]
+}

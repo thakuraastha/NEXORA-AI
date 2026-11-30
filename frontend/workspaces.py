@@ -1,0 +1,236 @@
+"""Compact evidence workspaces backed by existing APIs; no simulated operations."""
+import streamlit as st
+from client import setup, api, authorized, project_flow, cached_get
+
+
+def operator():
+    if not authorized("operator"):
+        st.info("Operator access is required to retrieve this workspace. Check Workspace Access in the sidebar.")
+        return False
+    return True
+
+
+def evidence(path, key, label="Refresh evidence"):
+    if st.button(label, key="refresh." + key):
+        from client import invalidate
+        invalidate(key)
+    return cached_get(key, path)
+
+
+def pipelines():
+    setup("Pipelines")
+    st.caption("CI builds, tests and scans code. Delivery prepares an exact image for approval. Production rollout is a separate action in Releases.")
+    active = project_flow(2)
+    rows = evidence("/api/pipelines", "pipelines.list")
+    if rows is None:
+        return
+    if not rows:
+        st.info("No workflow runs returned.")
+    for row in rows[:20]:
+        with st.expander(f"{row['workflow']} · {row['run_id']} · {row.get('conclusion') or row['status']}"):
+            st.caption(f"Commit {row['commit_sha']} · branch {row.get('branch', 'Unavailable')}")
+            st.link_button("Open workflow, logs and artifacts", row['url'])
+            if st.button("Load job evidence", key=f"pipeline.jobs.{row['run_id']}"):
+                st.session_state[f"pipeline.detail.{row['run_id']}"] = api("GET", f"/api/pipelines/{row['run_id']}")
+            detail = st.session_state.get(f"pipeline.detail.{row['run_id']}")
+            if detail:
+                st.json(detail)
+    if st.button("Dispatch CI", disabled=not authorized()):
+        result = api("POST", "/api/pipelines/trigger", json={"project_id": active['id']} if active else {})
+        if result:
+            st.success("Workflow dispatch accepted. Inspect its eventual job results.")
+    st.page_link("views/4_CI_CD.py", label="Review delivery approvals and release history")
+    st.page_link("views/7_AI_Diagnostics.py", label="Diagnose a failed build using its actual log")
+
+
+def security(vulnerabilities=False):
+    setup("Vulnerabilities" if vulnerabilities else "Security scans")
+    st.caption("Findings apply to a source hash or a scanned image. A green startup check does not prove a clean security scan.")
+    active = project_flow(1)
+    if active:
+        record = api("GET", f"/api/projects/{active['id']}/review")
+        if record:
+            severity = st.multiselect("Finding severity", ['error', 'warning', 'info'], default=['error', 'warning', 'info'])
+            latest = {}
+            for review in record.get('reviews', []):
+                latest.setdefault(review['path'], review['report'])
+            findings = [{"file": path, **issue} for path, report in latest.items() for issue in report.get('issues', []) if issue.get('severity') in severity]
+            if findings:
+                st.dataframe(findings, hide_index=True, width="stretch")
+            else:
+                st.info("No saved static findings match this filter. This does not establish the absence of image CVEs or secrets.")
+            st.caption("Source " + record['project']['content_hash'])
+    st.subheader("CI security evidence")
+    rows = cached_get("security.runs", "/api/pipelines")
+    if rows:
+        by_id = {r['run_id']: r for r in rows[:30]}
+        rid = st.selectbox("Workflow run", list(by_id), format_func=lambda r: f"{r} · {by_id[r].get('conclusion') or by_id[r]['status']}")
+        st.link_button("Open actual Gitleaks, Bandit and Trivy results / artifacts", by_id[rid]['url'])
+        if st.button("Retrieve security job results"):
+            st.session_state['security.jobs'] = {'run': rid, 'data': api("GET", f"/api/pipelines/{rid}")}
+        saved = st.session_state.get('security.jobs')
+        if saved and saved['run'] == rid and saved['data']:
+            st.json(saved['data'])
+    elif rows == []:
+        st.info("No CI security runs are recorded.")
+    st.caption("CVE severity, fixed versions and image digests are available in the actual Trivy JSON artifacts. Unretrieved findings are not shown as zero vulnerabilities.")
+
+
+def integrations(name, title):
+    setup(title)
+    if not operator():
+        return
+    value = evidence('/api/studio/integrations/' + name, 'integration.' + name)
+    if value:
+        st.metric("Integration", value['status'])
+        st.caption(value.get('detail', ''))
+        if value.get('items'):
+            for item in value['items']:
+                with st.expander(item['name'], expanded=True):
+                    st.json(item)
+        else:
+            st.info("No live resources were returned." if value['status'] == 'Connected' else value.get('detail', 'Unavailable'))
+        if value.get('files'):
+            st.dataframe([{'configuration': p} for p in value['files']], hide_index=True)
+        for file in value.get('configuration', []):
+            with st.expander(file['path']):
+                st.code(file['source'], language='hcl', height=300)
+        if value.get('http_status'):
+            st.caption('Kubernetes HTTP status: ' + str(value['http_status']))
+    if name == 'rollouts':
+        st.caption("The existing Argo Rollouts controller owns its canary resources. NEXORA's application release controller retains ownership of application Deployments; this page does not transfer ownership or promote a canary.")
+    if name == 'policies':
+        st.caption("Policy availability is read from Kubernetes. Existing AST, Bandit, Gitleaks and Trivy gates remain active independently of Kyverno availability.")
+
+
+def gitops():
+    setup("GitOps")
+    if not operator():
+        return
+    data = evidence('/api/gitops/status', 'gitops.status')
+    if data:
+        cols = st.columns(3)
+        for col, label, key in zip(cols, ['Sync', 'Health', 'Git revision'], ['sync_status', 'health', 'git_revision']):
+            col.metric(label, data.get(key) or 'Unavailable')
+        st.caption('Compared at: ' + (data.get('compared_at') or 'Unavailable'))
+        if data.get('drifted_resources'):
+            st.dataframe(data['drifted_resources'], hide_index=True)
+        for message in data.get('conditions', []):
+            st.text(message)
+        st.caption("Argo CD compares its configured application. Sync is controlled by the existing reviewed deployment configuration; no parallel resource owner is introduced here.")
+
+
+def logs():
+    setup("Logs & alerts")
+    alerts, traces = st.tabs(['Alertmanager alerts', 'Request traces and logs'])
+    with alerts:
+        if st.button('Retrieve current alerts'):
+            st.session_state['logs.alerts'] = api('GET', '/api/monitoring/alerts')
+        data = st.session_state.get('logs.alerts')
+        if data is not None:
+            if data:
+                st.dataframe(data, hide_index=True)
+            else:
+                st.info('No active alerts returned. This does not verify external notification delivery.')
+    with traces:
+        st.caption("Request IDs connect UI actions to backend operations. Evidence may include sensitive operational details.")
+        if st.button('Load recent slow operations'):
+            st.session_state['logs.traces'] = api('GET', '/api/traces')
+        rows = st.session_state.get('logs.traces')
+        if rows is not None:
+            st.dataframe(rows, hide_index=True)
+        trace = st.text_input('Request ID', max_chars=32)
+        import re
+        if st.button('Read correlated evidence', disabled=not re.fullmatch('[a-f0-9]{32}', trace)):
+            st.session_state['logs.selected'] = {'id': trace, 'data': api('GET', f'/api/traces/{trace}/logs')}
+        selected = st.session_state.get('logs.selected')
+        if selected and selected['id'] == trace and selected['data']:
+            st.caption(selected['data']['message'])
+            st.code('\n'.join(selected['data']['lines']) or 'No matching lines in the available log window', language='text')
+        targets = cached_get('logs.targets', '/api/operations/targets')
+        for label, key in [('Explore Grafana logs', 'logs_url'), ('Explore traces', 'traces_url')]:
+            if targets and targets.get(key):
+                st.link_button(label, targets[key])
+
+
+def knowledge():
+    setup('Knowledge base')
+    if not operator():
+        return
+    data = evidence('/api/studio/knowledge', 'knowledge.files')
+    if data:
+        st.caption(data['retrieval'])
+        st.info(data['index_status'])
+        query = st.text_input('Filter runbook files').lower()
+        files = [r for r in data['runbooks'] if query in r['name'].lower() or query in r['text'].lower()]
+        st.caption(f'{len(files)} matching runbooks')
+        for row in files:
+            with st.expander(row['name']):
+                st.code(row['text'], language='markdown', height=300)
+        st.page_link('views/7_AI_Diagnostics.py', label='Retrieve cited runbooks for a failure')
+        st.page_link('views/12_Incident_Memory.py', label='Search historical incident memory')
+
+
+def benchmarks():
+    setup('Benchmarks')
+    data = evidence('/api/experiments/latest', 'benchmarks.latest', 'Load observed experiment evidence')
+    if data:
+        if data.get('status') == 'observed':
+            st.caption(f"Run {data['run_id']} · isolated namespace {data['namespace']}")
+            st.dataframe(data['table'], hide_index=True)
+            st.json(data.get('definitions', {}))
+            import json
+            st.download_button('Download observed results', json.dumps(data, indent=2), file_name='nexora-observed-results.json', mime='application/json')
+        else:
+            st.info(data.get('detail', 'No observed run recorded.'))
+    st.caption('No draft or estimated research values are presented as measured outcomes. Recovery timings from live operational events remain in Watchdog.')
+    st.page_link('views/14_Operations.py', label='Inspect observed MTTD and MTTR')
+
+
+def models():
+    setup('AI models')
+    data = evidence('/api/models', 'models', 'Refresh model availability')
+    if data:
+        st.metric('Ollama', 'Connected' if data.get('connected') else 'Unavailable')
+        for model in data.get('models', []):
+            with st.expander(model['name'], expanded=True):
+                st.caption(model.get('reason', 'No catalog rationale available for this installed model.'))
+                st.json(model)
+        if not data.get('models'):
+            st.info(data.get('message', 'No installed models returned.'))
+        st.page_link('views/2_AI_Generator.py', label='Select a model or manage runtime power in Create app')
+
+
+def audit():
+    setup('Audit logs')
+    if operator():
+        data = evidence('/api/audit', 'audit.history', 'Retrieve audit history')
+        if data is not None:
+            st.dataframe(data, hide_index=True)
+            if not data:
+                st.info('No audit events returned.')
+
+
+def configuration():
+    setup('Configuration')
+    if operator():
+        data = evidence('/api/studio/configuration', 'configuration.safe')
+        if data:
+            st.dataframe([{'setting': k, 'value': str(v)} for k, v in data['settings'].items()], hide_index=True)
+            st.caption(data['editing'])
+            st.caption('Credentials are never returned. Workspace tokens and GitHub tokens remain separate.')
+        st.page_link('views/11_GitHub_Workspace.py', label='Manage GitHub connection')
+        st.page_link('views/9_Workspace_Operations.py', label='Backups, traces and access guides')
+
+
+def chaos():
+    setup('Chaos engineering')
+    st.caption('Controlled faults are limited to the existing isolated chaos lab. This page never injects a fault into a production workload.')
+    if operator():
+        data = evidence('/api/healing/runs', 'chaos.runs', 'Retrieve lab recovery runs')
+        if data is not None:
+            st.dataframe([{k: r.get(k) for k in ('id', 'namespace', 'deployment', 'status', 'detected_at', 'resolved_at')} for r in data], hide_index=True)
+            if not data:
+                st.info('No lab recovery runs returned.')
+        st.caption('Fault injection remains an explicit operator CLI action using scripts/chaos_lab.py. No unrestricted fault-injection API is exposed.')
+        st.page_link('views/13_Self_Healing.py', label='Review exact remediation, validation and approval')

@@ -14,6 +14,7 @@ COPY scripts ./scripts
 COPY .github ./.github
 COPY kubernetes ./kubernetes
 COPY migrations ./migrations
+COPY deploy/terraform/*.tf ./deploy/terraform/
 COPY docs ./docs
 RUN mkdir data && chown -R 10001:10001 /app/data
 USER 10001
