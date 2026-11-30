@@ -1,0 +1,5 @@
+# Kyverno on the single-node K3s cluster: chart defaults (one replica each, bounded memory),
+# plus Prometheus scraping of admission decisions for the NEXORA dashboards and alerts.
+admissionController:
+  serviceMonitor:
+    enabled: true

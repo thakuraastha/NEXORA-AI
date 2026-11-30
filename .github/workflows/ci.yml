@@ -5,9 +5,9 @@ permissions:
 concurrency:
   # Every main push needs its own completed CI result: Cloud Build admits a commit only on that
   # exact SHA's success, and a cancelled run left code that a later docs-only push never deploys.
-  # Superseded pull-request runs are still cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Superseded runs on other branches and pull requests are still cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -54,6 +54,21 @@ jobs:
       run: |-
         if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts -lll; fi
         python scripts/ci/run.py --name bandit-app --timeout 60 -- bandit -q -r "$APP_ROOT/app" -lll
+    - name: Kubernetes admission policies and misconfiguration scan
+      run: |-
+        # Platform repository only: standalone generated-app repositories carry no cluster manifests.
+        if [ -f kubernetes/security/kyverno-policies.yaml ]; then
+          python scripts/ci/run.py --name kyverno-policies --timeout 300 -- python scripts/ci/policy_check.py
+          python scripts/ci/run.py --name trivy-config --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c config --skip-version-check --severity HIGH,CRITICAL --exit-code 1 --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs tests --skip-dirs kubernetes/security/tests --skip-dirs generated_projects /repo
+        fi
+    - name: Infrastructure as code (Terraform format and validation)
+      run: |-
+        if [ -d deploy/terraform ]; then
+          TF=public.ecr.aws/hashicorp/terraform:1.14.3@sha256:20056ea0d2706f2a944e202befa8a558dbcc5798da0b64f884b2647aab82a4ef
+          python scripts/ci/run.py --name terraform-fmt --timeout 120 -- docker run --rm -v "$PWD/deploy:/deploy:ro" -w /deploy/terraform "$TF" fmt -check -recursive -diff
+          # No credentials and no backend: provider schemas only, pinned by the committed lock file.
+          python scripts/ci/run.py --name terraform-validate --timeout 300 -- docker run --rm -e TF_DATA_DIR=/tmp/tf -v "$PWD/deploy:/deploy:ro" -w /deploy/terraform --entrypoint sh "$TF" -c 'terraform init -backend=false -lockfile=readonly -input=false >/dev/null && terraform validate'
+        fi
     - name: Select immutable image
       id: image
       env:
@@ -218,12 +233,16 @@ jobs:
         docker buildx imagetools inspect "$IMAGE"
     timeout-minutes: 10
 'on':
+  # Every commit on every branch is built and tested. A pull request's commits are already
+  # covered by their push runs (checks attach to the SHA); the pull_request run adds one
+  # merge-result check when the PR is opened or reopened.
   push:
     branches:
-    - main
+    - '**'
   pull_request:
     branches:
     - main
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch: null
 defaults:
   run:

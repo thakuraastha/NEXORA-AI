@@ -45,3 +45,54 @@ def unit_network_boundary(monkeypatch, request):
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked_async)
+
+
+class TokenEmbeddings:
+    """Deterministic, offline embeddings for tests: hashed bag of words, L2-normalised.
+
+    Texts that share words are close in cosine space, so incident recall can be exercised without
+    downloading the production sentence-transformers model.
+    """
+
+    size = 256
+
+    def _vector(self, text):
+        import hashlib
+        import math
+        import re
+
+        vector = [0.0] * self.size
+        for token in re.findall(r"[a-z_]{3,}", text.lower()):
+            vector[int(hashlib.md5(token.encode()).hexdigest(), 16) % self.size] += 1.0
+        norm = math.sqrt(sum(v * v for v in vector)) or 1.0
+        return [v / norm for v in vector]
+
+    def embed_documents(self, texts):
+        return [self._vector(t) for t in texts]
+
+    def embed_query(self, text):
+        return self._vector(text)
+
+
+@pytest.fixture(autouse=True)
+def incident_memory(monkeypatch, request):
+    """Each unit test gets its own in-memory incident index with offline embeddings."""
+    if request.node.get_closest_marker("integration"):
+        return None
+    from functools import lru_cache
+
+    from backend.services import incident_service
+
+    @lru_cache
+    def store():
+        # langchain-core's in-memory store (cosine relevance): no Chroma or model download in CI.
+        from langchain_core.vectorstores import InMemoryVectorStore
+
+        class CosineStore(InMemoryVectorStore):
+            def _select_relevance_score_fn(self):
+                return lambda similarity: similarity  # scores are already cosine similarities
+
+        return CosineStore(TokenEmbeddings())
+
+    monkeypatch.setattr(incident_service, "store", store)
+    return store

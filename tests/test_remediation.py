@@ -24,7 +24,11 @@ def test_every_write_operation_requires_workspace_authentication(client):
             response = client.request(method.upper(), re.sub(r"\{[^}]+\}", "1", path), json={})
             checked.append((response.status_code, method, path))
     assert len(checked) > 30
-    assert [row for row in checked if row[0] != 401] == []
+    # The Alertmanager webhook has its own detection-only credential: refused with 401, or with 503
+    # while that credential is unconfigured. No unauthenticated write ever succeeds.
+    webhook = [row for row in checked if row[2] == "/api/healing/alerts"]
+    assert webhook and all(row[0] in {401, 503} for row in webhook)
+    assert [row for row in checked if row[0] != 401 and row[2] != "/api/healing/alerts"] == []
 
 
 class FakeCoordination:
@@ -653,7 +657,7 @@ def test_fix_reuses_the_diagnosis_of_the_same_log_only(client, monkeypatch):
 
     diagnoses = []
 
-    def fake_diagnose(log):
+    def fake_diagnose(log, past_incidents=()):
         diagnoses.append(log)
         return {"summary": "missing module", "redacted_log": log, "references": [], "possible_causes": [], "evidence": []}
 

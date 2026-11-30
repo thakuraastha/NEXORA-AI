@@ -1,0 +1,391 @@
+"""AI-powered self-healing: detect -> diagnose -> propose -> validate in isolation -> approve -> redeploy.
+
+* Detection: Prometheus alerts arrive from Alertmanager (or an operator starts a run manually).
+* Diagnosis: pod status, events and container logs go through the RAG diagnosis with incident memory.
+* Remediation: the diagnosed failure maps to one bounded, reviewable change of the Deployment's pod
+  template - more memory after an OOM kill, or a rollback to the previous ReplicaSet revision after a
+  broken rollout. Anything else is left to a human with the diagnosis attached.
+* Validation: the remediated template runs as a clone in the isolated nexora-validation namespace
+  (deny-all network, restricted pod security, quota, Kyverno admission) and must become Ready and stay
+  Ready without restarts.
+* Approval: nothing changes in the target namespace until an operator approves the exact plan hash.
+  The redeployment is verified; a failed one is reverted to the pre-approval template.
+
+Only Deployments in settings().healing_namespaces are ever touched; NEXORA never heals its own platform.
+"""
+import copy
+from datetime import datetime, timezone
+import hashlib
+import json
+import logging
+import re
+import threading
+import time
+
+from backend.core.config import settings
+from backend.core.security import redact
+from backend.models.tables import HealingRun, Incident
+from backend.services import incident_service
+from backend.services.rag_service import diagnose
+
+OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
+CRASH_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
+                 "CreateContainerError", "RunContainerError", "InvalidImageName", "Error"}
+MAX_MEMORY_MI = 1024
+LOG = logging.getLogger("nexora.healing")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def healable_namespaces():
+    return {n.strip() for n in settings().healing_namespaces.split(",") if n.strip()}
+
+
+def fingerprint(namespace, deployment):
+    return hashlib.sha256(f"{namespace}/{deployment}".encode()).hexdigest()
+
+
+def plan_hash(plan):
+    return hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+
+
+# --------------------------------------------------------------------------- cluster access
+
+
+class Cluster:
+    """The only Kubernetes calls self-healing makes: read the target, run a validation clone, patch."""
+
+    def __init__(self):
+        import os
+
+        from kubernetes import client, config
+
+        if os.getenv("KUBERNETES_SERVICE_HOST"):
+            config.load_incluster_config()
+            api = client.ApiClient()
+        else:
+            path = settings().kube_write_config
+            if not path:
+                raise RuntimeError("Self-healing needs in-cluster credentials or KUBE_WRITE_CONFIG")
+            api = config.new_client_from_config(config_file=path)
+        self.apps, self.core = client.AppsV1Api(api), client.CoreV1Api(api)
+        self.serialize = api.sanitize_for_serialization
+
+    def deployment(self, namespace, name):
+        return self.serialize(self.apps.read_namespaced_deployment(name, namespace, _request_timeout=10))
+
+    def owner_deployment(self, namespace, pod):
+        """The Deployment that owns a pod (pod -> ReplicaSet -> Deployment), or None."""
+        item = self.core.read_namespaced_pod(pod, namespace, _request_timeout=10)
+        for ref in item.metadata.owner_references or []:
+            if ref.kind == "ReplicaSet":
+                rs = self.apps.read_namespaced_replica_set(ref.name, namespace, _request_timeout=10)
+                for owner in rs.metadata.owner_references or []:
+                    if owner.kind == "Deployment":
+                        return owner.name
+        return None
+
+    def evidence(self, namespace, name):
+        deployment = self.deployment(namespace, name)
+        selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        pods, logs = [], []
+        for pod in self.serialize(self.core.list_namespaced_pod(namespace, label_selector=selector, _request_timeout=10))["items"]:
+            for status in pod.get("status", {}).get("containerStatuses") or []:
+                waiting = (status.get("state") or {}).get("waiting") or {}
+                terminated = (status.get("lastState") or {}).get("terminated") or {}
+                pods.append({"pod": pod["metadata"]["name"], "container": status["name"], "phase": pod["status"].get("phase"),
+                             "ready": status.get("ready", False), "restarts": status.get("restartCount", 0),
+                             "waiting_reason": waiting.get("reason", ""), "waiting_message": (waiting.get("message") or "")[:300],
+                             "last_terminated_reason": terminated.get("reason", ""), "last_exit_code": terminated.get("exitCode")})
+                for previous in (True, False):
+                    try:
+                        text = self.core.read_namespaced_pod_log(pod["metadata"]["name"], namespace, container=status["name"],
+                                                                 previous=previous, tail_lines=60, _request_timeout=10)
+                        if text:
+                            logs.append({"pod": pod["metadata"]["name"], "previous": previous, "text": redact(text)[-6000:]})
+                    except Exception:  # no previous instance, or the container never started
+                        continue
+        events = [
+            {"reason": e.get("reason"), "type": e.get("type"), "message": (e.get("message") or "")[:300],
+             "object": e.get("involvedObject", {}).get("name")}
+            for e in self.serialize(self.core.list_namespaced_event(namespace, _request_timeout=10))["items"]
+            if (e.get("involvedObject", {}).get("name") or "").startswith(name)
+        ][-30:]
+        revisions = []
+        for rs in self.serialize(self.apps.list_namespaced_replica_set(namespace, label_selector=selector, _request_timeout=10))["items"]:
+            if any(o.get("name") == name for o in rs["metadata"].get("ownerReferences") or []):
+                revision = int(rs["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", "0"))
+                revisions.append({"revision": revision, "template": rs["spec"]["template"]})
+        revisions.sort(key=lambda r: r["revision"])
+        return {"namespace": namespace, "deployment": name, "template": deployment["spec"]["template"],
+                "replicas": deployment["spec"].get("replicas", 1), "pods": pods, "events": events, "logs": logs,
+                "revisions": revisions[-4:]}
+
+    def run_clone(self, run_id, namespace, template, seconds):
+        """Run the remediated template once in the isolated validation namespace and observe it."""
+        from kubernetes.client.exceptions import ApiException
+
+        target = settings().validation_namespace
+        name = f"heal-{run_id}-validate"
+        labels = {"app": name, "nexora.ai/healing-run": str(run_id)}
+        pod = copy.deepcopy(template)
+        pod["metadata"] = {"labels": labels}
+        pod["spec"]["automountServiceAccountToken"] = False
+        pod["spec"].pop("serviceAccountName", None)
+        if any("secret" in volume for volume in pod["spec"].get("volumes", [])) or any(
+            "secretKeyRef" in json.dumps(c.get("env", [])) or "secretRef" in json.dumps(c.get("envFrom", []))
+            for c in pod["spec"]["containers"]
+        ):
+            return {"passed": False, "reason": "Template reads Secrets; secrets are never copied into the validation sandbox"}
+        configmaps = []
+        for volume in pod["spec"].get("volumes", []):
+            if "configMap" in volume:
+                source = self.core.read_namespaced_config_map(volume["configMap"]["name"], namespace, _request_timeout=10)
+                copied = f"{name}-{volume['configMap']['name']}"[:63]
+                self.core.create_namespaced_config_map(target, {"metadata": {"name": copied, "labels": labels},
+                                                                "data": source.data or {}}, _request_timeout=10)
+                configmaps.append(copied)
+                volume["configMap"]["name"] = copied
+        body = {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": name, "labels": labels},
+                "spec": {"replicas": 1, "selector": {"matchLabels": labels}, "template": pod}}
+        observed, started = [], time.monotonic()
+        try:
+            try:
+                self.apps.create_namespaced_deployment(target, body, _request_timeout=15)
+            except ApiException as exc:
+                # Admission (Kyverno, pod security, quota) rejected the remediated template.
+                return {"passed": False, "reason": "Rejected at admission: " + redact(str(exc.body or exc))[:400]}
+            ready_since = None
+            while time.monotonic() - started < seconds:
+                pods = self.serialize(self.core.list_namespaced_pod(target, label_selector=f"app={name}", _request_timeout=10))["items"]
+                statuses = [s for p in pods for s in (p.get("status", {}).get("containerStatuses") or [])]
+                restarts = sum(s.get("restartCount", 0) for s in statuses)
+                ready = bool(statuses) and all(s.get("ready") for s in statuses)
+                waiting = sorted({((s.get("state") or {}).get("waiting") or {}).get("reason", "") for s in statuses} - {""})
+                terminated = sorted({((s.get("lastState") or {}).get("terminated") or {}).get("reason", "") for s in statuses} - {""})
+                observed.append({"t": round(time.monotonic() - started), "ready": ready, "restarts": restarts,
+                                 "waiting": waiting, "last_terminated": terminated})
+                if restarts or set(waiting) & CRASH_REASONS:
+                    return {"passed": False, "reason": f"Clone failed in isolation: waiting {waiting}, last terminated {terminated}, restarts {restarts}",
+                            "observed": observed[-8:], "namespace": target}
+                ready_since = (ready_since or time.monotonic()) if ready else None
+                # Ready, and still Ready with no restart for 30 s: survives start-up and the first load.
+                if ready_since and time.monotonic() - ready_since >= 30:
+                    return {"passed": True, "reason": "Clone became Ready and stayed Ready for 30 s without restarts",
+                            "observed": observed[-8:], "namespace": target, "seconds": round(time.monotonic() - started)}
+                time.sleep(3)
+            return {"passed": False, "reason": f"Clone was not stably Ready within {seconds} s", "observed": observed[-8:], "namespace": target}
+        finally:
+            for call in (lambda: self.apps.delete_namespaced_deployment(name, target, propagation_policy="Foreground", _request_timeout=15),
+                         *[lambda c=c: self.core.delete_namespaced_config_map(c, target, _request_timeout=10) for c in configmaps]):
+                try:
+                    call()
+                except Exception:
+                    LOG.warning("Validation clone cleanup incomplete for run %s", run_id)
+
+    def replace_template(self, namespace, name, template):
+        patch = [{"op": "replace", "path": "/spec/template", "value": template}]
+        self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
+
+    def wait_healthy(self, namespace, name, seconds):
+        from backend.services.kubernetes_service import healthy
+
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if healthy(self.deployment(namespace, name)):
+                return True
+            time.sleep(3)
+        return False
+
+
+# --------------------------------------------------------------------------- planning
+
+
+def evidence_log(evidence):
+    """A failure log for the RAG diagnosis, assembled from Kubernetes evidence."""
+    lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy."]
+    for p in evidence["pods"]:
+        lines.append(f"pod/{p['pod']} container {p['container']}: phase={p['phase']} ready={p['ready']} restarts={p['restarts']}"
+                     + (f" waiting={p['waiting_reason']} {p['waiting_message']}" if p["waiting_reason"] else "")
+                     + (f" last_terminated={p['last_terminated_reason']} exit_code={p['last_exit_code']}" if p["last_terminated_reason"] else ""))
+    for e in evidence["events"][-12:]:
+        lines.append(f"event {e['type']} {e['reason']} {e['object']}: {e['message']}")
+    for item in evidence["logs"][-3:]:
+        lines.append(f"--- logs of {item['pod']}{' (previous instance)' if item['previous'] else ''} ---")
+        lines.extend(item["text"].splitlines()[-25:])
+    return redact("\n".join(lines))[:30000]
+
+
+def memory_mi(value):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(Ki|Mi|Gi|K|M|G)?", str(value or ""))
+    if not match:
+        return None
+    number, unit = float(match.group(1)), match.group(2) or ""
+    return number * {"Ki": 1 / 1024, "K": 1 / 1048.576, "Mi": 1, "M": 0.953674, "Gi": 1024, "G": 953.674, "": 1 / 1048576}[unit]
+
+
+def plan_remediation(evidence, diagnosis):
+    """Map the diagnosed failure to one bounded pod-template change, or None for a human."""
+    template = evidence["template"]
+    oom = sorted({p["container"] for p in evidence["pods"] if p["last_terminated_reason"] == "OOMKilled"})
+    rationale = diagnosis.get("summary", "")
+    precedent = [i for i in diagnosis.get("similar_incidents", []) if i.get("outcome", "").startswith("resolved")][:2]
+    if oom:
+        new = copy.deepcopy(template)
+        changes = []
+        for container in new["spec"]["containers"]:
+            if container["name"] not in oom:
+                continue
+            limits = container.setdefault("resources", {}).setdefault("limits", {})
+            current = memory_mi(limits.get("memory"))
+            if current is None:
+                return None
+            target = min(int(current * 2), MAX_MEMORY_MI)
+            if target <= current:
+                return None  # already at the ceiling: more memory is not a bounded fix
+            limits["memory"] = f"{target}Mi"
+            changes.append({"container": container["name"], "memory_limit": [f"{int(current)}Mi", f"{target}Mi"]})
+        return {"kind": "increase_memory", "summary": "Raise the memory limit of " + ", ".join(
+                    f"{c['container']} from {c['memory_limit'][0]} to {c['memory_limit'][1]}" for c in changes),
+                "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
+    crashing = {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
+        p["restarts"] and not p["ready"] for p in evidence["pods"])
+    previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
+    if crashing and previous:
+        target = previous[-1]
+        restored = copy.deepcopy(target["template"])
+        restored.setdefault("metadata", {}).pop("labels", None)
+        restored["metadata"]["labels"] = template.get("metadata", {}).get("labels", {})
+        old_images = [c["image"] for c in template["spec"]["containers"]]
+        new_images = [c["image"] for c in restored["spec"]["containers"]]
+        return {"kind": "rollback", "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}",
+                "changes": [{"images": [old_images, new_images], "revision": target["revision"]}],
+                "rationale": rationale, "precedent": precedent, "template": restored}
+    return None
+
+
+# --------------------------------------------------------------------------- lifecycle
+
+
+def detect(db, alerts, trigger="alert", cluster=None):
+    """Create one run per unhealthy managed Deployment; an open run absorbs repeat alerts."""
+    created = []
+    allowed = healable_namespaces()
+    for alert in alerts:
+        labels = alert.get("labels", {})
+        if alert.get("status", "firing") != "firing" or labels.get("namespace") not in allowed:
+            continue
+        namespace, deployment = labels["namespace"], labels.get("deployment")
+        if not deployment and labels.get("pod"):
+            try:
+                deployment = (cluster or Cluster()).owner_deployment(namespace, labels["pod"])
+            except Exception:
+                deployment = None
+        if not deployment:
+            continue
+        key = fingerprint(namespace, deployment)
+        if db.query(HealingRun).filter(HealingRun.fingerprint == key, HealingRun.status.in_(OPEN)).first():
+            continue
+        run = HealingRun(trigger=trigger, fingerprint=key, namespace=namespace, deployment=deployment,
+                         alert=labels.get("alertname", "manual"), message="Detected; collecting evidence")
+        db.add(run)
+        db.flush()
+        created.append(run)
+    db.commit()
+    return created
+
+
+def schedule(run_id):
+    threading.Thread(target=process, args=(run_id,), daemon=True, name=f"nexora-healing-{run_id}").start()
+
+
+def process(run_id, factory=None, cluster=None):
+    from backend.core.database import SessionLocal
+
+    with (factory or SessionLocal)() as db:
+        run = db.get(HealingRun, run_id)
+        try:
+            k = cluster or Cluster()
+            run.status, run.message = "diagnosing", "Collecting pod status, events and logs"
+            db.commit()
+            evidence = k.evidence(run.namespace, run.deployment)
+            log = evidence_log(evidence)
+            _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
+            run.incident_id, run.diagnosed_at = incident.id, now()
+            run.evidence_json = {k: v for k, v in evidence.items() if k != "revisions"} | {
+                "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis}
+            plan = plan_remediation(evidence, diagnosis)
+            if plan is None:
+                run.status = "needs_human"
+                run.message = "Diagnosed; no bounded automatic remediation applies. Review the diagnosis."
+                db.commit()
+                return
+            run.plan_json, run.content_hash = plan, plan_hash(plan)
+            run.status, run.message = "validating", "Running the remediated template in the isolated validation namespace"
+            db.commit()
+            result = k.run_clone(run.id, run.namespace, plan["template"], settings().healing_validation_seconds)
+            run.validation_json, run.validated_at = result, now()
+            incident_service.update(db, incident, fix={"explanation": plan["summary"], "file_path": f"deployment/{run.deployment}"},
+                                    validation_status="passed" if result["passed"] else "failed",
+                                    deployment_status="awaiting_approval" if result["passed"] else "not_deployed")
+            run.status = "awaiting_approval" if result["passed"] else "validation_failed"
+            run.message = ("Validated in isolation; awaiting operator approval to redeploy" if result["passed"]
+                           else "Remediation failed isolated validation: " + result["reason"])
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            run = db.get(HealingRun, run_id)
+            run.status, run.message = "failed", f"Self-healing stopped: {type(exc).__name__}: {redact(str(exc))[:300]}"
+            db.commit()
+            LOG.warning("Healing run %s failed: %s", run_id, type(exc).__name__)
+
+
+def approve(db, run, content_hash, actor, cluster=None):
+    if run.status != "awaiting_approval":
+        raise ValueError(f"Run is {run.status}; only a validated plan awaiting approval can be applied")
+    if content_hash != run.content_hash or plan_hash(run.plan_json) != run.content_hash:
+        raise ValueError("Approval hash does not match the validated plan")
+    k = cluster or Cluster()
+    before = k.deployment(run.namespace, run.deployment)["spec"]["template"]
+    run.status, run.approved_by, run.message = "approved", actor, "Approved; redeploying the validated template"
+    db.commit()
+    incident = db.get(Incident, run.incident_id) if run.incident_id else None
+    k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
+    if k.wait_healthy(run.namespace, run.deployment, 180):
+        run.status, run.message, run.resolved_at = "healed", "Redeployed and verified healthy", now()
+        if incident:
+            incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
+    else:
+        k.replace_template(run.namespace, run.deployment, before)
+        run.status = "redeploy_failed"
+        run.message = "Redeployment did not become healthy; reverted to the pre-approval template"
+        if incident:
+            incident_service.update(db, incident, deployment_status="rolled_back")
+    db.commit()
+    return run
+
+
+def reject(db, run, actor, reason=""):
+    if run.status not in {"awaiting_approval", "validation_failed", "needs_human"}:
+        raise ValueError(f"Run is {run.status} and cannot be rejected")
+    run.status, run.approved_by = "rejected", actor
+    run.message = "Rejected by operator" + (f": {reason}" if reason else "")
+    if run.incident_id and (incident := db.get(Incident, run.incident_id)):
+        incident_service.update(db, incident, deployment_status="rejected", resolution=run.message)
+    db.commit()
+    return run
+
+
+def view(run, detail=False):
+    data = {"id": run.id, "trigger": run.trigger, "namespace": run.namespace, "deployment": run.deployment,
+            "alert": run.alert, "status": run.status, "message": run.message, "incident_id": run.incident_id,
+            "plan": {k: v for k, v in (run.plan_json or {}).items() if k != "template"},
+            "validation": run.validation_json, "content_hash": run.content_hash, "approved_by": run.approved_by,
+            **{f: getattr(run, f).isoformat() if getattr(run, f) else None
+               for f in ["detected_at", "diagnosed_at", "validated_at", "resolved_at"]}}
+    if detail:
+        data["evidence"] = run.evidence_json
+        data["template"] = (run.plan_json or {}).get("template")
+    return data

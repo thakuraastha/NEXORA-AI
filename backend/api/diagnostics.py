@@ -2,9 +2,11 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
-from backend.core.security import admin, content_hash, editable_path
+from backend.core.security import admin, content_hash, editable_path, redact
 from backend.api.projects import fetch
-from backend.models.tables import Diagnosis
+from sqlalchemy import select
+from backend.models.tables import Diagnosis, Incident
+from backend.services import incident_service
 from backend.schemas.requests import LogRequest, FixRequest, ApproveRequest
 from backend.services.rag_service import diagnose
 from backend.services.fix_service import suggest
@@ -23,15 +25,18 @@ def ai_call(fn):
         ) from exc
 
 
+def remembered_diagnosis(db, log, project_id, source="diagnosis"):
+    """Diagnose with recall of similar past incidents, then remember this one."""
+    return incident_service.diagnose_with_memory(db, log, diagnose, project_id, source, call=ai_call)
+
+
 @router.post("/api/diagnose")
 def diagnosis(body: LogRequest, db: Session = Depends(get_db)):
     if body.project_id is not None:
         fetch(db, body.project_id)
-    result = ai_call(lambda: diagnose(body.log))
-    row = Diagnosis(project_id=body.project_id, error_summary=result["summary"], evidence_json=result)
-    db.add(row)
+    row, incident, result = remembered_diagnosis(db, body.log, body.project_id)
     db.commit()
-    return {"diagnosis_id": row.id, **result}
+    return {"diagnosis_id": row.id, "incident_id": incident.id, **result}
 
 
 @router.post("/api/fixes/suggest")
@@ -43,14 +48,14 @@ def fix(body: FixRequest, db: Session = Depends(get_db)):
             raise HTTPException(409, "Before text does not match current project file")
     result = None
     if body.diagnosis_id is not None:
-        from backend.core.security import redact
-
         previous = db.get(Diagnosis, body.diagnosis_id)
         # Only the diagnosis of this exact (redacted) log may be reused.
         if previous and previous.evidence_json.get("redacted_log") == redact(body.log):
             result = previous.evidence_json
     if result is None:
-        result = ai_call(lambda: diagnose(body.log))
+        _, incident, result = remembered_diagnosis(db, body.log, body.project_id)
+    else:
+        incident = db.scalars(select(Incident).where(Incident.diagnosis_id == body.diagnosis_id)).first()
     proposal = ai_call(lambda: suggest(body.log, body.file_path, body.before, result))
     row = Diagnosis(
         project_id=body.project_id,
@@ -59,8 +64,10 @@ def fix(body: FixRequest, db: Session = Depends(get_db)):
         suggested_fix=json.dumps(proposal),
     )
     db.add(row)
+    if incident is not None:
+        incident_service.update(db, incident, fix=proposal)
     db.commit()
-    return {"diagnosis_id": row.id, **proposal, "diagnosis": result}
+    return {"diagnosis_id": row.id, "incident_id": incident.id if incident else None, **proposal, "diagnosis": result}
 
 
 @router.post("/api/fixes/{diagnosis_id}/apply", dependencies=[Depends(admin)])

@@ -101,6 +101,12 @@ echo "== AppArmor profile nexora-workload"
 install -m 0644 "$SRC/kubernetes/platform/apparmor/nexora-workload" /etc/apparmor.d/nexora-workload
 apparmor_parser -r /etc/apparmor.d/nexora-workload
 
+echo "== host services: nightly verified backup"
+install -m 0750 "$SRC/deploy/gcp/backup.sh" /usr/local/sbin/nexora-backup
+install -m 0644 "$SRC/deploy/gcp/nexora-backup.service" "$SRC/deploy/gcp/nexora-backup.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nexora-backup.timer >/dev/null
+
 echo "== pulling tested images"
 for image in "$PLATFORM_IMAGE" "$VALIDATION_IMAGE"; do
   k3s crictl pull --creds "oauth2accesstoken:$(token)" "$image" >/dev/null
@@ -114,6 +120,15 @@ helm upgrade --install nexora-monitoring prometheus-community/kube-prometheus-st
   -f "$SRC/monitoring/prometheus/values.yaml" -f "$SRC/monitoring/prometheus/k3s-values.yaml" \
   --atomic --wait --timeout 15m >/dev/null
 
+echo "== admission policies (Kyverno chart $(cat "$SRC/kubernetes/security/KYVERNO_CHART_VERSION"))"
+helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
+helm repo update kyverno >/dev/null
+helm upgrade --install kyverno kyverno/kyverno --namespace kyverno --create-namespace \
+  --version "$(cat "$SRC/kubernetes/security/KYVERNO_CHART_VERSION")" -f "$SRC/kubernetes/security/kyverno-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+# Policies are in force before any platform workload below is admitted.
+kubectl apply -f "$SRC/kubernetes/security/kyverno-policies.yaml"
+
 echo "== platform manifests"
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml" \
   -f "$SRC/kubernetes/platform/model-power.yaml" -f "$SRC/kubernetes/platform/validation.yaml" \
@@ -122,7 +137,8 @@ kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml"
 kubectl -n nexora get secret nexora-github-connections >/dev/null 2>&1 ||
   kubectl -n nexora create secret generic nexora-github-connections
 sed '1,/^---$/d' "$SRC/kubernetes/platform/github-connections.yaml" | kubectl apply -f -
-kubectl apply -f "$SRC/kubernetes/monitoring/dashboard.yaml" -f "$SRC/kubernetes/monitoring/alerts.yaml"
+kubectl apply -f "$SRC/kubernetes/monitoring/dashboard.yaml" -f "$SRC/kubernetes/monitoring/alerts.yaml" \
+  -f "$SRC/kubernetes/monitoring/logging.yaml"
 
 if ! kubectl -n nexora get secret nexora-settings >/dev/null 2>&1; then
   # The workspace token lives in Secret Manager; it is never printed or written to disk.
@@ -149,7 +165,39 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=CHROMA_PATH=/app/data/chroma \
   --from-literal=HF_HOME=/app/data/huggingface \
   --from-literal=VALIDATION_NAMESPACE=nexora-validation \
+  --from-literal=HEALING_NAMESPACES=nexora-chaos \
   --from-literal=VALIDATION_IMAGE="$VALIDATION_IMAGE" | kubectl apply -f -
+
+echo "== progressive delivery (Argo Rollouts chart $(cat "$SRC/kubernetes/delivery/ARGO_ROLLOUTS_CHART_VERSION"))"
+helm repo add argo https://argoproj.github.io/argo-helm >/dev/null 2>&1 || true
+helm repo update argo >/dev/null
+helm upgrade --install argo-rollouts argo/argo-rollouts --namespace argo-rollouts --create-namespace \
+  --version "$(cat "$SRC/kubernetes/delivery/ARGO_ROLLOUTS_CHART_VERSION")" -f "$SRC/kubernetes/delivery/argo-rollouts-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/delivery/canary.yaml" | kubectl apply -f -
+
+echo "== GitOps drift detection (Argo CD chart $(cat "$SRC/kubernetes/gitops/ARGO_CD_CHART_VERSION"))"
+helm upgrade --install argocd argo/argo-cd --namespace argocd --create-namespace \
+  --version "$(cat "$SRC/kubernetes/gitops/ARGO_CD_CHART_VERSION")" -f "$SRC/kubernetes/gitops/argo-cd-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+# Read-only repository credential from Secret Manager, passed on stdin; never printed or stored on disk.
+curl -sf -H "Authorization: Bearer $(token)" \
+  "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/nexora-github-token/versions/latest:access" |
+  python3 -c 'import base64, json, sys; token = base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip(); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-repository", "namespace": "argocd", "labels": {"argocd.argoproj.io/secret-type": "repository"}}, "stringData": {"type": "git", "url": "https://github.com/thakuraastha/NEXORA-AI.git", "username": "x-access-token", "password": token}}))' |
+  kubectl apply -f - >/dev/null
+kubectl apply -f "$SRC/kubernetes/gitops/application.yaml"
+
+echo "== chaos lab and self-healing detection"
+sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml" | kubectl apply -f -
+# One detection-only token, shared by Alertmanager (sender) and the backend (receiver). Created once;
+# passed on stdin so it never appears in arguments or logs.
+if ! kubectl -n nexora-chaos get secret nexora-healing-webhook >/dev/null 2>&1; then
+  python3 -c 'import json, secrets; print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-healing-webhook", "namespace": "nexora-chaos"}, "stringData": {"token": secrets.token_urlsafe(32)}}))' |
+    kubectl create -f - >/dev/null
+fi
+kubectl -n nexora-chaos get secret nexora-healing-webhook -o jsonpath='{.data.token}' |
+  python3 -c 'import base64, json, sys; print(json.dumps({"stringData": {"HEALING_WEBHOOK_TOKEN": base64.b64decode(sys.stdin.read()).decode()}}))' |
+  kubectl -n nexora patch secret nexora-settings --type merge --patch-file /dev/stdin >/dev/null
 
 # In-cluster Ollama is the AI runtime here (no Mac): running, 7 of 8 vCPUs, 7B model memory.
 sed -e 's/^  replicas: 0$/  replicas: 1/' \

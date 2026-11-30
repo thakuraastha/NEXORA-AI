@@ -21,3 +21,6 @@ docs/*
 
 .ci-evidence/
 .trivy-cache/
+
+deploy/terraform/.terraform/
+deploy/terraform/terraform.tfvars

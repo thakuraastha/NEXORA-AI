@@ -19,3 +19,8 @@ data/
 
 .ci-evidence/
 .trivy-cache/
+
+# Terraform: local variables (billing account), provider plugins and local state never enter Git.
+deploy/terraform/terraform.tfvars
+deploy/terraform/.terraform/
+deploy/terraform/*.tfstate*

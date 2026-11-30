@@ -267,8 +267,10 @@ def test_main_pushes_are_never_cancelled_and_cloud_timeouts_fit_the_lease():
     import yaml
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    assert "github.event_name == 'push' && github.sha" in workflow["concurrency"]["group"]
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha" in workflow["concurrency"]["group"]
+    # Every commit on every branch is built and tested.
+    assert workflow["on"]["push"]["branches"] == ["**"]
     build = yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())
     steps = {step["id"]: step for step in build["steps"]}
 

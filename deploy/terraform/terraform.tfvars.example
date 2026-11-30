@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (git-ignored) and fill in. No secret values belong here:
+# secret *versions* are never managed by Terraform, so they never enter the state.
+github_app_installation_id        = "000000000"
+github_oauth_token_secret_version = "projects/PROJECT/locations/REGION/secrets/CONNECTION-github-oauthtoken-XXXXXX/versions/latest"
+billing_account                   = "XXXXXX-XXXXXX-XXXXXX"

@@ -19,17 +19,19 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}, appArmorProfile: {type: Localhost, localhostProfile: nexora-workload}}
       containers:
       - name: api
-        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        # Writes go only to the data volume and /tmp; the image itself stays immutable.
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
         image: PLATFORM_IMAGE
         command: [uvicorn, 'backend.main:app', --host, '0.0.0.0', --port, '8000']
         envFrom: [{secretRef: {name: nexora-settings}}, {configMapRef: {name: nexora-settings}}]
+        env: [{name: HOME, value: /tmp}]
         ports: [{name: http, containerPort: 8000}]
         resources: {requests: {cpu: 200m, memory: 512Mi}, limits: {cpu: '2', memory: 2Gi}}
         startupProbe: {httpGet: {path: /health, port: http}, periodSeconds: 3, failureThreshold: 60}
         readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 5}
         livenessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 15}
-        volumeMounts: [{name: data, mountPath: /app/data}]
-      volumes: [{name: data, persistentVolumeClaim: {claimName: nexora-data}}]
+        volumeMounts: [{name: data, mountPath: /app/data}, {name: tmp, mountPath: /tmp}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: nexora-data}}, {name: tmp, emptyDir: {sizeLimit: 1Gi}}]
 ---
 apiVersion: v1
 kind: Service
@@ -51,13 +53,15 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: ui
-        securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
         image: PLATFORM_IMAGE
         command: [streamlit, run, frontend/app.py, --server.address, '0.0.0.0', --server.port, '8501', --browser.gatherUsageStats, 'false']
-        env: [{name: BACKEND_URL, value: 'http://nexora-backend:8000'}]
+        env: [{name: BACKEND_URL, value: 'http://nexora-backend:8000'}, {name: HOME, value: /tmp}]
         ports: [{name: http, containerPort: 8501}]
         resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: '1', memory: 512Mi}}
         readinessProbe: {httpGet: {path: /_stcore/health, port: http}, periodSeconds: 5}
+        volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {sizeLimit: 256Mi}}]
 ---
 apiVersion: v1
 kind: Service

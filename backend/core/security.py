@@ -23,12 +23,21 @@ def admin(request: Request, authorization: str = Header(default="")):
     actor, role = identity(authorization)
     required = (
         "operator"
-        if any(part in request.url.path for part in ["/deployments/", "/deliveries/", "/backups", "/audit"])
+        if any(part in request.url.path for part in ["/deployments/", "/deliveries/", "/backups", "/audit", "/healing/"])
         else "developer"
     )
     if {"viewer": 0, "developer": 1, "operator": 2}.get(role, -1) < {"developer": 1, "operator": 2}[required]:
         raise HTTPException(403, f"{required.title()} access required")
     request.state.actor, request.state.role = actor, role
+
+
+def healing_webhook(authorization: str = Header(default="")):
+    """Alertmanager's credential: it may only report detections, never approve or apply anything."""
+    token = settings().healing_webhook_token
+    if not token:
+        raise HTTPException(503, "Self-healing webhook is not configured")
+    if not hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+        raise HTTPException(401, "Invalid self-healing webhook credential")
 
 
 def workspace_write(request: Request, authorization: str = Header(default="")):
