@@ -1,5 +1,5 @@
 import streamlit as st
-from client import setup, api, fingerprint, authorized, need_admin
+from client import setup, api, fingerprint, authorized, need_admin, professional_text
 
 setup("AI failure diagnostics")
 log = st.text_area(
@@ -23,7 +23,7 @@ if saved:
     else:
         result = saved["value"]
         st.subheader("Diagnosis")
-        st.text(result["summary"])
+        st.text(professional_text(result["summary"]))
         for label, key in [
             ("Possible causes", "possible_causes"),
             ("Evidence from your log", "evidence"),
@@ -32,8 +32,8 @@ if saved:
         ]:
             st.markdown("**" + label + "**")
             for text in result.get(key, []):
-                st.text("• " + text)
-        st.warning("Uncertainty: " + result.get("uncertainty", "No additional evidence provided"))
+                st.text("• " + (text if key == "evidence" else professional_text(text)))
+        st.warning("Uncertainty: " + professional_text(result.get("uncertainty", "No additional evidence provided")))
         similar = result.get("similar_incidents") or []
         st.markdown("**Similar past incidents from memory**")
         if not similar:

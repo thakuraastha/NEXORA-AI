@@ -5,9 +5,9 @@ from client import setup, api, authorized, need_admin, BASE, invalidate, cached_
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
 need_admin()
-with st.expander("Keep your Mac light", expanded=False):
+with st.expander("AI runtime resource controls", expanded=False):
     st.write(
-        "The local cluster uses 6 vCPUs and 10 GB RAM. AI runs on your Mac's Ollama by default; the optional in-cluster model uses four threads and should be paused after AI work."
+        "These controls operate on the configured Ollama runtime. Model power state is reported by the backend; this page does not infer the cloud VM capacity from local development settings."
     )
     if (cached_get("models", "/api/models") or {}).get("runtime") == "host":
         st.caption("AI runs on your Mac's Ollama, so there is no cluster model to pause.")
@@ -16,7 +16,7 @@ with st.expander("Keep your Mac light", expanded=False):
         if result:
             invalidate("models")
             st.success("Models paused. Saved projects and monitoring remain available.")
-    st.caption("To release the entire VM when finished: python -m scripts.workspace_control stop")
+    st.caption("Cloud VM scheduling is managed separately through the existing cloud configuration.")
 if st.button("Create verified database backup", disabled=not authorized("operator")):
     result = api("POST", "/api/backups")
     if result:

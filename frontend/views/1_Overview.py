@@ -10,7 +10,7 @@ if projects is not None:
     metrics[1].metric("With generated files", sum(bool(p["files"]) for p in projects))
     metrics[2].metric("Approved for publishing", sum(bool(p.get("approved_hash")) for p in projects))
     st.markdown(
-        '<div class="section-label"><h3>Your projects</h3><span>EVERY IDEA HAS A HOME</span></div>',
+        '<div class="section-label"><h3>Your projects</h3></div>',
         unsafe_allow_html=True,
     )
     if projects:
@@ -26,7 +26,7 @@ if projects is not None:
                 name = html.escape(project["name"])
                 description = html.escape((project.get("description") or "Ready for your next idea.")[:150])
                 col.markdown(
-                    f'<div class="project-card"><span class="project-icon">⌘</span><h3>{name}</h3><p>{description}</p><span class="tag">{status}</span></div>',
+                    f'<div class="project-card"><h3>{name}</h3><p>{description}</p><span class="tag">{status}</span></div>',
                     unsafe_allow_html=True,
                 )
                 if project["files"] and col.button("Review files →", key=f"overview.open.{project['id']}"):

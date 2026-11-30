@@ -20,6 +20,7 @@ COPY .github .github
 COPY kubernetes kubernetes
 COPY monitoring monitoring
 COPY migrations ./migrations
+COPY deploy/terraform/*.tf ./deploy/terraform/
 COPY docs ./docs
 RUN mkdir -p data && chown -R 10001:10001 data
 ENV PYTHONDONTWRITEBYTECODE=1

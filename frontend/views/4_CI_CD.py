@@ -67,7 +67,7 @@ if pending:
     checks = st.session_state.get("ci.preflight")
     if checks and checks.get("image") == item["image"]:
         for check in checks["checks"]:
-            st.write(("✓ " if check["passed"] else "⚠ ") + check["check"] + " · " + check["detail"])
+            st.write(("Passed: " if check["passed"] else "Failed: ") + check["check"] + " · " + check["detail"])
     approve = st.checkbox(
         "I approve deploying this exact tested image to the local Kubernetes cluster",
         key=f"ci.delivery.approve.{selected}.{item['commit_sha']}",
