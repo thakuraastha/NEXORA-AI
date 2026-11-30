@@ -123,10 +123,8 @@ def summary(row, relevance=None):
 def similar(db, signal, k=3, exclude=None):
     """Past incidents most similar to this failure signal, best first; empty when memory is empty."""
     try:
-        database = store()
-        if database._collection.count() == 0:
-            return []
-        hits = database.similarity_search_with_relevance_scores(signal, k=k + 1)
+        # An empty index simply returns no hits; no private store internals are inspected.
+        hits = store().similarity_search_with_relevance_scores(signal, k=k + 1)
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident recall unavailable: %s", type(exc).__name__)
         return []

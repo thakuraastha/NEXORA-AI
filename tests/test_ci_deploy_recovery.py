@@ -19,17 +19,20 @@ args = sys.argv[1:]
 with open(os.environ['AUDIT_ACTION_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\n')
 lease = Path(os.environ['AUDIT_LEASE'])
-# Like the real kubectl, consume a piped patch; exiting early would break the writer's pipe.
-if '--patch-file' in args and args[args.index('--patch-file') + 1] == '/dev/stdin':
-    sys.stdin.read()
-if 'lease' in args or (args[2:3] == ['create'] and '-f' in args and 'Lease' in (body := sys.stdin.read())) or \
+# Like the real kubectl, always consume piped input (-f - or --patch-file /dev/stdin); exiting
+# without reading races the writer into a broken pipe, and pipefail then aborts the script.
+piped = ''
+if ('-f' in args and args[args.index('-f') + 1] == '-') or (
+        '--patch-file' in args and args[args.index('--patch-file') + 1] == '/dev/stdin'):
+    piped = sys.stdin.read()
+if 'lease' in args or (args[2:3] == ['create'] and '-f' in args and 'Lease' in (body := piped)) or \
         (args[2:3] == ['replace']):
     if args[2:3] == ['create']:
         if lease.exists():
             sys.stderr.write('Error from server (AlreadyExists): leases "nexora-operation-lock" already exists\n'); sys.exit(1)
         data = json.loads(body); data['metadata']['resourceVersion'] = '1'; lease.write_text(json.dumps(data)); print('lease/x'); sys.exit(0)
     if args[2:3] == ['replace']:
-        data = json.loads(sys.stdin.read()); current = json.loads(lease.read_text())
+        data = json.loads(piped); current = json.loads(lease.read_text())
         if data['metadata'].get('resourceVersion') != current['metadata']['resourceVersion']:
             sys.stderr.write('Conflict\n'); sys.exit(1)
         data['metadata']['resourceVersion'] = str(int(current['metadata']['resourceVersion']) + 1); lease.write_text(json.dumps(data)); print('lease/x'); sys.exit(0)
@@ -63,7 +66,9 @@ def run_deploy(tmp_path, rollback_fails=False, ready="1", lease=None):
         path.write_text(source)
         path.chmod(0o755)
     executable("kubectl", "#!" + sys.executable + '\n' + KUBECTL_DOUBLE)
-    executable("curl", '#!/bin/sh\ncase "$*" in *project/project-id*) echo audit-project;; *nexora-domain*) echo audit.invalid;; *) echo \'{"access_token":"audit-fixture"}\';; esac\n')
+    executable("curl", '#!/bin/sh\ncase "$*" in *project/project-id*) echo audit-project;; *nexora-domain*) echo audit.invalid;;'
+               ' *secretmanager.googleapis.com*) echo \'{"payload":{"data":"YXVkaXQtcmVwby10b2tlbg=="}}\';;'
+               ' *) echo \'{"access_token":"audit-fixture"}\';; esac\n')
     for name in ['install', 'apparmor_parser', 'helm', 'k3s', 'systemctl']:
         executable(name, '#!/bin/sh\nexit 0\n')
     executable("python3", '''#!/bin/sh

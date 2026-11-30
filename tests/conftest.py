@@ -79,18 +79,20 @@ def incident_memory(monkeypatch, request):
     """Each unit test gets its own in-memory incident index with offline embeddings."""
     if request.node.get_closest_marker("integration"):
         return None
-    import uuid
     from functools import lru_cache
 
     from backend.services import incident_service
 
     @lru_cache
     def store():
-        import chromadb
-        from langchain_chroma import Chroma
+        # langchain-core's in-memory store (cosine relevance): no Chroma or model download in CI.
+        from langchain_core.vectorstores import InMemoryVectorStore
 
-        return Chroma(client=chromadb.EphemeralClient(), collection_name="incidents-" + uuid.uuid4().hex,
-                      embedding_function=TokenEmbeddings(), collection_metadata={"hnsw:space": "cosine"})
+        class CosineStore(InMemoryVectorStore):
+            def _select_relevance_score_fn(self):
+                return lambda similarity: similarity  # scores are already cosine similarities
+
+        return CosineStore(TokenEmbeddings())
 
     monkeypatch.setattr(incident_service, "store", store)
     return store
