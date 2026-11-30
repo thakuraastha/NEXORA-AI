@@ -209,6 +209,9 @@ class FakeCluster:
     def delete_expired_lease(self, lease):
         self.leases_removed.append(lease["metadata"]["uid"])
 
+    def record_verified_revisions(self, namespace):
+        return {}
+
     def stuck_deployments(self, namespace):
         return [{"name": "chaos-shop", "message": "ReplicaSet has timed out progressing"}] if namespace == "nexora-chaos" else []
 

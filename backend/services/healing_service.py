@@ -124,7 +124,9 @@ class Cluster:
                 revision = int(rs["metadata"].get("annotations", {}).get("deployment.kubernetes.io/revision", "0"))
                 revisions.append({"revision": revision, "template": rs["spec"]["template"]})
         revisions.sort(key=lambda r: r["revision"])
+        verified = (deployment["metadata"].get("annotations") or {}).get("nexora.ai/verified-revision")
         return {"namespace": namespace, "deployment": name, "template": deployment["spec"]["template"],
+                "verified_revision": int(verified) if verified and verified.isdigit() else None,
                 "replicas": deployment["spec"].get("replicas", 1), "pods": pods, "events": events, "logs": logs,
                 "revisions": revisions[-4:]}
 
@@ -318,14 +320,19 @@ def plan_remediation(evidence, diagnosis):
     crashing = functional or {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
         p["restarts"] and not p["ready"] for p in evidence["pods"])
     previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
+    # Restore the last verified healthy release (recorded by the watchdog after a business check), not
+    # merely the previous revision: back-to-back bad releases make "previous" another broken one.
+    verified = [r for r in previous if r["revision"] == evidence.get("verified_revision")]
     if crashing and previous:
-        target = previous[-1]
+        target = verified[-1] if verified else previous[-1]
         restored = copy.deepcopy(target["template"])
         restored.setdefault("metadata", {}).pop("labels", None)
         restored["metadata"]["labels"] = template.get("metadata", {}).get("labels", {})
         old_images = [c["image"] for c in template["spec"]["containers"]]
         new_images = [c["image"] for c in restored["spec"]["containers"]]
-        return {"kind": "rollback", "level": 2, "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}",
+        return {"kind": "rollback", "level": 2, "verified_target": bool(verified),
+                "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}"
+                           + (" (last verified healthy release)" if verified else " (previous revision; none verified yet)"),
                 "changes": [{"images": [old_images, new_images], "revision": target["revision"]}],
                 "rationale": rationale, "precedent": precedent, "template": restored}
     return None
@@ -370,6 +377,10 @@ def _detect(db, alerts, trigger, cluster):
             deployment = resolve_deployment(cluster, namespace, labels["pod"])
         if not deployment:
             continue
+        # Alert labels are free text: an alert naming a missing Deployment opened a run that then 404ed
+        # (live finding). Watchdog findings come from listing the cluster, so they exist by construction.
+        if trigger == "alert" and labels.get("deployment") and not exists(cluster, namespace, deployment):
+            continue
         key = fingerprint(namespace, deployment)
         open_runs = db.query(HealingRun).filter(HealingRun.fingerprint == key, HealingRun.status.in_(OPEN)).all()
         moment = now()
@@ -388,6 +399,14 @@ def _detect(db, alerts, trigger, cluster):
 
 
 POD_NAME = re.compile(r"^(?P<deployment>[a-z0-9-]+?)-[a-z0-9]{8,10}-[a-z0-9]{5}$")
+
+
+def exists(cluster, namespace, deployment):
+    try:
+        (cluster or Cluster()).deployment(namespace, deployment)
+        return True
+    except Exception:
+        return False
 
 
 def resolve_deployment(cluster, namespace, pod):

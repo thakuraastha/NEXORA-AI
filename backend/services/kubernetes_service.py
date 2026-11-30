@@ -322,3 +322,33 @@ class WatchdogCluster(KubernetesService):
                 if condition.get("type") == "Progressing" and condition.get("reason") == "ProgressDeadlineExceeded":
                     stuck.append({"name": item["metadata"]["name"], "message": (condition.get("message") or "")[:300]})
         return stuck
+
+
+    def record_verified_revisions(self, namespace):
+        """Mark the revision a Deployment is running as its last verified healthy release, but only when it
+        is healthy AND its declared business check returns the declared answer (HTTP 200 is not enough).
+        Annotation-only patch: no rollout. Returns {deployment: revision} newly recorded."""
+        import re as _re
+
+        recorded = {}
+        for item in self.serialize(self.apps.list_namespaced_deployment(valid_name(namespace), _request_timeout=10))["items"]:
+            annotations = item["metadata"].get("annotations") or {}
+            path, name = annotations.get("nexora.ai/functional-path"), item["metadata"]["name"]
+            revision = annotations.get("deployment.kubernetes.io/revision")
+            if not path or not revision or annotations.get("nexora.ai/verified-revision") == revision or not healthy(item):
+                continue
+            try:
+                response = self.core.connect_get_namespaced_service_proxy_with_path(
+                    name + ":http", namespace, path, _preload_content=False, _request_timeout=10)
+                correct = response.status == 200 and bool(_re.search(annotations.get("nexora.ai/functional-expect", ".+"),
+                                                                    response.data.decode(errors="replace")))
+            except Exception:
+                correct = False
+            if correct:
+                from datetime import datetime, timezone
+
+                self.apps.patch_namespaced_deployment(name, namespace, {"metadata": {"annotations": {
+                    "nexora.ai/verified-revision": revision,
+                    "nexora.ai/verified-at": datetime.now(timezone.utc).isoformat()}}}, _request_timeout=10)
+                recorded[name] = revision
+        return recorded
