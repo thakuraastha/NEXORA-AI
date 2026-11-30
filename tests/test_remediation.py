@@ -871,3 +871,39 @@ def test_route_mismatch_names_the_approved_route_spelling(monkeypatch):
     monkeypatch.setattr(generator_service.settings(), "generation_mode", "llm")
     with pytest.raises(ValueError, match=r"missing: GET /tasks/\{task_id\}; unexpected: none"):
         generator_service._generate_once("A task API", "fastapi-tasks", "m", scope)
+
+
+def test_contract_repair_adds_only_missing_routes_and_applies_small_edits(monkeypatch):
+    from backend.services import generator_service
+
+    head = (
+        "from fastapi import FastAPI, HTTPException\nfrom pydantic import BaseModel\napp = FastAPI()\n"
+        "tasks = {}\n"
+        "class TaskIn(BaseModel):\n    id: int\n    title: str\n"
+        '@app.get("/health")\ndef health():\n    return {"status": "ok"}\n'
+        '@app.post("/tasks", status_code=201)\ndef create(task: TaskIn):\n'
+        '    tasks[len(tasks) + 1] = task.title\n    return {"id": len(tasks), "title": task.title}\n'
+    )
+    scope = {"acceptance_checks": [{"method": "POST", "path": "/tasks", "status": 201,
+                                    "request_json": {"title": "a"}, "expected_json": {"title": "a"}}]}
+    required = ["GET /health", "POST /tasks", "GET /tasks/{task_id}"]
+    route = (
+        '@app.get("/tasks/{task_id}")\ndef get_task(task_id: int):\n    if task_id not in tasks:\n'
+        '        raise HTTPException(404)\n    return {"id": task_id, "title": tasks[task_id]}'
+    )
+    replies = [
+        {"source": route},
+        {"edits": [{"find": "    id: int\n", "replace": ""}], "explanation": "Drop id", "verification": ["POST"]},
+    ]
+    monkeypatch.setattr(generator_service, "complete_json", lambda *a, **k: replies.pop(0))
+    repaired = generator_service.repair_contract(head, scope, required)
+    assert '@app.get("/tasks/{task_id}")' in repaired and "    id: int\n" not in repaired
+    assert generator_service._gap_count(generator_service.contract_gaps(repaired, scope, required)) == 0
+
+
+def test_contract_repair_keeps_the_original_when_a_change_does_not_help(monkeypatch):
+    from backend.services import generator_service
+
+    source = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/health")\ndef health():\n    return {}\n'
+    monkeypatch.setattr(generator_service, "complete_json", lambda *a, **k: {"source": "x = 1"})
+    assert generator_service.repair_contract(source, {}, ["GET /health", "GET /tasks"]) == source

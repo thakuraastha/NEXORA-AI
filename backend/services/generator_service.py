@@ -259,6 +259,91 @@ def validate_acceptance_contract(files, scope):
         raise ValueError("app/main.py breaks the approved contract: " + " | ".join(problems)[:450])
 
 
+MISSING_ROUTE_RULES = (
+    "app/main.py is a FastAPI app that lacks some approved routes. Return {\"source\": ...} containing ONLY the "
+    "Python code for the missing route functions, one @app.<method>(path) decorated function per missing route, "
+    "using the existing app object, models and in-memory storage defined in app/main.py exactly as named there. "
+    "Satisfy the given acceptance_checks for those routes (status codes and JSON field names); return 404 for "
+    "unknown ids. Do not repeat existing code, imports already present or any other route. No placeholders."
+)
+CONTRACT_EDIT_RULES = (
+    "app/main.py breaks the approved API contract described in contract_problems. Fix only those problems with "
+    "minimal edits. Return edits (list of {find, replace}): find is 1 to 3 consecutive lines copied exactly from "
+    "app/main.py and unique in it; replace is what those lines become. Never copy the whole file. Request bodies "
+    "must be Pydantic models whose required fields are exactly the approved request fields (server-assigned "
+    "fields such as id belong only in responses). Responses must use the approved JSON field names. Also return "
+    "a one-sentence explanation and verification (list of checks)."
+)
+
+
+def _gap_count(gaps):
+    return len(gaps["missing"]) + sum(problem.count(" | ") + 1 for problem in gaps["problems"])
+
+
+def contract_gaps(source, scope, required_routes):
+    """What app/main.py still lacks against the approved scope; static only, nothing runs."""
+    from backend.services.project_context import routes
+
+    files = {"app/main.py": source}
+    gaps = {"missing": [], "problems": []}
+    if required_routes:
+        written = {re.sub(r"\{[^}]+\}", "{}", route) for route in routes(files)}
+        gaps["missing"] = sorted(r for r in required_routes if re.sub(r"\{[^}]+\}", "{}", r) not in written)
+    for check in (validate_framework_usage, lambda f: validate_acceptance_contract(f, scope)):
+        try:
+            check(files)
+        except ValueError as exc:
+            gaps["problems"].append(str(exc))
+    return gaps
+
+
+def repair_contract(source, scope, required_routes, model_name=None, rounds=2):
+    """Targeted repair: the model writes only the missing routes or a few edits, never the whole
+    file again, and a change is kept only when it leaves fewer gaps than before."""
+    from backend.services.fix_service import EditProposal, apply_edits
+
+    options = {"model_name": model_name} if model_name else {}
+    checks = (scope or {}).get("acceptance_checks", [])
+    gaps = contract_gaps(source, scope, required_routes)
+    for _ in range(rounds):
+        if not _gap_count(gaps):
+            break
+        try:
+            if gaps["missing"]:
+                wanted = {tuple(route.split(" ", 1)) for route in gaps["missing"]}
+                raw = complete_json(
+                    MISSING_ROUTE_RULES,
+                    {
+                        "app_main_py": source,
+                        "missing_routes": gaps["missing"],
+                        "acceptance_checks": [
+                            c for c in checks if any(c.get("method") == m and _matches(p, c.get("path", "")) for m, p in wanted)
+                        ],
+                    },
+                    {"type": "object", "properties": {"source": {"type": "string"}}, "required": ["source"]},
+                    output_tokens=1024,
+                    **options,
+                )
+                candidate = source.rstrip() + "\n\n\n" + str(raw.get("source", "")).strip() + "\n"
+            else:
+                raw = complete_json(
+                    CONTRACT_EDIT_RULES,
+                    {"app_main_py": source, "contract_problems": gaps["problems"], "acceptance_checks": checks},
+                    EditProposal.model_json_schema(),
+                    output_tokens=768,
+                    **options,
+                )
+                candidate = apply_edits(source, EditProposal.model_validate(raw).model_dump()["edits"])
+            validate_files({"app/main.py": candidate})
+        except Exception:  # noqa: BLE001 - an optional repair must never sink the generation
+            break  # The remaining gaps are reported to the reviewer below.
+        after = contract_gaps(candidate, scope, required_routes)
+        if _gap_count(after) >= _gap_count(gaps):
+            break
+        source, gaps = candidate, after
+    return source
+
+
 def validate_generated_modules(files):
     """Bound generated imports and reject execution primitives before review."""
     third_party = {"fastapi", "pydantic", "prometheus_client", "httpx", "pytest"}
@@ -474,6 +559,10 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
 
         # Dependency order: app/main.py, then the page, then app.js with the page's element IDs.
         updates = {"app/main.py": write("app/main.py", {})}
+        if scope:
+            # Close contract gaps with small targeted requests before the page and script are
+            # written against this file; a 7B model repairs one gap far better than a whole file.
+            updates["app/main.py"] = repair_contract(updates["app/main.py"], scope, required_routes, model_name)
         if web:
             updates["web/index.html"] = write("web/index.html", dict(updates))
             updates["web/assets/app.js"] = write(
