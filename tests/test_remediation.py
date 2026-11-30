@@ -942,3 +942,19 @@ def test_route_parameter_order_is_fixed_and_checked_by_compiling():
     compile(fixed, "app/main.py", "exec")
     annotated = "def f(q: Annotated[int, Query(default=1)], limit: int = 10):\n    return q\n"
     assert fix_parameter_order(annotated) == annotated
+
+
+def test_setting_an_undeclared_field_on_a_request_model_is_flagged():
+    import pytest
+
+    from backend.services.generator_service import validate_acceptance_contract
+
+    source = (
+        "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\nnotes = []\n"
+        "class Note(BaseModel):\n    title: str\n"
+        '@app.post("/api/notes")\ndef add(note: Note):\n    note.id = len(notes) + 1\n    notes.append(note)\n    return note\n'
+    )
+    with pytest.raises(ValueError, match=r"add sets note.id, but model Note has no field id"):
+        validate_acceptance_contract({"app/main.py": source}, {})
+    fine = source.replace("    note.id = len(notes) + 1\n", "    note.title = note.title.strip()\n")
+    validate_acceptance_contract({"app/main.py": fine}, {})

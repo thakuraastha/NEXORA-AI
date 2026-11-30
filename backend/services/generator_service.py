@@ -208,6 +208,28 @@ def validate_acceptance_contract(files, scope):
     names = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
     for model_fields in models.values():
         names |= set(model_fields)
+    for fn in handlers.values():
+        # Pydantic models reject unknown attributes at runtime: `note.id = 1` raises
+        # ValueError when Note declares no id field.
+        typed = {
+            arg.arg: ast.unparse(arg.annotation)
+            for arg in fn.args.args
+            if arg.annotation is not None and ast.unparse(arg.annotation) in models
+        }
+        for node in ast.walk(fn):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AugAssign) else []
+            for target in targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id in typed
+                    and target.attr not in models[typed[target.value.id]]
+                ):
+                    problems.append(
+                        f"line {node.lineno}: {fn.name} sets {target.value.id}.{target.attr}, but model "
+                        f"{typed[target.value.id]} has no field {target.attr} (Pydantic raises ValueError); "
+                        "store or return a dict with that key instead"
+                    )
     for check in (scope or {}).get("acceptance_checks", []):
         method, url = check.get("method", ""), check.get("path", "")
         route, handler = next(
