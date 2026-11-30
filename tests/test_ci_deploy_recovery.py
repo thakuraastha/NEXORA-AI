@@ -19,6 +19,9 @@ args = sys.argv[1:]
 with open(os.environ['AUDIT_ACTION_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\n')
 lease = Path(os.environ['AUDIT_LEASE'])
+# Like the real kubectl, consume a piped patch; exiting early would break the writer's pipe.
+if '--patch-file' in args and args[args.index('--patch-file') + 1] == '/dev/stdin':
+    sys.stdin.read()
 if 'lease' in args or (args[2:3] == ['create'] and '-f' in args and 'Lease' in (body := sys.stdin.read())) or \
         (args[2:3] == ['replace']):
     if args[2:3] == ['create']:
