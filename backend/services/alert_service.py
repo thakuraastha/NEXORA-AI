@@ -33,14 +33,18 @@ def parse_time(value):
 
 
 def correlation_key(labels):
+    """The affected workload. `service`, `instance` and `job` on kube-state-metrics or exporter alerts name
+    the scrape target that reported the problem, not the workload, so the pod outranks them (live finding:
+    a chaos-shop crash was filed under nexora-monitoring-kube-state-metrics)."""
     namespace = labels.get("namespace", "cluster")
-    for field in ("deployment", "statefulset", "daemonset", "job_name", "service"):
+    for field in ("deployment", "statefulset", "daemonset", "job_name"):
         if labels.get(field):
             return f"{namespace}/{labels[field]}"
     if labels.get("pod"):
         return f"{namespace}/{POD_SUFFIX.sub('', labels['pod'])}"
-    if labels.get("instance"):
-        return f"{namespace}/{labels['instance']}"
+    for field in ("service", "instance"):
+        if labels.get(field):
+            return f"{namespace}/{labels[field]}"
     return f"{namespace}/{labels.get('alertname', 'unknown')}"
 
 

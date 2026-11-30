@@ -252,6 +252,19 @@ class Cluster:
 # --------------------------------------------------------------------------- planning
 
 
+def already_healthy(k, run, evidence):
+    from backend.services.kubernetes_service import healthy
+
+    if evidence.get("alert") in FUNCTIONAL_ALERTS:
+        return False  # wrong output can coexist with ready pods; never auto-clear a functional failure
+    pods = evidence["pods"]
+    failing = any(p["waiting_reason"] or not p["ready"] for p in pods)
+    try:
+        return bool(pods) and not failing and healthy(k.deployment(run.namespace, run.deployment))
+    except Exception:
+        return False
+
+
 def evidence_log(evidence):
     """A failure log for the RAG diagnosis, assembled from Kubernetes evidence."""
     lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy (signal: {evidence.get('alert', 'manual')})."]
@@ -354,10 +367,7 @@ def _detect(db, alerts, trigger, cluster):
             continue
         namespace, deployment = labels["namespace"], labels.get("deployment")
         if not deployment and labels.get("pod"):
-            try:
-                deployment = (cluster or Cluster()).owner_deployment(namespace, labels["pod"])
-            except Exception:
-                deployment = None
+            deployment = resolve_deployment(cluster, namespace, labels["pod"])
         if not deployment:
             continue
         key = fingerprint(namespace, deployment)
@@ -377,6 +387,26 @@ def _detect(db, alerts, trigger, cluster):
     return created
 
 
+POD_NAME = re.compile(r"^(?P<deployment>[a-z0-9-]+?)-[a-z0-9]{8,10}-[a-z0-9]{5}$")
+
+
+def resolve_deployment(cluster, namespace, pod):
+    """The Deployment behind a pod. Alerts can arrive after the pod was replaced (a 404 on lookup); its
+    name still encodes the Deployment, which is used only if that Deployment exists."""
+    k = cluster or Cluster()
+    try:
+        return k.owner_deployment(namespace, pod)
+    except Exception:
+        match = POD_NAME.match(pod)
+        if not match:
+            return None
+        try:
+            k.deployment(namespace, match["deployment"])
+            return match["deployment"]
+        except Exception:
+            return None
+
+
 def schedule(run_id):
     threading.Thread(target=process, args=(run_id,), daemon=True, name=f"nexora-healing-{run_id}").start()
 
@@ -392,6 +422,14 @@ def process(run_id, factory=None, cluster=None):
             db.commit()
             evidence = k.evidence(run.namespace, run.deployment)
             evidence["alert"] = run.alert
+            if already_healthy(k, run, evidence):
+                # The failure cleared before evidence was collected (e.g. a late alert for a replaced
+                # pod): nothing to diagnose or change, and no model call is spent on a healthy workload.
+                run.status, run.resolved_at = "cleared", now()
+                run.message = "Deployment was already healthy when evidence was collected; no action taken"
+                OUTCOMES.labels("cleared").inc()
+                db.commit()
+                return
             log = evidence_log(evidence)
             _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
             run.incident_id, run.diagnosed_at = incident.id, now()

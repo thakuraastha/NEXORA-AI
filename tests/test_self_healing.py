@@ -312,3 +312,34 @@ def test_a_verified_heal_closes_sibling_runs(client, healing):
                        headers=AUTH).json()["status"] == "healed"
     db.refresh(sibling)
     assert sibling.status == "superseded" and f"#{run.id}" in sibling.message
+
+
+def test_alert_for_a_replaced_pod_still_reaches_its_deployment(healing):
+    """Live finding: the alert arrived after the crashing pod was replaced, so the owner lookup 404ed."""
+    class Gone(FakeCluster):
+        def owner_deployment(self, namespace, pod):
+            raise RuntimeError("(404) pod not found")
+
+    cluster = Gone(evidence([pod()]))
+    assert healing.resolve_deployment(cluster, "nexora-chaos", "chaos-shop-64f884d4fc-shpzb") == "chaos-shop"
+
+    class NoSuchDeployment(Gone):
+        def deployment(self, namespace, name):
+            raise RuntimeError("(404) deployment not found")
+
+    assert healing.resolve_deployment(NoSuchDeployment(evidence([pod()])), "nexora-chaos", "x-64f884d4fc-shpzb") is None
+
+
+def test_already_healthy_deployment_is_cleared_without_a_diagnosis(client, healing, monkeypatch):
+    calls = []
+    monkeypatch.setattr(healing, "diagnose", lambda *a, **k: calls.append(1))
+
+    class Healthy(FakeCluster):
+        def deployment(self, namespace, name):
+            return {"metadata": {"generation": 1}, "spec": {"replicas": 1, "template": self.state["template"]},
+                    "status": {"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1,
+                               "availableReplicas": 1}}
+
+    cluster = Healthy(evidence([pod(waiting_reason="", restarts=0, ready=True, last_terminated_reason="")]))
+    _, run = run_to_validation(client, healing, cluster)
+    assert run.status == "cleared" and calls == [] and not cluster.clones
