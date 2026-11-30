@@ -138,3 +138,10 @@ The controlled-failure branches were deleted after their runs.
 - **Job protection is a point-in-time check.** A generation job submitted after the check can still be interrupted by the backend's Recreate rollout. Active jobs fail the deploy rather than waiting.
 - The flock waits up to 600 s rather than refusing, so overlapping deploys queue.
 - Branch protection could not be set (HTTP 403 on the private-repository plan). Repository administrators can still change workflows.
+
+
+## Follow-up: verified GHCR visibility delay during Studio deployment
+
+Run [46537189724](https://github.com/thakuraastha/NEXORA-AI/actions/runs/46537189724), main `143eb6c`, passed all tests and all security jobs. Publishing pushed both architecture images and created index `sha256:ec96c6e0c7526959f3b480733b759af11397377b62188fef3da56b259bf9ab74`; the immediate final inspect returned `not found` at 23:38:29 UTC on 30 November 2026. A subsequent authenticated registry read returned HTTP 200 for that exact index and both constituent digests. Re-running only the failed publish job succeeded on attempt 2 using the same tested image artifact. This is observed read-after-write visibility behavior, distinct from the earlier deterministic failures.
+
+The publish check now polls only the exact single-line `ERROR: <exact commit image>: not found` response after successful pushes and manifest creation. It makes at most three read-only inspections, with delays of two and four seconds and a 30-second timeout per read. Authentication, multiline/ambiguous errors, TLS/network failures, tests, scans, pushes and deployment operations are not retried. Persistent absence remains a failure. Structured output records each read attempt. The helper is included in standalone repository publication, and controlled tests cover eventual visibility, persistent absence, authentication, network and ambiguous responses. No security gate or approval was removed.

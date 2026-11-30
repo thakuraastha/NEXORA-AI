@@ -231,7 +231,7 @@ jobs:
         docker push "$IMAGE-amd64"
         docker push "$IMAGE-arm64"
         docker buildx imagetools create -t "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
-        docker buildx imagetools inspect "$IMAGE"
+        python scripts/ci/run.py --name published-manifest --timeout 120 -- python scripts/ci/inspect_published_image.py "$IMAGE"
     timeout-minutes: 10
 'on':
   # Every commit on every branch is built and tested. A pull request's commits are already

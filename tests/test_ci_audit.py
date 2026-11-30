@@ -189,7 +189,7 @@ def test_starter_and_standalone_publication_carry_ci_dependencies():
     gh.publish(project, body)
     paths = {entry['path'] for entry in captured}
     assert {'requirements-ci.lock', 'scripts/container_smoke.py', 'scripts/ci/run.py',
-            'scripts/ci/verify_containers.sh', 'scripts/ci/security_control.py'} <= paths
+            'scripts/ci/verify_containers.sh', 'scripts/ci/security_control.py', 'scripts/ci/inspect_published_image.py'} <= paths
 
 
 @pytest.mark.parametrize("compare,current", [
@@ -324,3 +324,26 @@ def test_deploy_refuses_clearly_outside_vm_hours():
     script = steps["deploy"]["args"][-1]
     assert script.index("value(status)") < script.index("gcloud compute scp")
     assert '"$$state" != RUNNING' in script and "Nothing changed" in script
+
+
+@pytest.mark.parametrize('outputs,expected,sleeps', [
+    (['not found', 'ready'], 0, [2]),
+    (['not found', 'not found', 'not found'], 1, [2, 4]),
+    (['unauthorized'], 1, []),
+    (['TLS handshake timeout'], 1, []),
+    (['not found\npermission denied'], 1, []),
+])
+def test_published_manifest_retries_only_verified_visibility_response(outputs, expected, sleeps):
+    from scripts.ci.inspect_published_image import inspect
+    from types import SimpleNamespace
+    image = 'ghcr.io/owner/repo:' + 'a' * 40
+    attempts = []
+    delays = []
+    def run(command, **kwargs):
+        output = outputs[len(attempts)]
+        attempts.append(command)
+        assert command == ['docker', 'buildx', 'imagetools', 'inspect', image]
+        return SimpleNamespace(returncode=0 if output == 'ready' else 1,
+                               stdout=('ERROR: ' + image + ': ' + output) if output != 'ready' else 'Name: ' + image)
+    assert inspect(image, run=run, sleep=delays.append) == expected
+    assert delays == sleeps and len(attempts) == len(sleeps) + 1

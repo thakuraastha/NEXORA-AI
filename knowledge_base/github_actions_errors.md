@@ -26,3 +26,8 @@ Use a unique staging directory per BUILD_ID before acquiring the platform file l
 
 ## CI evidence and diagnosis inputs
 CI uploads redacted step logs, events.jsonl, pytest JUnit results, pip install provenance and Trivy JSON reports as ci-evidence artifacts. Every failed wrapped step emits a *-diagnosis.json payload containing log and project_id, suitable for the existing POST /api/diagnose endpoint with workspace authentication. CI does not transmit credentials to the model, automatically invoke Ollama, or apply an AI-proposed fix. Cache-reservation warnings and HTTP connection-refused messages during bounded startup polling can occur on successful runs; use the actual failed step and exit status to distinguish them from root causes.
+
+
+### GHCR manifest not found immediately after a successful publish
+
+First distinguish an authorization/repository/tag error from read-after-write visibility. In run 46537189724, both architecture pushes and imagetools create succeeded; the immediate inspect returned not found, while a later authenticated GET returned the exact pushed index and architecture digests. A publish-only rerun with the retained tested images succeeded. After a confirmed successful create, the trusted helper permits at most three read-only inspections, retrying only the exact image's single-line not-found response (2/4-second waits, 30-second read timeout). Do not retry authentication, TLS/network errors, pushes, tests, security checks or deployment. If absence persists, fail and inspect the captured evidence. Never treat a missing image as a successful release.
