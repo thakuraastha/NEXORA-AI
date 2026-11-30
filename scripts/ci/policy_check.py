@@ -4,6 +4,7 @@ Fails CI when a manifest NEXORA deploys would be rejected at admission, and prov
 still bite: every kubernetes/security/tests/violates-*.yaml fixture must be rejected.
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -24,7 +25,9 @@ def kyverno(resources):
         for index, path in enumerate(resources):
             text = Path(path).read_text().replace("PLATFORM_IMAGE", PLACEHOLDER).replace("VALIDATION_IMAGE", PLACEHOLDER)
             Path(directory, f"{index}.yaml").write_text(text)
-        args = ["docker", "run", "--rm", "--network=none", "-v", f"{POLICIES}:/policy.yaml:ro", "-v", f"{directory}:/res:ro", CLI,
+        # Run as the calling user: the temporary directory is private (0700) to that user on Linux.
+        args = ["docker", "run", "--rm", "--network=none", "--user", f"{os.getuid()}:{os.getgid()}",
+                "-v", f"{POLICIES}:/policy.yaml:ro", "-v", f"{directory}:/res:ro", CLI,
                 "apply", "/policy.yaml"]
         for index in range(len(resources)):
             args += ["--resource", f"/res/{index}.yaml"]
