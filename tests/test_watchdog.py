@@ -328,3 +328,30 @@ def test_exporter_labels_do_not_hijack_correlation():
             "reason": "CrashLoopBackOff", "service": "nexora-monitoring-kube-state-metrics", "severity": "warning"}
     assert correlation_key(live) == "nexora-chaos/chaos-shop"
     assert correlation_key({"namespace": "nexora", "service": "nexora-backend"}) == "nexora/nexora-backend"
+
+
+def test_ci_monitoring_uses_a_read_only_client_and_reports_failed_branches(client, monkeypatch):
+    from backend.models.tables import OperationalEvent
+    from backend.services import watchdog
+
+    with pytest.raises(ValueError, match="read-only"):
+        watchdog.ActionsReader("o/r", "t").request("POST", "actions/runs/1/rerun")
+    now = datetime.now(timezone.utc)
+    runs = {"workflow_runs": [
+        {"id": 3, "status": "completed", "conclusion": "failure", "head_branch": "ci-control/x", "display_title": "broken",
+         "created_at": (now - timedelta(minutes=9)).isoformat(), "updated_at": (now - timedelta(minutes=2)).isoformat(),
+         "html_url": "u3", "head_sha": "c" * 40},
+        {"id": 2, "status": "completed", "conclusion": "success", "head_branch": "main", "display_title": "ok",
+         "created_at": (now - timedelta(minutes=20)).isoformat(), "updated_at": (now - timedelta(minutes=14)).isoformat(),
+         "html_url": "u2", "head_sha": "b" * 40}]}
+    github = SimpleNamespace(request=lambda method, path, params=None: runs)
+    db = db_session()
+    watchdog.cycle(db, {"ci"}, github=github, escalate=lambda *a: None)
+    event = db.query(OperationalEvent).filter_by(kind="ci_failed").one()
+    assert event.correlation_key == "ci/ci-control/x" and event.evidence_json["run_id"] == 3
+    assert watchdog.CI_RATIO._value.get() == 0.5
+    runs["workflow_runs"].insert(0, {**runs["workflow_runs"][0], "id": 4, "conclusion": "success",
+                                     "updated_at": now.isoformat()})
+    watchdog.cycle(db, {"ci"}, github=github)
+    db.refresh(event)
+    assert event.status == "resolved", "a later green run on the branch clears the failure"

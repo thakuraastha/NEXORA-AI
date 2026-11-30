@@ -217,6 +217,12 @@ kubectl -n monitoring get secret nexora-alert-webhook -o jsonpath='{.data.token}
   python3 -c 'import base64, json, sys; print(json.dumps({"stringData": {"HEALING_WEBHOOK_TOKEN": base64.b64decode(sys.stdin.read()).decode()}}))' |
   kubectl -n nexora patch secret nexora-settings --type merge --patch-file /dev/stdin >/dev/null
 kubectl -n nexora-chaos delete alertmanagerconfig nexora-self-healing --ignore-not-found >/dev/null
+# CI/CD reliability monitoring reads GitHub Actions run results with the existing read credential
+# (also used by the Cloud Build admission gate and Argo CD); stdin only, never an argument.
+curl -sf -H "Authorization: Bearer $(token)" \
+  "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/nexora-github-token/versions/latest:access" |
+  python3 -c 'import base64, json, sys; print(json.dumps({"stringData": {"GITHUB_CI_READ_TOKEN": base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip()}}))' |
+  kubectl -n nexora patch secret nexora-settings --type merge --patch-file /dev/stdin >/dev/null
 
 echo "== endpoint, TLS, DNS and functional probes (Blackbox Exporter chart $(cat "$SRC/kubernetes/monitoring/BLACKBOX_CHART_VERSION"))"
 PUBLIC_IP=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip)

@@ -182,11 +182,9 @@ def check_kubernetes(db, cfg, cluster=None, **_):
 def check_ci(db, cfg, github=None, **_):
     """GitHub Actions runs queued or running far past their usual duration (stuck CI)."""
     if github is None:
-        from backend.services.github_service import GitHubService
-
-        if not (cfg.github_repository and cfg.github_token):
+        if not cfg.github_repository or not (cfg.github_ci_read_token or cfg.github_token):
             return []
-        github = GitHubService()
+        github = ActionsReader(cfg.github_repository, cfg.github_ci_read_token or cfg.github_token)
     findings = []
     runs = github.request("GET", "actions/runs", params={"per_page": 50}).get("workflow_runs", [])
     completed = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in {"skipped", "cancelled"}][:30]
@@ -216,6 +214,24 @@ def check_ci(db, cfg, github=None, **_):
                                     f"for {int(age // 60)} min", "warning", f"ci/{run.get('head_branch')}",
                                     {"url": run.get("html_url"), "age_s": int(age)}))
     return findings
+
+
+class ActionsReader:
+    """GET-only GitHub Actions client for the CI check; it has no method that writes."""
+
+    def __init__(self, repository, token):
+        self.repository, self.token = repository, token
+
+    def request(self, method, path, params=None):
+        import httpx
+
+        if method != "GET":
+            raise ValueError("ActionsReader is read-only")
+        response = httpx.get(f"https://api.github.com/repos/{self.repository}/{path}", params=params, timeout=20,
+                             headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+                                      "X-GitHub-Api-Version": "2022-11-28"})
+        response.raise_for_status()
+        return response.json()
 
 
 def check_heartbeats(db, cfg, **_):
