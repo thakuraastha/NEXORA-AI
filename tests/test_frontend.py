@@ -195,7 +195,7 @@ def ui(client, monkeypatch):
         "uncertainty": "Exit code is missing",
         "references": [{"source": "test-runbook.md", "excerpt": "Check the actual exit code"}],
     }
-    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log: diagnosis)
+    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log, past_incidents=(): diagnosis)
 
     def proposal(log, path, before, diagnosis):
         after = before + "\n# Reviewed patch\n"

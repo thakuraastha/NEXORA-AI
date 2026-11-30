@@ -10,6 +10,7 @@ from backend.api import (
     pipelines,
     deployments,
     diagnostics,
+    incidents,
     monitoring,
     operations,
     deadcode,
@@ -74,6 +75,7 @@ app.include_router(pipelines.router)
 app.include_router(deployments.router)
 
 app.include_router(diagnostics.router)
+app.include_router(incidents.router)
 
 app.include_router(monitoring.router)
 

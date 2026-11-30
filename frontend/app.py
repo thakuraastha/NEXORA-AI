@@ -31,6 +31,9 @@ pages = {
         st.Page(
             "views/8_Rollback_History.py", title="Recovery", icon=":material/history:", url_path="Rollback_History"
         ),
+        st.Page(
+            "views/12_Incident_Memory.py", title="Incident memory", icon=":material/psychology:", url_path="Incident_Memory"
+        ),
     ],
 }
 st.navigation(pages).run()

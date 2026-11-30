@@ -7,13 +7,16 @@ from alembic import command
 from alembic.config import Config
 from backend.core.config import ROOT
 
+# Latest Alembic revision; a database already at head skips the guarded upgrade path.
+HEAD = "0002_incident_memory"
+
 
 def upgrade(engine):
     from sqlalchemy import inspect, text
 
     if "alembic_version" in inspect(engine).get_table_names():
         with engine.connect() as connection:
-            if connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0001_workspace_integrity":
+            if connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD:
                 return
     if engine.dialect.name == "sqlite" and engine.url.database not in {None, "", ":memory:"}:
         path = Path(engine.url.database)

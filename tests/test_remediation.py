@@ -653,7 +653,7 @@ def test_fix_reuses_the_diagnosis_of_the_same_log_only(client, monkeypatch):
 
     diagnoses = []
 
-    def fake_diagnose(log):
+    def fake_diagnose(log, past_incidents=()):
         diagnoses.append(log)
         return {"summary": "missing module", "redacted_log": log, "references": [], "possible_causes": [], "evidence": []}
 

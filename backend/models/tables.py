@@ -67,6 +67,30 @@ class Diagnosis(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
 
 
+class Incident(Base):
+    """Incident memory: a failure, its diagnosed root cause, the fix tried, and verified outcomes.
+
+    Retrieved by similarity when a new failure is diagnosed, so NEXORA learns which fixes worked.
+    """
+
+    __tablename__ = "incidents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
+    diagnosis_id: Mapped[int | None] = mapped_column(ForeignKey("diagnoses.id", ondelete="SET NULL"))
+    source: Mapped[str] = mapped_column(default="diagnosis")
+    signature: Mapped[str] = mapped_column(String(64), index=True)
+    signal: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text)
+    root_cause: Mapped[str] = mapped_column(Text, default="")
+    fix_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    validation_status: Mapped[str] = mapped_column(default="not_run")
+    deployment_status: Mapped[str] = mapped_column(default="not_deployed")
+    resolution: Mapped[str] = mapped_column(Text, default="")
+    occurrences: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
 class RollbackEvent(Base):
     __tablename__ = "rollback_events"
     id: Mapped[int] = mapped_column(primary_key=True)

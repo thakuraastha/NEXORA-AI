@@ -34,6 +34,12 @@ if saved:
             for text in result.get(key, []):
                 st.text("• " + text)
         st.warning("Uncertainty: " + result.get("uncertainty", "No additional evidence provided"))
+        similar = result.get("similar_incidents") or []
+        st.markdown("**Similar past incidents from memory**")
+        if not similar:
+            st.caption("None yet - this failure is now remembered for next time.")
+        for item in similar:
+            st.text(f"• #{item['incident_id']} ({item['relevance']:.2f}) {item['summary'][:120]} - {item['outcome']}")
         for ref in result.get("references", []):
             with st.expander(ref["source"]):
                 st.text(ref["excerpt"])

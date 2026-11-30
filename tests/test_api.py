@@ -60,7 +60,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
         "content_hash": content_hash({path: "# Reviewed fix\n"}),
     }
     diagnosis = {"summary": "Missing docs", "evidence": [], "references": []}
-    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log: diagnosis)
+    monkeypatch.setattr("backend.api.diagnostics.diagnose", lambda log, past_incidents=(): diagnosis)
     monkeypatch.setattr("backend.api.diagnostics.suggest", lambda *a: proposal)
     response = client.post(
         "/api/fixes/suggest",

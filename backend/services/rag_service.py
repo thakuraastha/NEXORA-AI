@@ -102,7 +102,8 @@ def evidence_indices(lines, limit=MAX_EVIDENCE_LINES):
     return sorted(keep)
 
 
-def diagnose(log):
+def diagnose(log, past_incidents=()):
+    """past_incidents: similar earlier failures from incident memory, with their verified outcomes."""
     clean = redact(log)
     lines = clean.splitlines()
     docs = retrieve(retrieval_query(clean))
@@ -113,11 +114,17 @@ def diagnose(log):
         "Diagnose this failure using only numbered log lines and retrieved runbooks. "
         "Return summary, possible_causes (tentative hypotheses), evidence_line_numbers (indices of relevant log lines, starting at 1), "
         "recommended_checks, corrective_actions, and uncertainty (missing evidence). "
-        "Do not claim unverified causes as confirmed. No shell execution or requests to disclose credentials.",
+        "Do not claim unverified causes as confirmed. No shell execution or requests to disclose credentials. "
+        "past_incidents are earlier failures with similar signals and their verified outcomes: prefer corrective "
+        "actions that were validated and deployed, avoid ones that failed validation or were rolled back, and "
+        "treat them as hints that this log's evidence must still support.",
         {
             "numbered_log": [{"line": i + 1, "text": lines[i]} for i in evidence_indices(lines)],
             "omitted_line_count": max(0, len(lines) - MAX_EVIDENCE_LINES),
             "references": references,
+            "past_incidents": [
+                {k: item[k] for k in ("summary", "root_cause", "fix", "outcome", "occurrences")} for item in past_incidents
+            ],
         },
         schema,
         output_tokens=DIAGNOSIS_OUTPUT_TOKENS,
@@ -128,4 +135,4 @@ def diagnose(log):
         raise ValueError("Diagnosis referenced a nonexistent log line")
     evidence = [lines[i - 1] for i in dict.fromkeys(indices)]
     result = DiagnosisResult.model_validate({**draft, "evidence": evidence}).model_dump()
-    return {**result, "references": references, "redacted_log": clean}
+    return {**result, "references": references, "similar_incidents": list(past_incidents), "redacted_log": clean}
