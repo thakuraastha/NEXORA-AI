@@ -13,6 +13,7 @@ from backend.api import (
     incidents,
     healing,
     gitops,
+    observability,
     monitoring,
     operations,
     deadcode,
@@ -43,6 +44,12 @@ async def lifespan(app):
 
         # First diagnosis after a restart would otherwise pay ~20 s to load embeddings.
         threading.Thread(target=warm_retrieval, daemon=True, name="nexora-rag-warmup").start()
+        from backend.core.config import settings as current_settings
+
+        if current_settings().watchdog_enabled:
+            from backend.services import watchdog
+
+            watchdog.start()
     from backend.core.metrics_bridge import start_bridge
 
     bridge = start_bridge() if get_db not in app.dependency_overrides else None
@@ -80,6 +87,7 @@ app.include_router(diagnostics.router)
 app.include_router(incidents.router)
 app.include_router(healing.router)
 app.include_router(gitops.router)
+app.include_router(observability.router)
 
 app.include_router(monitoring.router)
 

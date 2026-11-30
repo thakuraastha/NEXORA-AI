@@ -2,6 +2,7 @@
 import argparse
 import json
 import subprocess
+import urllib.error
 import urllib.request
 
 
@@ -35,10 +36,23 @@ def verify(name, image, container):
     service = get("get", "service", name)
     port = service["spec"]["ports"][0]["port"]
     path = "/health" if container == "api" else "/_stcore/health"
-    with urllib.request.urlopen(f"http://{service['spec']['clusterIP']}:{port}{path}", timeout=10) as response:
+    base = f"http://{service['spec']['clusterIP']}:{port}"
+    with urllib.request.urlopen(base + path, timeout=10) as response:
         if response.status != 200:
             raise ValueError(f"{name}: HTTP smoke check failed")
-    return {"deployment": name, "image": image, "replicas": count, "digest_verified": True, "http": "passed"}
+    result = {"deployment": name, "image": image, "replicas": count, "digest_verified": True, "http": "passed"}
+    if container == "api":
+        # A running, 200-answering backend is not enough: its business logic must give correct results.
+        try:
+            with urllib.request.urlopen(base + "/api/selftest", timeout=90) as response:
+                body = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            body = json.loads(exc.read() or b"{}")
+        if not body.get("passed"):
+            failed = [c["name"] for c in body.get("checks", []) if not c.get("passed")]
+            raise ValueError(f"{name}: functional self-test failed: {failed}")
+        result["functional_selftest"] = "passed"
+    return result
 
 
 if __name__ == "__main__":

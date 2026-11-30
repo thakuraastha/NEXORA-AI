@@ -1,0 +1,57 @@
+# Blackbox Exporter: endpoint availability, TLS, TCP and DNS - and response-body checks, because an
+# HTTP 200 alone does not prove a service works. Probe targets are fixed in probes.yaml, and the
+# exporter's network policy (probes.yaml) lets it reach only those destinations.
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 10s
+      http: {preferred_ip_protocol: ip4}
+    https_tls:
+      prober: http
+      timeout: 10s
+      http: {preferred_ip_protocol: ip4, fail_if_not_ssl: true, valid_status_codes: [200]}
+    http_health_ok:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_body_not_matches_regexp: ['"status"\s*:\s*"ok"']
+    http_selftest:
+      prober: http
+      timeout: 60s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_body_not_matches_regexp: ['"passed"\s*:\s*true']
+    http_canary_version:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_body_not_matches_regexp: ['"version"\s*:\s*"v']
+    http_shop_quote:
+      prober: http
+      timeout: 10s
+      http:
+        preferred_ip_protocol: ip4
+        valid_status_codes: [200]
+        fail_if_body_not_matches_regexp: ['"total"\s*:\s*20\b']
+    tcp_connect:
+      prober: tcp
+      timeout: 5s
+    dns_nexora:
+      prober: dns
+      timeout: 5s
+      dns:
+        preferred_ip_protocol: ip4
+        query_name: NEXORA_DOMAIN
+        query_type: A
+        valid_rcodes: [NOERROR]
+resources:
+  requests: {cpu: 10m, memory: 24Mi}
+  limits: {cpu: 100m, memory: 64Mi}
+podSecurityContext:
+  seccompProfile: {type: RuntimeDefault}

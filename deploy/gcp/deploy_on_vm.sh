@@ -106,11 +106,26 @@ install -m 0750 "$SRC/deploy/gcp/backup.sh" /usr/local/sbin/nexora-backup
 install -m 0644 "$SRC/deploy/gcp/nexora-backup.service" "$SRC/deploy/gcp/nexora-backup.timer" /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now nexora-backup.timer >/dev/null
+# Bounded host logs (container logs are rotated by the kubelet; see vm_startup.sh).
+journald=${NEXORA_JOURNALD_DIR:-/etc/systemd/journald.conf.d}
+mkdir -p "$journald"
+printf '[Journal]\nSystemMaxUse=500M\nMaxRetentionSec=14day\n' > "$journald/nexora.conf"
+systemctl restart systemd-journald
 
 echo "== pulling tested images"
 for image in "$PLATFORM_IMAGE" "$VALIDATION_IMAGE"; do
   k3s crictl pull --creds "oauth2accesstoken:$(token)" "$image" >/dev/null
 done
+
+echo "== alert webhook credential"
+# One detection-only token: Alertmanager sends it, the backend checks it. It must exist before
+# Alertmanager starts (the pod mounts it). An earlier chaos-lab token is reused if present.
+kubectl get namespace monitoring >/dev/null 2>&1 || kubectl create namespace monitoring >/dev/null
+if ! kubectl -n monitoring get secret nexora-alert-webhook >/dev/null 2>&1; then
+  { kubectl -n nexora-chaos get secret nexora-healing-webhook -o jsonpath='{.data.token}' 2>/dev/null || true; } |
+    python3 -c 'import base64, json, secrets, sys; old = sys.stdin.read().strip(); token = base64.b64decode(old).decode() if old else secrets.token_urlsafe(32); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-alert-webhook", "namespace": "monitoring"}, "stringData": {"token": token}}))' |
+    kubectl create -f - >/dev/null
+fi
 
 echo "== monitoring (kube-prometheus-stack $(cat "$SRC/monitoring/CHART_VERSION"))"
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
@@ -186,18 +201,32 @@ curl -sf -H "Authorization: Bearer $(token)" \
   python3 -c 'import base64, json, sys; token = base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip(); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-repository", "namespace": "argocd", "labels": {"argocd.argoproj.io/secret-type": "repository"}}, "stringData": {"type": "git", "url": "https://github.com/thakuraastha/NEXORA-AI.git", "username": "x-access-token", "password": token}}))' |
   kubectl apply -f - >/dev/null
 kubectl apply -f "$SRC/kubernetes/gitops/application.yaml"
+# Adopt once: the config was first applied by this pipeline, so it lacks Argo CD's tracking
+# annotation and every object would look drifted. A single sync of the same revision adds the
+# annotation without changing content; afterwards any difference is real drift. Never repeated.
+if [ -z "$(kubectl -n argocd get application nexora-cluster-config -o jsonpath='{.status.operationState.phase}' 2>/dev/null)" ]; then
+  kubectl -n argocd patch application nexora-cluster-config --type merge \
+    -p '{"operation":{"initiatedBy":{"username":"nexora-adoption"},"sync":{"revision":"main"}}}' >/dev/null
+fi
 
 echo "== chaos lab and self-healing detection"
 sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml" | kubectl apply -f -
-# One detection-only token, shared by Alertmanager (sender) and the backend (receiver). Created once;
-# passed on stdin so it never appears in arguments or logs.
-if ! kubectl -n nexora-chaos get secret nexora-healing-webhook >/dev/null 2>&1; then
-  python3 -c 'import json, secrets; print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-healing-webhook", "namespace": "nexora-chaos"}, "stringData": {"token": secrets.token_urlsafe(32)}}))' |
-    kubectl create -f - >/dev/null
-fi
-kubectl -n nexora-chaos get secret nexora-healing-webhook -o jsonpath='{.data.token}' |
+# Alertmanager routes every alert to NEXORA with the monitoring credential; the backend reads the same
+# value (stdin only, never an argument). The earlier namespace-scoped route is removed: no duplicates.
+kubectl -n monitoring get secret nexora-alert-webhook -o jsonpath='{.data.token}' |
   python3 -c 'import base64, json, sys; print(json.dumps({"stringData": {"HEALING_WEBHOOK_TOKEN": base64.b64decode(sys.stdin.read()).decode()}}))' |
   kubectl -n nexora patch secret nexora-settings --type merge --patch-file /dev/stdin >/dev/null
+kubectl -n nexora-chaos delete alertmanagerconfig nexora-self-healing --ignore-not-found >/dev/null
+
+echo "== endpoint, TLS, DNS and functional probes (Blackbox Exporter chart $(cat "$SRC/kubernetes/monitoring/BLACKBOX_CHART_VERSION"))"
+PUBLIC_IP=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip)
+sed "s|NEXORA_DOMAIN|${DOMAIN:-nexora.invalid}|g" "$SRC/kubernetes/monitoring/blackbox-values.yaml" > "$state/blackbox-values.yaml"
+helm upgrade --install prometheus-blackbox-exporter prometheus-community/prometheus-blackbox-exporter --namespace monitoring \
+  --version "$(cat "$SRC/kubernetes/monitoring/BLACKBOX_CHART_VERSION")" -f "$state/blackbox-values.yaml" \
+  --atomic --wait --timeout 5m >/dev/null
+sed -e "s|NEXORA_DOMAIN|${DOMAIN:-nexora.invalid}|g" -e "s|NEXORA_PUBLIC_IP|${PUBLIC_IP:-127.0.0.1}|g" \
+  "$SRC/kubernetes/monitoring/probes.yaml" | kubectl apply -f -
+kubectl apply -f "$SRC/kubernetes/monitoring/operations-alerts.yaml" -f "$SRC/kubernetes/monitoring/operations-dashboard.yaml"
 
 # In-cluster Ollama is the AI runtime here (no Mac): running, 7 of 8 vCPUs, 7B model memory.
 sed -e 's/^  replicas: 0$/  replicas: 1/' \

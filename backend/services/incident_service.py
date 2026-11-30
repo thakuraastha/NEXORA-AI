@@ -116,6 +116,8 @@ def summary(row, relevance=None):
     return {"incident_id": row.id, "source": row.source, "summary": row.summary, "root_cause": row.root_cause,
             "fix": (row.fix_json or {}).get("explanation", ""), "fix_file": (row.fix_json or {}).get("file_path", ""),
             "outcome": outcome(row), "occurrences": row.occurrences, "resolution": row.resolution,
+            # Only a fix that passed isolated validation and was deployed and verified is trusted knowledge.
+            "trusted": row.validation_status == "passed" and row.deployment_status == "deployed",
             "seen_at": row.updated_at.isoformat() if row.updated_at else None,
             **({"relevance": round(relevance, 3)} if relevance is not None else {})}
 

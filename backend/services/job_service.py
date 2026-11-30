@@ -48,6 +48,28 @@ def worker_lock_path():
     return ROOT / "data/generation-worker.lock"
 
 
+HEARTBEAT_SECONDS = 30
+
+
+def heartbeat(job_id, stop):
+    """While a generation runs, refresh its updated_at so the watchdog can tell slow from stuck."""
+    from sqlalchemy import update
+
+    while not stop.wait(HEARTBEAT_SECONDS):
+        try:
+            with SessionLocal() as db:
+                db.execute(update(GenerationJob).where(GenerationJob.id == job_id,
+                                                       GenerationJob.status.in_(["running", "saving"]))
+                           .values(updated_at=now()))
+                db.commit()
+        except Exception:
+            logging.getLogger("nexora.jobs").warning("Generation heartbeat could not be written for %s", job_id)
+
+
+def worker_running():
+    return _started
+
+
 def start_worker():
     global _started
     with _lock:
@@ -106,10 +128,16 @@ def start_worker():
                         from backend.core.telemetry import operation
 
                         request_id.set(trace)
-                        with SessionLocal() as db:
-                            with operation("generation_job"):
-                                # Cancellation is checked before the generation transaction commits.
-                                generation(body, db, job_id=identifier)
+                        beating = threading.Event()
+                        threading.Thread(target=heartbeat, args=(identifier, beating), daemon=True,
+                                         name="nexora-generation-heartbeat").start()
+                        try:
+                            with SessionLocal() as db:
+                                with operation("generation_job"):
+                                    # Cancellation is checked before the generation transaction commits.
+                                    generation(body, db, job_id=identifier)
+                        finally:
+                            beating.set()
                     except Exception as exc:
                         logging.getLogger("nexora.jobs").warning(
                             "Generation job failed: %s (%s)", identifier, type(exc).__name__

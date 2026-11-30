@@ -29,9 +29,10 @@ def pod(**overrides):
 
 
 class FakeCluster:
-    def __init__(self, evidence, clone_passes=True, healthy_after_patch=True):
+    def __init__(self, evidence, clone_passes=True, healthy_after_patch=True, verification_passes=True):
         self.state = evidence
         self.clone_passes, self.healthy_after_patch = clone_passes, healthy_after_patch
+        self.verification_passes = verification_passes
         self.clones, self.patches = [], []
 
     def owner_deployment(self, namespace, pod):
@@ -53,6 +54,11 @@ class FakeCluster:
 
     def wait_healthy(self, namespace, name, seconds):
         return self.healthy_after_patch
+
+    def verify(self, namespace, name, template, seconds=60):
+        checks = {"functional_health": self.verification_passes, "approved_images_running": True,
+                  "failure_cleared": True, "no_restarts_during_observation": True, "all_ready": True}
+        return {"passed": all(checks.values()), "checks": checks, "observed_seconds": seconds}
 
 
 def fake_diagnose(log, past_incidents=()):
@@ -118,9 +124,9 @@ def test_alerts_create_one_run_per_deployment_and_never_touch_the_platform(clien
         response = client.post("/api/healing/alerts", json={"alerts": alerts}, headers={"Authorization": "Bearer webhook-secret"})
     finally:
         module.Cluster = original
-    assert response.status_code == 200 and len(response.json()["created"]) == 1
+    assert response.status_code == 200 and len(response.json()["created_runs"]) == 1
     # The webhook credential can never approve anything.
-    run_id = response.json()["created"][0]
+    run_id = response.json()["created_runs"][0]
     assert client.post(f"/api/healing/runs/{run_id}/approve", json={"content_hash": "x"},
                        headers={"Authorization": "Bearer webhook-secret"}).status_code == 401
     assert client.post("/api/healing/runs", json={"namespace": "nexora", "deployment": "nexora-backend"},
@@ -203,3 +209,32 @@ def test_unknown_failure_is_left_to_a_human_with_its_diagnosis(client, healing):
     cluster = FakeCluster(evidence([pod(waiting_reason="", restarts=0, ready=True)]))
     _, run = run_to_validation(client, healing, cluster)
     assert run.status == "needs_human" and run.incident_id and not cluster.clones
+
+
+def test_running_but_functionally_wrong_redeploy_is_reverted(client, healing):
+    """Ready pods are not enough: a failed functional health check reverts the redeploy."""
+    from backend.models.tables import Incident
+
+    cluster = FakeCluster(evidence([pod(last_terminated_reason="OOMKilled")]), verification_passes=False)
+    original = copy.deepcopy(cluster.state["template"])
+    db, run = run_to_validation(client, healing, cluster)
+    healing.Cluster = lambda: cluster
+    result = client.post(f"/api/healing/runs/{run.id}/approve", json={"content_hash": run.content_hash}, headers=AUTH).json()
+    assert result["status"] == "redeploy_failed" and "functional_health" in result["message"]
+    assert cluster.patches[-1] == original
+    incident = db.get(Incident, run.incident_id)
+    assert incident.deployment_status == "rolled_back"
+    from backend.services.incident_service import summary
+    assert summary(incident)["trusted"] is False, "an unverified fix never becomes trusted knowledge"
+
+
+def test_wrong_output_after_a_rollout_plans_a_rollback_even_with_ready_pods(healing):
+    """HTTP 200 with the wrong answer is a broken release: a functional alert leads to rollback."""
+    broken = template(image=DIGEST)
+    revisions = [{"revision": 1, "template": template(image=OLD_DIGEST)}, {"revision": 2, "template": broken}]
+    healthy_pod = pod(waiting_reason="", restarts=0, ready=True, last_terminated_reason="")
+    quiet = evidence([healthy_pod], revisions, broken)
+    assert healing.plan_remediation(quiet, {"summary": "x"}) is None, "ready pods and no failure signal: nothing to do"
+    plan = healing.plan_remediation({**quiet, "alert": "NexoraLabAppIncorrect"}, {"summary": "wrong total"})
+    assert plan["kind"] == "rollback" and plan["level"] == 2
+    assert plan["template"]["spec"]["containers"][0]["image"] == OLD_DIGEST

@@ -85,7 +85,8 @@ exec "$AUDIT_PYTHON" "$@"
            "NEXORA_DEPLOY_LOCK_FILE": str(tmp_path / 'lock'), "AUDIT_ACTION_LOG": str(log),
            "AUDIT_STATE": str(tmp_path / 'state'), "AUDIT_OLD_IMAGE": OLD, "AUDIT_PYTHON": sys.executable,
            "AUDIT_VERIFICATIONS": str(tmp_path / 'verified'), "AUDIT_ROLLBACK_FAILS": '1' if rollback_fails else '0',
-           "AUDIT_LEASE": str(tmp_path / 'lease.json'), "AUDIT_READY": ready}
+           "AUDIT_LEASE": str(tmp_path / 'lease.json'), "AUDIT_READY": ready,
+           "NEXORA_JOURNALD_DIR": str(tmp_path / 'journald')}
     if lease is not None:
         (tmp_path / 'lease.json').write_text(json.dumps(lease))
     result = subprocess.run(['bash', str(ROOT / 'deploy/gcp/deploy_on_vm.sh'), NEW, NEW, 'c' * 40],

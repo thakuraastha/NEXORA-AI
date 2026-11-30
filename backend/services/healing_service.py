@@ -22,6 +22,8 @@ import re
 import threading
 import time
 
+from prometheus_client import Counter
+
 from backend.core.config import settings
 from backend.core.security import redact
 from backend.models.tables import HealingRun, Incident
@@ -31,8 +33,11 @@ from backend.services.rag_service import diagnose
 OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
 CRASH_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
                  "CreateContainerError", "RunContainerError", "InvalidImageName", "Error"}
+FUNCTIONAL_ALERTS = {"NexoraLabAppIncorrect", "NexoraEndpointDown", "NexoraFunctionalCheckFailing"}
 MAX_MEMORY_MI = 1024
+VERIFY_SECONDS = 60
 LOG = logging.getLogger("nexora.healing")
+OUTCOMES = Counter("nexora_healing_outcomes_total", "Self-healing run outcomes", ["outcome"])
 
 
 def now():
@@ -189,6 +194,50 @@ class Cluster:
         patch = [{"op": "replace", "path": "/spec/template", "value": template}]
         self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
 
+    def verify(self, namespace, name, template, seconds=60):
+        """Correctness, not just a running container: the app's own health answer through its Service,
+        the approved images in every running pod, the original failure cleared, and stability."""
+        import json as _json
+
+        images = sorted(c["image"] for c in template["spec"]["containers"])
+        deployment = self.deployment(namespace, name)
+        selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        checks, restarts, started = {}, None, time.monotonic()
+        while True:
+            pods = [p for p in self.serialize(self.core.list_namespaced_pod(namespace, label_selector=selector, _request_timeout=10))["items"]
+                    if not p["metadata"].get("deletionTimestamp") and p.get("status", {}).get("phase") == "Running"]
+            statuses = [s for p in pods for s in (p.get("status", {}).get("containerStatuses") or [])]
+            running_images = sorted(c["image"] for p in pods for c in p["spec"]["containers"])
+            checks["approved_images_running"] = bool(pods) and all(i in images for i in running_images)
+            checks["all_ready"] = bool(statuses) and all(s.get("ready") for s in statuses)
+            checks["failure_cleared"] = not any(((s.get("state") or {}).get("waiting") or {}).get("reason") in CRASH_REASONS
+                                               for s in statuses)
+            total = sum(s.get("restartCount", 0) for s in statuses)
+            restarts = total if restarts is None else restarts
+            checks["no_restarts_during_observation"] = total == restarts
+            try:
+                response = self.core.connect_get_namespaced_service_proxy_with_path(
+                    name + ":http", namespace, "health", _preload_content=False, _request_timeout=10)
+                body = _json.loads(response.data)
+                checks["functional_health"] = response.status == 200 and isinstance(body, dict) and body.get("status") == "ok"
+            except Exception:
+                checks["functional_health"] = False
+            annotations = deployment["metadata"].get("annotations") or {}
+            if annotations.get("nexora.ai/functional-path"):
+                # Business logic: the declared request must return the declared answer, not just HTTP 200.
+                try:
+                    response = self.core.connect_get_namespaced_service_proxy_with_path(
+                        name + ":http", namespace, annotations["nexora.ai/functional-path"], _preload_content=False,
+                        _request_timeout=10)
+                    checks["functional_output"] = response.status == 200 and bool(
+                        re.search(annotations.get("nexora.ai/functional-expect", ".+"), response.data.decode(errors="replace")))
+                except Exception:
+                    checks["functional_output"] = False
+            if not all(checks.values()) or time.monotonic() - started >= seconds:
+                break
+            time.sleep(5)
+        return {"passed": all(checks.values()), "checks": checks, "observed_seconds": round(time.monotonic() - started)}
+
     def wait_healthy(self, namespace, name, seconds):
         from backend.services.kubernetes_service import healthy
 
@@ -205,7 +254,7 @@ class Cluster:
 
 def evidence_log(evidence):
     """A failure log for the RAG diagnosis, assembled from Kubernetes evidence."""
-    lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy."]
+    lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy (signal: {evidence.get('alert', 'manual')})."]
     for p in evidence["pods"]:
         lines.append(f"pod/{p['pod']} container {p['container']}: phase={p['phase']} ready={p['ready']} restarts={p['restarts']}"
                      + (f" waiting={p['waiting_reason']} {p['waiting_message']}" if p["waiting_reason"] else "")
@@ -247,10 +296,13 @@ def plan_remediation(evidence, diagnosis):
                 return None  # already at the ceiling: more memory is not a bounded fix
             limits["memory"] = f"{target}Mi"
             changes.append({"container": container["name"], "memory_limit": [f"{int(current)}Mi", f"{target}Mi"]})
-        return {"kind": "increase_memory", "summary": "Raise the memory limit of " + ", ".join(
+        return {"kind": "increase_memory", "level": 2, "summary": "Raise the memory limit of " + ", ".join(
                     f"{c['container']} from {c['memory_limit'][0]} to {c['memory_limit'][1]}" for c in changes),
                 "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
-    crashing = {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
+    # A functional probe failure (HTTP 503, or a wrong answer with HTTP 200) after a rollout is as much a
+    # broken release as a crash loop: restore the previous revision.
+    functional = evidence.get("alert") in FUNCTIONAL_ALERTS
+    crashing = functional or {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
         p["restarts"] and not p["ready"] for p in evidence["pods"])
     previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
     if crashing and previous:
@@ -260,7 +312,7 @@ def plan_remediation(evidence, diagnosis):
         restored["metadata"]["labels"] = template.get("metadata", {}).get("labels", {})
         old_images = [c["image"] for c in template["spec"]["containers"]]
         new_images = [c["image"] for c in restored["spec"]["containers"]]
-        return {"kind": "rollback", "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}",
+        return {"kind": "rollback", "level": 2, "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}",
                 "changes": [{"images": [old_images, new_images], "revision": target["revision"]}],
                 "rationale": rationale, "precedent": precedent, "template": restored}
     return None
@@ -311,6 +363,7 @@ def process(run_id, factory=None, cluster=None):
             run.status, run.message = "diagnosing", "Collecting pod status, events and logs"
             db.commit()
             evidence = k.evidence(run.namespace, run.deployment)
+            evidence["alert"] = run.alert
             log = evidence_log(evidence)
             _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
             run.incident_id, run.diagnosed_at = incident.id, now()
@@ -331,6 +384,8 @@ def process(run_id, factory=None, cluster=None):
                                     validation_status="passed" if result["passed"] else "failed",
                                     deployment_status="awaiting_approval" if result["passed"] else "not_deployed")
             run.status = "awaiting_approval" if result["passed"] else "validation_failed"
+            if not result["passed"]:
+                OUTCOMES.labels("validation_failed").inc()
             run.message = ("Validated in isolation; awaiting operator approval to redeploy" if result["passed"]
                            else "Remediation failed isolated validation: " + result["reason"])
             db.commit()
@@ -353,16 +408,24 @@ def approve(db, run, content_hash, actor, cluster=None):
     db.commit()
     incident = db.get(Incident, run.incident_id) if run.incident_id else None
     k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
+    verification = {"passed": False, "checks": {"rollout_healthy": False}}
     if k.wait_healthy(run.namespace, run.deployment, 180):
-        run.status, run.message, run.resolved_at = "healed", "Redeployed and verified healthy", now()
+        verification = k.verify(run.namespace, run.deployment, run.plan_json["template"], VERIFY_SECONDS)
+    run.validation_json = {**(run.validation_json or {}), "post_deploy_verification": verification}
+    if verification["passed"]:
+        run.status, run.resolved_at = "healed", now()
+        run.message = "Redeployed and verified: functional health, approved images, failure cleared, stable"
         if incident:
+            # Only a verified outcome becomes trusted remediation knowledge.
             incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
     else:
         k.replace_template(run.namespace, run.deployment, before)
+        failed = sorted(name for name, ok in verification["checks"].items() if not ok)
         run.status = "redeploy_failed"
-        run.message = "Redeployment did not become healthy; reverted to the pre-approval template"
+        run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
         if incident:
             incident_service.update(db, incident, deployment_status="rolled_back")
+    OUTCOMES.labels(run.status).inc()
     db.commit()
     return run
 

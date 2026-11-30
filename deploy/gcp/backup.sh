@@ -15,7 +15,16 @@ K=(kubectl -n nexora)
 pod=$("${K[@]}" get pod -l app=nexora-backend --field-selector=status.phase=Running -o name | head -1)
 [ -n "$pod" ] || { echo '{"backup":"failed","reason":"no running backend pod"}'; exit 1; }
 work=$(mktemp -d /var/tmp/nexora-backup.XXXXXX)
-trap 'rm -rf "$work"' EXIT
+# Report to the watchdog (26 h deadline): a backup that fails, or silently stops running, is escalated.
+report() {
+  "${K[@]}" exec "$pod" -- python -c '
+import json, os, sys, urllib.request
+request = urllib.request.Request("http://127.0.0.1:8000/api/operations/heartbeats/backup", method="POST",
+    data=json.dumps({"status": sys.argv[1], "detail": json.loads(sys.argv[2]), "deadline_seconds": 93600}).encode(),
+    headers={"Authorization": "Bearer " + os.environ["ADMIN_TOKEN"], "Content-Type": "application/json"})
+urllib.request.urlopen(request, timeout=30).read()' "$1" "$2" >/dev/null 2>&1 || true
+}
+trap 'code=$?; [ "$code" = 0 ] || report failed "{\"exit_code\": $code, \"line\": $LINENO}"; rm -rf "$work"' EXIT
 
 # The admin token stays inside the pod: the backend calls its own local API.
 "${K[@]}" exec "$pod" -- python -c '
@@ -63,5 +72,7 @@ PY
 # Keep the seven newest local snapshots (and their metadata) on the backend volume.
 "${K[@]}" exec "$pod" -- sh -c 'cd /app/data/backups && ls -1t *.sqlite 2>/dev/null | tail -n +8 | while read -r f; do rm -f -- "$f" "${f%.sqlite}.json"; done'
 
-printf '{"backup":"verified","object_prefix":"gs://%s/%s","sqlite_sha256":"%s","sqlite_bytes":%s,"chroma_bytes":%s,"restore_test":"passed"}\n' \
-  "$BUCKET" "$prefix" "$sha" "$(stat -c %s "$work/nexora.sqlite")" "$(stat -c %s "$work/chroma.tgz")"
+result=$(printf '{"backup":"verified","object_prefix":"gs://%s/%s","sqlite_sha256":"%s","sqlite_bytes":%s,"chroma_bytes":%s,"restore_test":"passed"}' \
+  "$BUCKET" "$prefix" "$sha" "$(stat -c %s "$work/nexora.sqlite")" "$(stat -c %s "$work/chroma.tgz")")
+report ok "$result"
+echo "$result"

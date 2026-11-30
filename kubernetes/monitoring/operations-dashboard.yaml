@@ -1,0 +1,284 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexora-operations-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: '1'
+  annotations:
+    nexora.ai/generated-from: scripts/render_operations_dashboard.py
+data:
+  operations.json: "{\n  \"uid\": \"nexora-operations\",\n  \"title\": \"NEXORA Operations \\u2014 Watchdog, Incidents and\
+    \ Recovery\",\n  \"schemaVersion\": 39,\n  \"version\": 1,\n  \"refresh\": \"30s\",\n  \"time\": {\n    \"from\": \"now-6h\"\
+    ,\n    \"to\": \"now\"\n  },\n  \"tags\": [\n    \"nexora\",\n    \"operations\"\n  ],\n  \"templating\": {\n    \"list\"\
+    : [\n      {\n        \"name\": \"datasource\",\n        \"type\": \"datasource\",\n        \"query\": \"prometheus\"\
+    ,\n        \"label\": \"Data source\"\n      }\n    ]\n  },\n  \"panels\": [\n    {\n      \"type\": \"row\",\n      \"\
+    title\": \"Infrastructure (VM)\",\n      \"id\": 1,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n   \
+    \     \"x\": 0,\n        \"y\": 0\n      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"\
+    id\": 2,\n      \"type\": \"timeseries\",\n      \"title\": \"CPU used\",\n      \"gridPos\": {\n        \"h\": 8,\n \
+    \       \"w\": 6,\n        \"x\": 0,\n        \"y\": 1\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
+    : \"percent\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n       \
+    \ {\n          \"refId\": \"A\",\n          \"expr\": \"100 - avg(rate(node_cpu_seconds_total{mode=\\\"idle\\\"}[5m]))\
+    \ * 100\",\n          \"legendFormat\": \"cpu\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n\
+    \            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 3,\n      \"type\"\
+    : \"timeseries\",\n      \"title\": \"Memory used\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n   \
+    \     \"x\": 6,\n        \"y\": 1\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"percent\"\n  \
+    \      },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"\
+    refId\": \"A\",\n          \"expr\": \"(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100\",\n  \
+    \        \"legendFormat\": \"memory\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n         \
+    \   \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 4,\n      \"type\": \"gauge\"\
+    ,\n      \"title\": \"Disk used (/)\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 12,\n\
+    \        \"y\": 1\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
+    \n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"percent\"\n        },\n        \"\
+    overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n    \
+    \      \"expr\": \"(1 - node_filesystem_avail_bytes{mountpoint=\\\"/\\\"} / node_filesystem_size_bytes{mountpoint=\\\"\
+    /\\\"}) * 100\",\n          \"legendFormat\": \"disk\",\n          \"datasource\": {\n            \"type\": \"prometheus\"\
+    ,\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 5,\n      \"\
+    type\": \"timeseries\",\n      \"title\": \"Network throughput\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"\
+    w\": 6,\n        \"x\": 18,\n        \"y\": 1\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
+    \ \"Bps\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"sum(rate(node_network_receive_bytes_total{device!~\\\"lo|veth.*|cni.*|flannel.*\\\
+    \"}[5m]))\",\n          \"legendFormat\": \"receive\",\n          \"datasource\": {\n            \"type\": \"prometheus\"\
+    ,\n            \"uid\": \"${datasource}\"\n          }\n        },\n        {\n          \"refId\": \"B\",\n         \
+    \ \"expr\": \"sum(rate(node_network_transmit_bytes_total{device!~\\\"lo|veth.*|cni.*|flannel.*\\\"}[5m]))\",\n       \
+    \   \"legendFormat\": \"transmit\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"\
+    uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"\
+    Kubernetes\",\n      \"id\": 6,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n    \
+    \    \"y\": 9\n      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 7,\n      \"\
+    type\": \"timeseries\",\n      \"title\": \"Container restarts (1 h)\",\n      \"gridPos\": {\n        \"h\": 8,\n   \
+    \     \"w\": 6,\n        \"x\": 0,\n        \"y\": 10\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
+    : \"short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"sum by (namespace) (increase(kube_pod_container_status_restarts_total[1h]))\"\
+    ,\n          \"legendFormat\": \"{{namespace}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n\
+    \            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 8,\n      \"type\"\
+    : \"stat\",\n      \"title\": \"Pods not ready\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n      \
+    \  \"x\": 6,\n        \"y\": 10\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n    \
+    \    },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"sum(kube_pod_status_ready{condition=\\\"false\\\"})\",\n          \"legendFormat\": \"\
+    not ready\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\
+    \n          }\n        }\n      ]\n    },\n    {\n      \"id\": 9,\n      \"type\": \"stat\",\n      \"title\": \"OOM-killed\
+    \ containers\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 12,\n        \"y\": 10\n \
+    \     },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n \
+    \     \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n        },\n        \"overrides\": []\n\
+    \      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"\
+    sum(kube_pod_container_status_last_terminated_reason{reason=\\\"OOMKilled\\\"})\",\n          \"legendFormat\": \"oom\"\
+    ,\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n      \
+    \    }\n        }\n      ]\n    },\n    {\n      \"id\": 10,\n      \"type\": \"timeseries\",\n      \"title\": \"Memory\
+    \ by namespace\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 18,\n        \"y\": 10\n\
+    \      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n\
+    \      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"bytes\"\n        },\n        \"overrides\":\
+    \ []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"sum by (namespace) (container_memory_working_set_bytes{container!=\\\"\\\"})\",\n          \"legendFormat\": \"{{namespace}}\"\
+    ,\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n      \
+    \    }\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"Availability and functional correctness\"\
+    ,\n      \"id\": 11,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n        \"y\": 18\n\
+    \      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 12,\n      \"type\": \"table\"\
+    ,\n      \"title\": \"Probe success\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 0,\n\
+    \        \"y\": 19\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
+    \n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"probe_success\",\n          \"legendFormat\": \"{{job}} {{instance}}\",\n          \"datasource\": {\n           \
+    \ \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          },\n          \"instant\": true,\n    \
+    \      \"format\": \"table\"\n        }\n      ]\n    },\n    {\n      \"id\": 13,\n      \"type\": \"stat\",\n      \"\
+    title\": \"Functional self-test (business logic)\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n    \
+    \    \"x\": 6,\n        \"y\": 19\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n    \
+    \    },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"min(probe_success{probe_tier=\\\"functional\\\"})\",\n          \"legendFormat\": \"self-test\"\
+    ,\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n      \
+    \    }\n        }\n      ]\n    },\n    {\n      \"id\": 14,\n      \"type\": \"timeseries\",\n      \"title\": \"Probe\
+    \ latency\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 12,\n        \"y\": 19\n    \
+    \  },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n    \
+    \  \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\": []\n   \
+    \   },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"probe_duration_seconds\"\
+    ,\n          \"legendFormat\": \"{{job}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n    \
+    \        \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 15,\n      \"type\"\
+    : \"stat\",\n      \"title\": \"TLS certificate days left\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\":\
+    \ 6,\n        \"x\": 18,\n        \"y\": 19\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n  \
+    \      \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"\
+    d\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n      \
+    \    \"refId\": \"A\",\n          \"expr\": \"(min(probe_ssl_earliest_cert_expiry) - time()) / 86400\",\n          \"\
+    legendFormat\": \"days\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"\
+    ${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"API and\
+    \ AI\",\n      \"id\": 16,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n        \"\
+    y\": 27\n      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 17,\n      \"type\"\
+    : \"timeseries\",\n      \"title\": \"API p95 latency\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n\
+    \        \"x\": 0,\n        \"y\": 28\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"\
+    uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n   \
+    \     },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"histogram_quantile(0.95, sum by (le) (rate(nexora_api_duration_seconds_bucket[5m])))\"\
+    ,\n          \"legendFormat\": \"p95\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n        \
+    \    \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 18,\n      \"type\": \"\
+    timeseries\",\n      \"title\": \"API error rate\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n    \
+    \    \"x\": 6,\n        \"y\": 28\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\"\
+    : \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"percentunit\"\n\
+    \        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"\
+    refId\": \"A\",\n          \"expr\": \"sum(rate(nexora_api_requests_total{status=~\\\"5..\\\"}[5m])) / sum(rate(nexora_api_requests_total[5m]))\"\
+    ,\n          \"legendFormat\": \"5xx share\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n  \
+    \          \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 19,\n      \"type\"\
+    : \"timeseries\",\n      \"title\": \"AI inference p95 latency\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"\
+    w\": 6,\n        \"x\": 12,\n        \"y\": 28\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
+    \ \"s\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n  \
+    \        \"refId\": \"A\",\n          \"expr\": \"histogram_quantile(0.95, sum by (le, outcome) (rate(nexora_model_duration_seconds_bucket[30m])))\"\
+    ,\n          \"legendFormat\": \"{{outcome}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n\
+    \            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 20,\n      \"type\"\
+    : \"timeseries\",\n      \"title\": \"Generation and RAG outcomes (1 h)\",\n      \"gridPos\": {\n        \"h\": 8,\n\
+    \        \"w\": 6,\n        \"x\": 18,\n        \"y\": 28\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\"\
+    ,\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\"\
+    : \"short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"sum by (operation, outcome) (increase(nexora_operation_results_total{operation=~\\\
+    \"generation_job|rag_retrieval|ollama_generation\\\"}[1h]))\",\n          \"legendFormat\": \"{{operation}} {{outcome}}\"\
+    ,\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n      \
+    \    }\n        }\n      ]\n    },\n    {\n      \"id\": 21,\n      \"type\": \"stat\",\n      \"title\": \"RAG retrieval\
+    \ p95\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 0,\n        \"y\": 36\n      },\n\
+    \      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\"\
+    : {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\": []\n      },\n      \"options\"\
+    : {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"histogram_quantile(0.95, sum\
+    \ by (le) (rate(nexora_operation_duration_seconds_bucket{operation=\\\"rag_retrieval\\\"}[1h])))\",\n          \"legendFormat\"\
+    : \"p95\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\
+    \n          }\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"CI/CD and delivery\",\n\
+    \      \"id\": 22,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n        \"y\": 44\n\
+    \      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 23,\n      \"type\": \"stat\"\
+    ,\n      \"title\": \"CI success ratio (last 30 runs)\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n\
+    \        \"x\": 0,\n        \"y\": 45\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"\
+    uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"percentunit\"\
+    \n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n         \
+    \ \"refId\": \"A\",\n          \"expr\": \"nexora_ci_success_ratio\",\n          \"legendFormat\": \"success\",\n    \
+    \      \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n\
+    \        }\n      ]\n    },\n    {\n      \"id\": 24,\n      \"type\": \"stat\",\n      \"title\": \"CI mean duration\"\
+    ,\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 6,\n        \"y\": 45\n      },\n      \"\
+    datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\"\
+    : {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\": []\n      },\n      \"options\"\
+    : {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"nexora_ci_mean_duration_seconds\"\
+    ,\n          \"legendFormat\": \"duration\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n   \
+    \         \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 25,\n      \"type\"\
+    : \"bargauge\",\n      \"title\": \"CI runs by conclusion\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\":\
+    \ 6,\n        \"x\": 12,\n        \"y\": 45\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n  \
+    \      \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"\
+    short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n  \
+    \        \"refId\": \"A\",\n          \"expr\": \"nexora_ci_recent_runs\",\n          \"legendFormat\": \"{{conclusion}}\"\
+    ,\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n      \
+    \    }\n        }\n      ]\n    },\n    {\n      \"id\": 26,\n      \"type\": \"table\",\n      \"title\": \"GitOps sync\
+    \ status\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 18,\n        \"y\": 45\n     \
+    \ },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n     \
+    \ \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n        },\n        \"overrides\": []\n\
+    \      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"\
+    argocd_app_info\",\n          \"legendFormat\": \"{{name}} {{sync_status}} {{health_status}}\",\n          \"datasource\"\
+    : {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          },\n          \"instant\"\
+    : true,\n          \"format\": \"table\"\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\"\
+    : \"Watchdog and incidents\",\n      \"id\": 27,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n      \
+    \  \"x\": 0,\n        \"y\": 53\n      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"\
+    id\": 28,\n      \"type\": \"table\",\n      \"title\": \"Watchdog checks (1 = ok)\",\n      \"gridPos\": {\n        \"\
+    h\": 8,\n        \"w\": 6,\n        \"x\": 0,\n        \"y\": 54\n      },\n      \"datasource\": {\n        \"type\"\
+    : \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n \
+    \         \"unit\": \"short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\"\
+    : [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"nexora_watchdog_check_ok\",\n          \"legendFormat\"\
+    : \"{{check}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\
+    \n          },\n          \"instant\": true,\n          \"format\": \"table\"\n        }\n      ]\n    },\n    {\n   \
+    \   \"id\": 29,\n      \"type\": \"stat\",\n      \"title\": \"Seconds since last watchdog cycle\",\n      \"gridPos\"\
+    : {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 6,\n        \"y\": 54\n      },\n      \"datasource\": {\n \
+    \       \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"\
+    defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n  \
+    \    \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"time() - nexora_watchdog_last_cycle_timestamp\"\
+    ,\n          \"legendFormat\": \"age\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n        \
+    \    \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 30,\n      \"type\": \"\
+    table\",\n      \"title\": \"Heartbeat age\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"\
+    x\": 12,\n        \"y\": 54\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"\
+    ${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n\
+    \        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"\
+    A\",\n          \"expr\": \"nexora_heartbeat_age_seconds\",\n          \"legendFormat\": \"{{name}}\",\n          \"datasource\"\
+    : {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          },\n          \"instant\"\
+    : true,\n          \"format\": \"table\"\n        }\n      ]\n    },\n    {\n      \"id\": 31,\n      \"type\": \"stat\"\
+    ,\n      \"title\": \"Open circuits\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 18,\n\
+    \        \"y\": 54\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\
+    \n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"sum(nexora_circuit_open)\",\n          \"legendFormat\": \"open\",\n          \"datasource\": {\n            \"type\"\
+    : \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\"\
+    : 32,\n      \"type\": \"bargauge\",\n      \"title\": \"Firing alerts by severity\",\n      \"gridPos\": {\n        \"\
+    h\": 8,\n        \"w\": 6,\n        \"x\": 0,\n        \"y\": 62\n      },\n      \"datasource\": {\n        \"type\"\
+    : \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n \
+    \         \"unit\": \"short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\"\
+    : [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"count by (severity) (ALERTS{alertstate=\\\"firing\\\
+    \"})\",\n          \"legendFormat\": \"{{severity}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\"\
+    ,\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 33,\n      \"\
+    type\": \"table\",\n      \"title\": \"Recovery attempts (24 h)\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"\
+    w\": 6,\n        \"x\": 6,\n        \"y\": 62\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
+    \ \"short\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"sum by (check, level, outcome) (increase(nexora_watchdog_recoveries_total[24h]))\"\
+    ,\n          \"legendFormat\": \"{{check}} L{{level}} {{outcome}}\",\n          \"datasource\": {\n            \"type\"\
+    : \"prometheus\",\n            \"uid\": \"${datasource}\"\n          },\n          \"instant\": true,\n          \"format\"\
+    : \"table\"\n        }\n      ]\n    },\n    {\n      \"id\": 34,\n      \"type\": \"stat\",\n      \"title\": \"Open\
+    \ / escalated events\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 12,\n        \"y\"\
+    : 62\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n     \
+    \ },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"nexora_open_operational_events\",\n          \"legendFormat\": \"open\",\n          \"datasource\": {\n          \
+    \  \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n        },\n        {\n          \"\
+    refId\": \"B\",\n          \"expr\": \"nexora_escalated_events\",\n          \"legendFormat\": \"escalated\",\n      \
+    \    \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n \
+    \       }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"Recovery performance\",\n      \"id\"\
+    : 35,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n        \"y\": 70\n      },\n \
+    \     \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 36,\n      \"type\": \"stat\",\n     \
+    \ \"title\": \"MTTD\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 0,\n        \"y\":\
+    \ 71\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n     \
+    \ },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"nexora_mttd_seconds\",\n          \"legendFormat\": \"MTTD\",\n          \"datasource\": {\n            \"type\":\
+    \ \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\"\
+    : 37,\n      \"type\": \"stat\",\n      \"title\": \"MTTR\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\":\
+    \ 6,\n        \"x\": 6,\n        \"y\": 71\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n   \
+    \     \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"\
+    s\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n      \
+    \    \"refId\": \"A\",\n          \"expr\": \"nexora_mttr_seconds\",\n          \"legendFormat\": \"MTTR\",\n        \
+    \  \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n   \
+    \     }\n      ]\n    },\n    {\n      \"id\": 38,\n      \"type\": \"stat\",\n      \"title\": \"Self-healing MTTR (detection\
+    \ to verified heal)\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 12,\n        \"y\"\
+    : 71\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n     \
+    \ },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"s\"\n        },\n        \"overrides\"\
+    : []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\"\
+    : \"nexora_healing_mttr_seconds\",\n          \"legendFormat\": \"heal\",\n          \"datasource\": {\n            \"\
+    type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n    \
+    \  \"id\": 39,\n      \"type\": \"stat\",\n      \"title\": \"Self-healing success ratio\",\n      \"gridPos\": {\n  \
+    \      \"h\": 8,\n        \"w\": 6,\n        \"x\": 18,\n        \"y\": 71\n      },\n      \"datasource\": {\n      \
+    \  \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\"\
+    : {\n          \"unit\": \"percentunit\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n  \
+    \    \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"nexora_healing_success_ratio\",\n \
+    \         \"legendFormat\": \"healed\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n        \
+    \    \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\": 40,\n      \"type\": \"\
+    bargauge\",\n      \"title\": \"Self-healing outcomes\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n\
+    \        \"x\": 0,\n        \"y\": 79\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"\
+    uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"short\"\n\
+    \        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"\
+    refId\": \"A\",\n          \"expr\": \"sum by (outcome) (nexora_healing_outcomes_total)\",\n          \"legendFormat\"\
+    : \"{{outcome}}\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\
+    \n          }\n        }\n      ]\n    },\n    {\n      \"type\": \"row\",\n      \"title\": \"Backups and storage\",\n\
+    \      \"id\": 41,\n      \"gridPos\": {\n        \"h\": 1,\n        \"w\": 24,\n        \"x\": 0,\n        \"y\": 87\n\
+    \      },\n      \"collapsed\": false,\n      \"panels\": []\n    },\n    {\n      \"id\": 42,\n      \"type\": \"stat\"\
+    ,\n      \"title\": \"Hours since last verified backup\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n\
+    \        \"x\": 0,\n        \"y\": 88\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"\
+    uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"h\"\n   \
+    \     },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\"\
+    : \"A\",\n          \"expr\": \"nexora_heartbeat_age_seconds{name=\\\"backup\\\"} / 3600\",\n          \"legendFormat\"\
+    : \"backup\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"${datasource}\"\
+    \n          }\n        }\n      ]\n    },\n    {\n      \"id\": 43,\n      \"type\": \"stat\",\n      \"title\": \"Last\
+    \ backup size\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"w\": 6,\n        \"x\": 6,\n        \"y\": 88\n \
+    \     },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n        \"uid\": \"${datasource}\"\n      },\n \
+    \     \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\": \"bytes\"\n        },\n        \"overrides\": []\n\
+    \      },\n      \"options\": {},\n      \"targets\": [\n        {\n          \"refId\": \"A\",\n          \"expr\": \"\
+    nexora_backup_bytes\",\n          \"legendFormat\": \"{{part}}\",\n          \"datasource\": {\n            \"type\":\
+    \ \"prometheus\",\n            \"uid\": \"${datasource}\"\n          }\n        }\n      ]\n    },\n    {\n      \"id\"\
+    : 44,\n      \"type\": \"stat\",\n      \"title\": \"Free disk\",\n      \"gridPos\": {\n        \"h\": 8,\n        \"\
+    w\": 6,\n        \"x\": 12,\n        \"y\": 88\n      },\n      \"datasource\": {\n        \"type\": \"prometheus\",\n\
+    \        \"uid\": \"${datasource}\"\n      },\n      \"fieldConfig\": {\n        \"defaults\": {\n          \"unit\":\
+    \ \"bytes\"\n        },\n        \"overrides\": []\n      },\n      \"options\": {},\n      \"targets\": [\n        {\n\
+    \          \"refId\": \"A\",\n          \"expr\": \"node_filesystem_avail_bytes{mountpoint=\\\"/\\\"}\",\n          \"\
+    legendFormat\": \"free\",\n          \"datasource\": {\n            \"type\": \"prometheus\",\n            \"uid\": \"\
+    ${datasource}\"\n          }\n        }\n      ]\n    }\n  ]\n}\n"

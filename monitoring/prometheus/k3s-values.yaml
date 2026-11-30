@@ -4,7 +4,46 @@ kubeScheduler: {enabled: false}
 kubeProxy: {enabled: false}
 alertmanager:
   enabled: true
+  # Every alert goes to NEXORA's incident API with a detection-only token: grouped per workload,
+  # severity-routed, deduplicated there by fingerprint, and resolved alerts are sent as recovery notices.
+  config:
+    global: {resolve_timeout: 5m}
+    inhibit_rules:
+    - source_matchers: [severity = critical]
+      target_matchers: [severity =~ warning|info]
+      equal: [namespace, alertname]
+    - source_matchers: [severity = warning]
+      target_matchers: [severity = info]
+      equal: [namespace, alertname]
+    - source_matchers: [alertname = InfoInhibitor]
+      target_matchers: [severity = info]
+      equal: [namespace]
+    route:
+      receiver: nexora
+      group_by: [alertname, namespace, deployment, pod, instance]
+      group_wait: 30s
+      group_interval: 2m
+      repeat_interval: 4h
+      routes:
+      - receiver: 'null'
+        matchers: ['alertname =~ "Watchdog|InfoInhibitor"']
+      - receiver: nexora
+        matchers: [severity = critical]
+        group_wait: 10s
+        repeat_interval: 1h
+    receivers:
+    - name: 'null'
+    - name: nexora
+      webhook_configs:
+      - url: http://nexora-backend.nexora.svc:8000/api/alerts
+        send_resolved: true
+        max_alerts: 50
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/secrets/nexora-alert-webhook/token
   alertmanagerSpec:
+    secrets: [nexora-alert-webhook]
     resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
     # Lets containers signal their own children on this node (kubernetes/platform/apparmor).
     securityContext: {appArmorProfile: {type: Localhost, localhostProfile: nexora-workload}}
@@ -20,6 +59,8 @@ prometheus:
     serviceMonitorSelectorNilUsesHelmValues: false
     serviceMonitorNamespaceSelector: {}
     retention: 2d
+    # Bounded storage on the shared VM disk, whichever limit is hit first.
+    retentionSize: 3GB
     scrapeInterval: 30s
     evaluationInterval: 30s
     resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 768Mi}}
