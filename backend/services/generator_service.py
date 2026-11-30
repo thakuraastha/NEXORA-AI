@@ -297,7 +297,7 @@ def contract_gaps(source, scope, required_routes):
     return gaps
 
 
-def repair_contract(source, scope, required_routes, model_name=None, rounds=2):
+def repair_contract(source, scope, required_routes, model_name=None, rounds=3):
     """Targeted repair: the model writes only the missing routes or a few edits, never the whole
     file again, and a change is kept only when it leaves fewer gaps than before."""
     from backend.services.fix_service import EditProposal, apply_edits
@@ -336,11 +336,11 @@ def repair_contract(source, scope, required_routes, model_name=None, rounds=2):
                 candidate = apply_edits(source, EditProposal.model_validate(raw).model_dump()["edits"])
             validate_files({"app/main.py": candidate})
         except Exception:  # noqa: BLE001 - an optional repair must never sink the generation
-            break  # The remaining gaps are reported to the reviewer below.
+            continue  # e.g. an edit target that is not unique: try another round.
         after = contract_gaps(candidate, scope, required_routes)
-        if _gap_count(after) >= _gap_count(gaps):
-            break
-        source, gaps = candidate, after
+        if _gap_count(after) < _gap_count(gaps):
+            source, gaps = candidate, after
+    # Whatever remains is reported to the reviewer and blocks approval.
     return source
 
 

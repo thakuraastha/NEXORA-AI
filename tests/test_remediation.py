@@ -901,7 +901,7 @@ def test_contract_repair_adds_only_missing_routes_and_applies_small_edits(monkey
     assert generator_service._gap_count(generator_service.contract_gaps(repaired, scope, required)) == 0
 
 
-def test_contract_repair_keeps_the_original_when_a_change_does_not_help(monkeypatch):
+def test_contract_repair_keeps_the_original_when_no_change_helps(monkeypatch):
     from backend.services import generator_service
 
     source = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/health")\ndef health():\n    return {}\n'
