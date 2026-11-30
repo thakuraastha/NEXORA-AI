@@ -1,0 +1,302 @@
+"""Controlled failures: security gates, CI admission, log redaction, timeout and rollout verification."""
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from contextlib import contextmanager
+
+import pytest
+
+from scripts.ci.github_gate import trusted_run, wait_for_ci
+from scripts.ci import verify_rollout
+
+ROOT = Path(__file__).resolve().parents[1]
+SHA = "a" * 40
+IMAGE = "example.com/nexora/platform@sha256:" + "b" * 64
+
+
+def run_record():
+    return {"id": 10, "run_number": 2, "run_attempt": 1, "event": "push", "head_branch": "main",
+            "head_sha": SHA, "path": ".github/workflows/ci.yml", "head_repository": {"full_name": "owner/repo"},
+            "repository": {"full_name": "owner/repo"}, "status": "completed", "conclusion": "success"}
+
+
+@pytest.mark.parametrize("field,value", [("event", "pull_request"), ("head_sha", "c" * 40),
+    ("head_branch", "other"), ("path", ".github/workflows/other.yml"), ("head_repository", None),
+    ("repository", {"full_name": "attacker/repo"})])
+def test_cloud_ci_gate_rejects_wrong_provenance(field, value):
+    record = run_record()
+    record[field] = value
+    assert trusted_run({"workflow_runs": [record]}, "owner/repo", SHA) is None
+
+
+def test_cloud_gate_polls_only_pending_state_and_never_retries_failed_ci():
+    record = run_record()
+    pending = {**record, "status": "in_progress", "conclusion": None}
+    calls = iter([{"workflow_runs": [pending]}, {"workflow_runs": [record]}])
+    sleeps = []
+    assert wait_for_ci(lambda: next(calls), "owner/repo", SHA, sleep=sleeps.append)["ci_run_id"] == 10
+    assert sleeps == [10]
+    with pytest.raises(ValueError, match="rejected"):
+        wait_for_ci(lambda: {"workflow_runs": [{**record, "conclusion": "failure"}]}, "owner/repo", SHA,
+                    sleep=lambda _: pytest.fail("Failed security/test gates must not be retried"))
+
+
+def test_cloud_gate_times_out_without_matching_ci_and_does_not_retry_network_error():
+    ticks = iter([0, 1, 2, 3, 4])
+    with pytest.raises(TimeoutError):
+        wait_for_ci(lambda: {"workflow_runs": []}, "owner/repo", SHA, timeout=3,
+                    monotonic=lambda: next(ticks), sleep=lambda _: None)
+    def failed():
+        raise OSError("network failure")
+    with pytest.raises(OSError):
+        wait_for_ci(failed, "owner/repo", SHA, sleep=lambda _: pytest.fail("No blind retry"))
+
+
+def test_newer_failed_ci_does_not_fall_back_to_old_success():
+    a = run_record()
+    b = {**a, "id": 11, "run_number": 3, "conclusion": "failure"}
+    with pytest.raises(ValueError, match="run 11"):
+        wait_for_ci(lambda: {"workflow_runs": [a, b]}, "owner/repo", SHA)
+
+
+def test_ast_gate_still_rejects_dynamic_execution(tmp_path):
+    fixture = tmp_path / "unsafe.py"
+    fixture.write_text('exec("print(1)")\n')
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/ast_check.py"), str(tmp_path)], capture_output=True, text=True)
+    assert result.returncode == 1 and "forbidden exec" in result.stdout
+
+
+def test_failed_command_is_not_retried_and_evidence_is_redacted(tmp_path):
+    counter = tmp_path / "counter"
+    source = tmp_path / "failure.py"
+    source.write_text("import os,sys\nfrom pathlib import Path\nPath(sys.argv[1]).write_text('one')\nprint(os.environ['AUDIT_SECRET_TOKEN'])\nraise AssertionError('controlled failure')\n")
+    token = "ghp_" + "b7C9" * 10
+    env = {**os.environ, "CI_EVIDENCE_DIR": str(tmp_path / "evidence"), "AUDIT_SECRET_TOKEN": token}
+    command = [sys.executable, str(ROOT / "scripts/ci/run.py"), "--name", "failure", "--timeout", "5", "--",
+               sys.executable, str(source), str(counter)]
+    result = subprocess.run(command, env=env, text=True, capture_output=True)
+    assert result.returncode != 0 and counter.read_text() == "one"
+    record = json.loads((tmp_path / "evidence/events.jsonl").read_text())
+    assert record["exit_code"] == result.returncode and record["attempts"] == 1
+    assert record["category"] == "test_failure"
+    logs = "".join(p.read_text() for p in (tmp_path / "evidence").iterdir())
+    assert token not in result.stdout + result.stderr + logs
+    assert "[REDACTED]" in logs
+    assert json.loads((tmp_path / "evidence/failure-diagnosis.json").read_text())["log"]
+
+
+def test_silent_command_timeout_is_bounded(tmp_path):
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/run.py"), "--name", "timeout", "--timeout", "1", "--",
+                             sys.executable, "-c", "import time; time.sleep(10)"],
+                            env={**os.environ, "CI_EVIDENCE_DIR": str(tmp_path)}, capture_output=True, text=True, timeout=8)
+    assert result.returncode == 124
+    assert json.loads((tmp_path / "events.jsonl").read_text())["category"] == "timeout"
+
+
+def deployment():
+    return {"metadata": {"generation": 2}, "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "backend"}},
+            "template": {"spec": {"containers": [{"name": "api", "image": IMAGE}]}}},
+            "status": {"observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1, "availableReplicas": 1}}
+
+
+def test_live_digest_and_http_are_both_required(monkeypatch):
+    value = deployment()
+    pods = [{"metadata": {}, "status": {"containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE}]}}]
+    def get(*args):
+        if args[1] == "deployment":
+            return value
+        if args[1] == "pods":
+            return {"items": pods}
+        return {"spec": {"clusterIP": "10.0.0.1", "ports": [{"port": 8000}]}}
+    @contextmanager
+    def response(*args, **kwargs):
+        class Healthy:
+            status = 200
+        yield Healthy()
+    monkeypatch.setattr(verify_rollout, "get", get)
+    monkeypatch.setattr(verify_rollout.urllib.request, "urlopen", response)
+    assert verify_rollout.verify("nexora-backend", IMAGE, "api")["digest_verified"]
+    pods[0]["status"]["containerStatuses"][0]["imageID"] = "example.com/other@sha256:" + "c" * 64
+    with pytest.raises(ValueError, match="digest"):
+        verify_rollout.verify("nexora-backend", IMAGE, "api")
+    pods[0]["status"]["containerStatuses"][0]["imageID"] = IMAGE
+    value["status"]["readyReplicas"] = 0
+    with pytest.raises(ValueError, match="readiness"):
+        verify_rollout.verify("nexora-backend", IMAGE, "api")
+
+
+def test_cloud_build_and_publish_require_all_security_gates():
+    import yaml
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert set(ci["jobs"]["publish"]["needs"]) == {"verify", "platform-security", "secrets"}
+    cloud = yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())
+    steps = {s["id"]: s for s in cloud["steps"]}
+    assert steps["platform"]["waitFor"] == steps["validation"]["waitFor"] == ["trusted-ci"]
+    assert steps["push"]["waitFor"] == ["scan-built-images"]
+    assert steps["still-current"]["waitFor"] == ["push"]
+    assert steps["deploy"]["waitFor"] == ["still-current"]
+    assert all("@sha256:" in s["name"] for s in steps.values())
+    original = copy.deepcopy(cloud)
+    assert original["availableSecrets"]["secretManager"][0]["env"] == "NEXORA_GITHUB_CI_TOKEN"
+
+
+def test_ci_failure_signals_survive_rag_query_budget():
+    from backend.services.rag_service import retrieval_query
+    for signal in ["CVE-2026-49272 oauthlib 4.0.0 HIGH fixed 4.0.1", "no space left on device", "node: Exec format error"]:
+        query = retrieval_query('pip download metadata\n' * 1000 + signal + '\n')
+        assert signal in query and len(query) <= 1000
+
+
+def test_starter_and_standalone_publication_carry_ci_dependencies():
+    from backend.services.project_context import starter_files
+    from backend.services.github_service import GitHubService
+    from backend.core.security import content_hash
+    from types import SimpleNamespace
+    files = starter_files('fastapi-web')
+    assert 'requirements.lock' in files
+    assert '--require-hashes -r requirements.lock' in files['Dockerfile']
+    project = SimpleNamespace(name='standalone', files=files, approved_hash=content_hash(files))
+    body = SimpleNamespace(content_hash=project.approved_hash, branch='review')
+    captured = []
+    def request(method, path, **kwargs):
+        if path == 'git/ref/heads/main':
+            return {'object': {'sha': 'base'}}
+        if path == 'git/commits/base':
+            return {'tree': {'sha': 'tree'}}
+        if path == 'git/trees/tree':
+            return {'tree': []}
+        if path == 'git/trees':
+            captured.extend(kwargs['json']['tree'])
+        if path == 'pulls':
+            return {'html_url': 'https://github.com/owner/repo/pull/1'}
+        return {'sha': 'created'}
+    gh = object.__new__(GitHubService)
+    gh.external_repository = False
+    gh.request = request
+    gh.publish(project, body)
+    paths = {entry['path'] for entry in captured}
+    assert {'requirements-ci.lock', 'scripts/container_smoke.py', 'scripts/ci/run.py',
+            'scripts/ci/verify_containers.sh', 'scripts/ci/security_control.py'} <= paths
+
+
+@pytest.mark.parametrize("compare,current", [
+    ({"status": "identical"}, True),
+    ({"status": "ahead", "ahead_by": 1, "files": [{"filename": "docs/GUIDE.md"}, {"filename": "README.md"}]}, True),
+    ({"status": "ahead", "ahead_by": 1, "files": [{"filename": "README.md"}, {"filename": "backend/main.py"}]}, False),
+    ({"status": "ahead", "ahead_by": 300, "files": [{"filename": "docs/x.md"}] * 300}, False),
+    ({"status": "ahead", "ahead_by": 1, "files": []}, False),
+    ({"status": "diverged"}, False),
+    ({"status": "behind"}, False),
+])
+def test_superseded_commit_never_races_a_newer_deployable_commit(compare, current):
+    from scripts.ci.github_gate import currency
+
+    assert currency(compare)["current"] is current
+
+
+def test_failed_and_evicted_pods_do_not_fail_rollout_verification(monkeypatch):
+    value = deployment()
+    healthy = {"metadata": {}, "status": {"phase": "Running", "containerStatuses": [{"name": "api", "ready": True, "imageID": IMAGE}]}}
+    evicted = {"metadata": {}, "status": {"phase": "Failed", "reason": "Evicted", "containerStatuses": []}}
+
+    def get(*args):
+        if args[1] == "deployment":
+            return value
+        if args[1] == "pods":
+            return {"items": [evicted, healthy]}
+        return {"spec": {"clusterIP": "10.0.0.1", "ports": [{"port": 8000}]}}
+
+    @contextmanager
+    def response(*args, **kwargs):
+        class Healthy:
+            status = 200
+        yield Healthy()
+    monkeypatch.setattr(verify_rollout, "get", get)
+    monkeypatch.setattr(verify_rollout.urllib.request, "urlopen", response)
+    assert verify_rollout.verify("nexora-backend", IMAGE, "api")["digest_verified"]
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_timeout_stops_the_whole_command_tree_and_keeps_evidence(tmp_path):
+    pidfile = tmp_path / "child.pid"
+    command = f"sleep 120 & echo $! > {pidfile}; echo started; wait"
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/run.py"), "--name", "tree", "--timeout", "2", "--",
+                             "sh", "-c", command],
+                            env={**os.environ, "CI_EVIDENCE_DIR": str(tmp_path)}, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 124
+    assert "started" in result.stdout and "started" in (tmp_path / "tree.log").read_text()
+    import time
+    deadline = time.monotonic() + 5
+    while _alive(int(pidfile.read_text())) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(int(pidfile.read_text())), "grandchild survived the step timeout"
+
+
+def test_cancelled_step_records_evidence_and_stops_children(tmp_path):
+    import signal
+    import time
+
+    pidfile = tmp_path / "child.pid"
+    process = subprocess.Popen([sys.executable, str(ROOT / "scripts/ci/run.py"), "--name", "cancel", "--timeout", "60", "--",
+                                "sh", "-c", f"sleep 120 & echo $! > {pidfile}; wait"],
+                               env={**os.environ, "CI_EVIDENCE_DIR": str(tmp_path)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    process.send_signal(signal.SIGTERM)
+    assert process.wait(timeout=30) == 130
+    record = json.loads((tmp_path / "events.jsonl").read_text())
+    assert record["category"] == "cancelled" and (tmp_path / "cancel-diagnosis.json").exists()
+    deadline = time.monotonic() + 5
+    while _alive(int(pidfile.read_text())) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _alive(int(pidfile.read_text()))
+
+
+def test_main_pushes_are_never_cancelled_and_cloud_timeouts_fit_the_lease():
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    assert "github.event_name == 'push' && github.sha" in workflow["concurrency"]["group"]
+    build = yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())
+    steps = {step["id"]: step for step in build["steps"]}
+
+    def seconds(value):
+        return int(value.rstrip("s"))
+
+    # Sequential worst case: gate, slower image build, scan, push, currency, deploy.
+    worst = sum(seconds(steps[name]["timeout"]) for name in ["trusted-ci", "platform", "scan-built-images", "push", "still-current", "deploy"])
+    assert worst <= seconds(build["timeout"])
+    deploy = " ".join(steps["deploy"]["args"])
+    from scripts.ci.platform_lease import DURATION
+    assert "--kill-after=900 2400" in deploy and DURATION >= 2400 + 900
+    assert seconds(steps["deploy"]["timeout"]) > 2400 + 900
+    for name in ["platform", "validation", "scan-built-images", "push", "still-current", "deploy"]:
+        assert "/workspace/superseded" in " ".join(steps[name]["args"]), name
+    assert steps["still-current"]["secretEnv"] == ["NEXORA_GITHUB_CI_TOKEN"]
+    assert steps["deploy"]["waitFor"] == ["still-current"]
+
+
+@pytest.mark.parametrize("lease,expired", [
+    ({"spec": {"renewTime": "2026-01-01T00:00:00.000000Z", "leaseDurationSeconds": 3300}}, True),
+    ({"spec": {"renewTime": "2099-01-01T00:00:00.000000Z", "leaseDurationSeconds": 3300}}, False),
+    # Leases without a duration use the backend's legacy bound.
+    ({"spec": {}, "metadata": {"creationTimestamp": "2026-01-01T00:00:00Z"}}, True),
+    ({"spec": {}, "metadata": {}}, False),
+])
+def test_platform_lease_expiry_matches_backend_semantics(lease, expired):
+    from datetime import datetime, timezone
+    from scripts.ci.platform_lease import expired as is_expired
+
+    assert is_expired(lease, datetime.now(timezone.utc)) is expired

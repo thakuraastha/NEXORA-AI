@@ -25,7 +25,8 @@ class DiagnosisDraft(BaseModel):
 
 SIGNAL = re.compile(
     r"error|exception|traceback|failed|failure|fatal|panic|back-?off|crashloop|oomkilled|evicted|"
-    r"timeout|timed out|deadline exceeded|denied|forbidden|refused|unavailable|unhealthy",
+    r"timeout|timed out|deadline exceeded|denied|forbidden|refused|unavailable|unhealthy|"
+    r"CVE-\d|vulnerability|no space left|exec format|gitleaks|bandit",
     re.I,
 )
 # all-MiniLM-L6-v2 truncates at 256 word pieces (~1000 characters of log text).

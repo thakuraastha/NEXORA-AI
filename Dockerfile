@@ -1,9 +1,11 @@
 FROM python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+ARG DEBIAN_SNAPSHOT=20261130T000000Z
+RUN sed -i -e "s|http://deb.debian.org/debian-security|https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}|g" -e "s|http://deb.debian.org/debian|https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|g" /etc/apt/sources.list.d/debian.sources
+RUN apt-get -o Acquire::Check-Valid-Until=false update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY requirements.lock .
+COPY requirements.lock requirements-torch-cpu.lock requirements-ci.lock ./
 # CPU-only torch first: the default PyPI wheel on Linux pulls several GB of CUDA libraries.
-RUN pip install --no-cache-dir torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir -r requirements.lock && useradd --uid 10001 --create-home nexora && python -m pip uninstall -y pip && python -c "import shutil, sysconfig; shutil.rmtree(sysconfig.get_path('stdlib') + '/ensurepip', ignore_errors=True)"
+RUN pip install --no-cache-dir --no-deps --require-hashes -r requirements-torch-cpu.lock --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir --require-hashes -r requirements.lock && pip check && useradd --uid 10001 --create-home nexora && python -m pip uninstall -y pip && python -c "import shutil, sysconfig; shutil.rmtree(sysconfig.get_path('stdlib') + '/ensurepip', ignore_errors=True)"
 COPY backend ./backend
 COPY rag ./rag
 COPY templates ./templates

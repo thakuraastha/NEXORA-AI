@@ -44,6 +44,15 @@ fi
 g secrets add-iam-policy-binding nexora-admin-token \
   --member "serviceAccount:$VM_SA" --role roles/secretmanager.secretAccessor >/dev/null
 
+# Cloud Build's exact-commit admission step reads only the existing GitHub CI credential.
+# No key is created or copied into the build context; only that step receives secretEnv.
+if exists g secrets describe nexora-github-token; then
+  g secrets add-iam-policy-binding nexora-github-token \
+    --member "serviceAccount:$DEPLOYER" --role roles/secretmanager.secretAccessor >/dev/null
+else
+  echo 'Configure nexora-github-token securely before enabling cloud CI-gated deployment.' >&2
+fi
+
 # Deployer (Cloud Build): push images, SSH to the VM through IAP only, write build logs.
 g artifacts repositories add-iam-policy-binding nexora --location "$REGION" \
   --member "serviceAccount:$DEPLOYER" --role roles/artifactregistry.writer >/dev/null

@@ -426,10 +426,13 @@ def test_dead_code_findings_carry_a_review_class_and_entry_points_are_never_find
 
 
 def test_python_platform_images_install_cpu_only_torch():
-    pinned = re.search(r"^torch==([\w.]+)$", (ROOT / "requirements.lock").read_text(), re.M).group(1)
+    pinned = re.search(r"^torch==([\w.]+)(?:\s|$)", (ROOT / "requirements.lock").read_text(), re.M).group(1)
+    cpu = (ROOT / "requirements-torch-cpu.lock").read_text()
+    assert re.search(r"^torch==" + re.escape(pinned) + r"\s", cpu, re.M)
+    assert "--hash=sha256:" in cpu
     for recipe in ["Dockerfile", "kubernetes/platform/Containerfile"]:
         text = (ROOT / recipe).read_text()
-        assert f"torch=={pinned} --index-url https://download.pytorch.org/whl/cpu" in text, recipe
+        assert "--no-deps --require-hashes -r requirements-torch-cpu.lock --index-url https://download.pytorch.org/whl/cpu" in text, recipe
         assert text.index("download.pytorch.org/whl/cpu") < text.index("-r requirements.lock"), recipe
 
 
@@ -960,8 +963,9 @@ def test_setting_an_undeclared_field_on_a_request_model_is_flagged():
     validate_acceptance_contract({"app/main.py": fine}, {})
 
 
-def test_request_model_fields_no_approved_request_sends_become_optional():
-    from fastapi.testclient import TestClient
+def test_request_model_fields_no_approved_request_sends_become_optional(tmp_path):
+    import subprocess
+    import sys
 
     from backend.services.generator_service import relax_request_models, validate_acceptance_contract
 
@@ -980,11 +984,20 @@ def test_request_model_fields_no_approved_request_sends_become_optional():
     assert "    id: Optional[int] = None\n    title: str\n    text: str\n" in fixed
     assert "from typing import Optional" in fixed
     validate_acceptance_contract({"app/main.py": fixed}, scope)
-    namespace = {}
-    exec(compile(fixed, "app/main.py", "exec"), namespace)
-    client = TestClient(namespace["app"])
-    assert client.post("/api/notes", json={"title": "a", "text": "b"}).json() == {"id": 1, "title": "a", "text": "b"}
-    # Fields the client does send stay required, and nothing changes without a scope.
-    assert client.post("/api/notes", json={"title": "a"}).status_code == 422
+    # Run the repaired app as a module in a separate interpreter: the CI admission gate rejects
+    # exec/eval in tests, and importing a file exercises the real handler end to end.
+    app_dir = tmp_path / "repaired"
+    app_dir.mkdir()
+    (app_dir / "main.py").write_text(fixed)
+    probe = (
+        "from fastapi.testclient import TestClient\nimport main\nclient = TestClient(main.app)\n"
+        "created = client.post('/api/notes', json={'title': 'a', 'text': 'b'})\n"
+        "missing = client.post('/api/notes', json={'title': 'a'})\n"
+        "print(created.status_code, created.json(), missing.status_code)\n"
+    )
+    run = subprocess.run([sys.executable, "-c", probe], cwd=app_dir, capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    # The server-assigned id is optional; fields the client does send stay required.
+    assert run.stdout.strip() == "200 {'id': 1, 'title': 'a', 'text': 'b'} 422"
     assert relax_request_models(source, {}) == source
     assert relax_request_models(fixed, scope) == fixed

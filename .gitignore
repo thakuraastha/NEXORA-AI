@@ -16,3 +16,6 @@ data/
 
 # Local author drafts and assistant-specific state; preserve without publishing.
 /docs/report/
+
+.ci-evidence/
+.trivy-cache/
