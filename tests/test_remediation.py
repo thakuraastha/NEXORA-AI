@@ -687,7 +687,8 @@ def test_static_analysis_errors_trigger_a_repair(monkeypatch):
     monkeypatch.setattr(settings(), "generation_mode", "llm")
     generator_service._cache.clear()
     good = starter_files("fastapi-hello")
-    broken_main = good["app/main.py"] + "\n\ndef empty_response():\n    return Response(status_code=204)\n"
+    # An undefined helper (not a well-known import, which is added automatically) needs a repair.
+    broken_main = good["app/main.py"] + "\n\ndef empty_response():\n    return build_reply(status_code=204)\n"
     feedbacks = []
 
     def model(instruction, data, *args, **kwargs):
@@ -698,7 +699,7 @@ def test_static_analysis_errors_trigger_a_repair(monkeypatch):
     monkeypatch.setattr(generator_service, "complete_json", model)
     result = generator_service.generate("A greeting API please", "fastapi-hello")
     assert result["timing"]["admission_attempts"] == 2
-    assert any(f and "Undefined name `Response`" in f for f in feedbacks)
+    assert any(f and "Undefined name `build_reply`" in f for f in feedbacks)
     assert all(report["valid"] for report in result["validation"].values())
 
 
@@ -907,3 +908,22 @@ def test_contract_repair_keeps_the_original_when_no_change_helps(monkeypatch):
     source = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/health")\ndef health():\n    return {}\n'
     monkeypatch.setattr(generator_service, "complete_json", lambda *a, **k: {"source": "x = 1"})
     assert generator_service.repair_contract(source, {}, ["GET /health", "GET /tasks"]) == source
+
+
+def test_missing_well_known_imports_are_added_deterministically():
+    from backend.services.generator_service import add_missing_imports
+
+    source = (
+        '"""Notes."""\nfrom fastapi import FastAPI\napp = FastAPI()\n'
+        '@app.delete("/notes/{note_id}")\ndef delete(note_id: int = Path(..., gt=0)):\n'
+        "    return Response(status_code=204)\n"
+    )
+    fixed = add_missing_imports(source)
+    assert fixed.startswith('"""Notes."""\nfrom fastapi import Path\nfrom fastapi import Response\n') or (
+        "from fastapi import Response" in fixed and "from fastapi import Path" in fixed
+    )
+    compile(fixed, "app/main.py", "exec")
+    # pathlib.Path usage is ambiguous and left alone; a complete module is unchanged.
+    pathlib_use = "from fastapi import FastAPI\nBASE = Path(__file__).parent\n"
+    assert add_missing_imports(pathlib_use) == pathlib_use
+    assert add_missing_imports(fixed) == fixed

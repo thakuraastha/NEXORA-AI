@@ -259,6 +259,83 @@ def validate_acceptance_contract(files, scope):
         raise ValueError("app/main.py breaks the approved contract: " + " | ".join(problems)[:450])
 
 
+KNOWN_IMPORTS = {
+    "FastAPI": "from fastapi import FastAPI",
+    "HTTPException": "from fastapi import HTTPException",
+    "Request": "from fastapi import Request",
+    "Response": "from fastapi import Response",
+    "Query": "from fastapi import Query",
+    "Body": "from fastapi import Body",
+    "status": "from fastapi import status",
+    "JSONResponse": "from fastapi.responses import JSONResponse",
+    "FileResponse": "from fastapi.responses import FileResponse",
+    "HTMLResponse": "from fastapi.responses import HTMLResponse",
+    "StaticFiles": "from fastapi.staticfiles import StaticFiles",
+    "BaseModel": "from pydantic import BaseModel",
+    "Field": "from pydantic import Field",
+    "Optional": "from typing import Optional",
+    "List": "from typing import List",
+    "Dict": "from typing import Dict",
+    "Any": "from typing import Any",
+    "uuid4": "from uuid import uuid4",
+    "datetime": "from datetime import datetime",
+}
+
+
+def add_missing_imports(source):
+    """Deterministically import well-known names a generated module uses but never imports."""
+    import builtins
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    bound = set(dir(builtins))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound |= {(alias.asname or alias.name).split(".")[0] for alias in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound |= set(node.names)
+    used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    missing = sorted(name for name in used - bound if name in KNOWN_IMPORTS)
+    # fastapi.Path vs pathlib.Path is ambiguous: only parameter defaults like Path(...) are FastAPI's.
+    if "Path" in used - bound:
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "Path"]
+        defaults = {
+            id(d)
+            for f in ast.walk(tree)
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for d in f.args.defaults + [k for k in f.args.kw_defaults if k]
+        }
+        if calls and all(id(call) in defaults for call in calls):
+            missing.append("Path")
+    if not missing:
+        return source
+    lines = [("from fastapi import Path" if name == "Path" else KNOWN_IMPORTS[name]) for name in missing]
+    # Insert after a leading module docstring and __future__ imports, before other code.
+    body = tree.body
+    index = 0
+    while index < len(body) and (
+        (isinstance(body[index], ast.Expr) and isinstance(getattr(body[index], "value", None), ast.Constant))
+        or (isinstance(body[index], ast.ImportFrom) and body[index].module == "__future__")
+    ):
+        index += 1
+    at = body[index].lineno - 1 if index < len(body) else len(source.splitlines())
+    text = source.splitlines(keepends=True)
+    candidate = "".join(text[:at]) + "\n".join(lines) + "\n" + "".join(text[at:])
+    try:
+        ast.parse(candidate)
+    except SyntaxError:
+        return source
+    return candidate
+
+
 MISSING_ROUTE_RULES = (
     "app/main.py is a FastAPI app that lacks some approved routes. Return {\"source\": ...} containing ONLY the "
     "Python code for the missing route functions, one @app.<method>(path) decorated function per missing route, "
@@ -324,7 +401,7 @@ def repair_contract(source, scope, required_routes, model_name=None, rounds=3):
                     output_tokens=1024,
                     **options,
                 )
-                candidate = source.rstrip() + "\n\n\n" + str(raw.get("source", "")).strip() + "\n"
+                candidate = add_missing_imports(source.rstrip() + "\n\n\n" + str(raw.get("source", "")).strip() + "\n")
             else:
                 raw = complete_json(
                     CONTRACT_EDIT_RULES,
@@ -563,6 +640,7 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
             # Close contract gaps with small targeted requests before the page and script are
             # written against this file; a 7B model repairs one gap far better than a whole file.
             updates["app/main.py"] = repair_contract(updates["app/main.py"], scope, required_routes, model_name)
+        updates["app/main.py"] = add_missing_imports(updates["app/main.py"])
         if web:
             updates["web/index.html"] = write("web/index.html", dict(updates))
             updates["web/assets/app.js"] = write(
