@@ -231,7 +231,14 @@ jobs:
         docker push "$IMAGE-amd64"
         docker push "$IMAGE-arm64"
         docker buildx imagetools create -t "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
-        docker buildx imagetools inspect "$IMAGE"
+        # Verified transient (run 46537189724): GHCR answered "not found" for a manifest list it had just
+        # accepted. Only this read is retried (bounded, backing off); pushes and every gate run once.
+        for wait in 5 10 20 0; do
+          docker buildx imagetools inspect "$IMAGE" && break
+          [ "$wait" = 0 ] && exit 1
+          echo "Registry has not served $IMAGE yet; checking again in ${wait}s"
+          sleep "$wait"
+        done
     timeout-minutes: 10
 'on':
   # Every commit on every branch is built and tested. A pull request's commits are already
