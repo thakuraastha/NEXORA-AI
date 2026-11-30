@@ -927,3 +927,18 @@ def test_missing_well_known_imports_are_added_deterministically():
     pathlib_use = "from fastapi import FastAPI\nBASE = Path(__file__).parent\n"
     assert add_missing_imports(pathlib_use) == pathlib_use
     assert add_missing_imports(fixed) == fixed
+
+
+def test_route_parameter_order_is_fixed_and_checked_by_compiling():
+    from backend.services.generator_service import fix_parameter_order
+
+    source = (
+        "from fastapi import FastAPI, Path, Query\nfrom typing import Annotated\nfrom pydantic import BaseModel\n"
+        "app = FastAPI()\nclass Item(BaseModel):\n    title: str\n"
+        '@app.put("/tasks/{item_id}")\ndef update(item_id: int = Path(..., ge=1), item: Item):\n    return {}\n'
+    )
+    fixed = fix_parameter_order(source)
+    assert "def update(item: Item, item_id: int = Path(..., ge=1)):" in fixed
+    compile(fixed, "app/main.py", "exec")
+    annotated = "def f(q: Annotated[int, Query(default=1)], limit: int = 10):\n    return q\n"
+    assert fix_parameter_order(annotated) == annotated

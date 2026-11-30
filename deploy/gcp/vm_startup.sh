@@ -3,6 +3,15 @@
 # reloads the nexora-workload AppArmor profile on every boot. Idempotent.
 set -euo pipefail
 
+# Pin the K3s node name before K3s first starts. GCE may report the short or the full
+# hostname at boot; a renamed node strands every local volume pinned to the old name
+# (backend data, the model and Grafana then stay Pending).
+mkdir -p /etc/rancher/k3s
+if [ ! -s /etc/rancher/k3s/config.yaml ]; then
+  printf 'node-name: %s\n' "$(curl -sf -H Metadata-Flavor:Google \
+    http://metadata.google.internal/computeMetadata/v1/instance/hostname)" > /etc/rancher/k3s/config.yaml
+fi
+
 if ! command -v k3s >/dev/null; then
   # Official installer, stable channel. Traefik and the service load balancer are not
   # used: Studio and Grafana are reached only through an IAP tunnel to NodePorts.

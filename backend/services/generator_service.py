@@ -259,6 +259,70 @@ def validate_acceptance_contract(files, scope):
         raise ValueError("app/main.py breaks the approved contract: " + " | ".join(problems)[:450])
 
 
+def _split_top_level(text):
+    parts, depth, current, quote = [], 0, "", None
+    for char in text:
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        current += char
+    if current.strip():
+        parts.append(current)
+    return parts
+
+
+def _has_top_level_default(param):
+    depth, quote = 0, None
+    for char in param:
+        if quote:
+            quote = None if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "=" and depth == 0:
+            return True
+    return False
+
+
+def fix_parameter_order(source):
+    """Move parameters without defaults before those with defaults in one-line route signatures.
+    FastAPI resolves parameters by name, so the order change is behaviour-preserving; the result
+    must compile or the source is returned unchanged."""
+    pattern = re.compile(r"^(\s*(?:async\s+)?def\s+\w+\()(.*)(\)\s*(?:->[^:]+)?:\s*)$")
+    lines = source.splitlines(keepends=True)
+    changed = False
+    for index, line in enumerate(lines):
+        match = pattern.match(line.rstrip("\n"))
+        if not match or "*" in match.group(2) or "/" in match.group(2):
+            continue
+        params = [part.strip() for part in _split_top_level(match.group(2)) if part.strip()]
+        has_default = [_has_top_level_default(part) for part in params]
+        if any(not d and any(has_default[:i]) for i, d in enumerate(has_default)):
+            ordered = [p for p, d in zip(params, has_default) if not d] + [p for p, d in zip(params, has_default) if d]
+            lines[index] = match.group(1) + ", ".join(ordered) + match.group(3) + ("\n" if line.endswith("\n") else "")
+            changed = True
+    if not changed:
+        return source
+    candidate = "".join(lines)
+    try:
+        compile(candidate, "app/main.py", "exec", dont_inherit=True)
+    except SyntaxError:
+        return source
+    return candidate
+
+
 KNOWN_IMPORTS = {
     "FastAPI": "from fastapi import FastAPI",
     "HTTPException": "from fastapi import HTTPException",
@@ -625,6 +689,8 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
                     raise ValueError(
                         "LLM must return complete application source, connected browser files when requested, and tests"
                     )
+                if path.endswith(".py"):
+                    source = fix_parameter_order(source)
                 try:
                     source = validate_files({path: source})[path]
                     break
