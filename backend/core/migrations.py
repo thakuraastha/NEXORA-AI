@@ -8,7 +8,7 @@ from alembic.config import Config
 from backend.core.config import ROOT
 
 # Latest Alembic revision; a database already at head skips the guarded upgrade path.
-HEAD = "0002_incident_memory"
+HEAD = "0003_healing_runs"
 
 
 def upgrade(engine):

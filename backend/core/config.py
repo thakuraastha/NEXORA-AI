@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # Optional Localhost AppArmor profile for validation pods (e.g. nexora-workload), so the
     # runner can stop its own server. Empty keeps the runtime default profile.
     validation_apparmor_profile: str = ""
+    # Self-healing: Alertmanager authenticates with this token (it can only report detections),
+    # and only Deployments in these namespaces are ever remediated. NEXORA never heals itself.
+    healing_webhook_token: str = ""
+    healing_namespaces: str = "nexora-chaos"
+    healing_validation_seconds: int = 150
 
     @field_validator("access_users_json")
     @classmethod

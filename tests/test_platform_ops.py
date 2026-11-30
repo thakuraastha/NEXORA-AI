@@ -52,7 +52,7 @@ def test_admission_policies_cover_every_workload_kind_and_have_negative_controls
     assert policy["kind"] == "ValidatingPolicy" and policy["spec"]["validationActions"] == ["Deny"]
     assert policy["spec"]["failurePolicy"] == "Fail"
     namespaces = policy["spec"]["matchConstraints"]["namespaceSelector"]["matchExpressions"][0]["values"]
-    assert set(namespaces) == {"nexora", "nexora-validation"}
+    assert set(namespaces) == {"nexora", "nexora-validation", "nexora-chaos"}
     assert set(policy["spec"]["autogen"]["podControllers"]["controllers"]) >= {"deployments", "jobs", "statefulsets"}
     messages = " ".join(v["message"] for v in policy["spec"]["validations"])
     for concern in ["digest", "hostPath", "privileged", "capabilities", "non-root", "limits", "secretKeyRef"]:
@@ -75,3 +75,34 @@ def test_platform_pods_have_read_only_root_filesystems():
                 if container["name"] in names:
                     assert container["securityContext"]["readOnlyRootFilesystem"] is True
                     assert any(m["mountPath"] == "/tmp" for m in container["volumeMounts"])
+
+
+def test_chaos_lab_is_isolated_and_self_healing_is_least_privileged():
+    lab = {(d["kind"], d["metadata"]["name"], d["metadata"].get("namespace")): d for d in docs("kubernetes/chaos/lab.yaml")}
+    namespace = lab[("Namespace", "nexora-chaos", None)]
+    assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+    assert lab[("NetworkPolicy", "no-egress", "nexora-chaos")]["spec"]["policyTypes"] == ["Egress"]
+    assert ("ResourceQuota", "chaos-budget", "nexora-chaos") in lab
+    # The backend may patch Deployments only in the lab; it may only create/delete clones in validation.
+    healing = lab[("Role", "self-healing", "nexora-chaos")]["rules"]
+    assert {"patch"} <= set(healing[0]["verbs"]) and "delete" not in healing[0]["verbs"]
+    assert all("secrets" not in rule["resources"] for rule in healing)
+    validation = lab[("Role", "healing-validation", "nexora-validation")]["rules"]
+    assert "patch" not in validation[0]["verbs"] and "secrets" not in validation[1]["resources"]
+    route = lab[("AlertmanagerConfig", "nexora-self-healing", "nexora-chaos")]["spec"]
+    webhook = route["receivers"][0]["webhookConfigs"][0]
+    assert webhook["url"].endswith("/api/healing/alerts")
+    assert webhook["httpConfig"]["authorization"]["credentials"] == {"name": "nexora-healing-webhook", "key": "token"}
+    rules = lab[("PrometheusRule", "nexora-self-healing", "monitoring")]["spec"]["groups"][0]["rules"]
+    assert all(r["labels"]["healing"] == "true" and 'namespace="nexora-chaos"' in r["expr"] for r in rules)
+    deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
+    assert 'sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml"' in deploy
+    assert "--patch-file /dev/stdin" in deploy and "HEALING_NAMESPACES=nexora-chaos" in deploy
+    # The token is generated and moved on stdin only, never as a command-line argument.
+    assert "--from-literal=token" not in deploy and "HEALING_WEBHOOK_TOKEN=" not in deploy
+
+
+def test_chaos_runner_always_restores_the_baseline():
+    source = (ROOT / "scripts/chaos_lab.py").read_text()
+    assert "finally:\n                set_template(baseline)" in source
+    assert 'NAMESPACE, NAME = "nexora-chaos", "chaos-shop"' in source

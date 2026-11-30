@@ -1,0 +1,84 @@
+"""Self-healing API: Alertmanager detections, run inspection, and operator approval of redeploys."""
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.core.database import get_db
+from backend.core.security import admin, healing_webhook
+from backend.services.kubernetes_service import valid_name
+from backend.models.tables import HealingRun
+from backend.services import healing_service
+
+router = APIRouter(tags=["Self-healing"])
+
+
+class AlertPayload(BaseModel):
+    alerts: list[dict] = Field(default_factory=list, max_length=200)
+
+
+class ManualRun(BaseModel):
+    namespace: str = Field(min_length=1, max_length=63)
+    deployment: str = Field(min_length=1, max_length=63)
+
+
+class Decision(BaseModel):
+    content_hash: str = Field(default="", max_length=64)
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/api/healing/alerts", dependencies=[Depends(healing_webhook)])
+def alerts(body: AlertPayload, db: Session = Depends(get_db)):
+    runs = healing_service.detect(db, body.alerts)
+    for run in runs:
+        healing_service.schedule(run.id)
+    return {"created": [run.id for run in runs]}
+
+
+@router.post("/api/healing/runs", dependencies=[Depends(admin)], status_code=201)
+def start(body: ManualRun, db: Session = Depends(get_db)):
+    valid_name(body.namespace)
+    valid_name(body.deployment)
+    if body.namespace not in healing_service.healable_namespaces():
+        raise HTTPException(403, "Self-healing is limited to its configured namespaces")
+    runs = healing_service.detect(db, [{"labels": {"namespace": body.namespace, "deployment": body.deployment,
+                                                   "alertname": "manual"}}], trigger="manual")
+    if not runs:
+        raise HTTPException(409, "A self-healing run for this Deployment is already open")
+    healing_service.schedule(runs[0].id)
+    return healing_service.view(runs[0])
+
+
+@router.get("/api/healing/runs", dependencies=[Depends(admin)])
+def runs(db: Session = Depends(get_db)):
+    return [healing_service.view(r) for r in db.scalars(select(HealingRun).order_by(HealingRun.id.desc()).limit(100))]
+
+
+@router.get("/api/healing/runs/{run_id}", dependencies=[Depends(admin)])
+def run(run_id: int, db: Session = Depends(get_db)):
+    item = db.get(HealingRun, run_id)
+    if item is None:
+        raise HTTPException(404, "Healing run not found")
+    return healing_service.view(item, detail=True)
+
+
+@router.post("/api/healing/runs/{run_id}/approve", dependencies=[Depends(admin)])
+def approve(run_id: int, body: Decision, request: Request, db: Session = Depends(get_db)):
+    item = db.get(HealingRun, run_id)
+    if item is None:
+        raise HTTPException(404, "Healing run not found")
+    try:
+        return healing_service.view(healing_service.approve(db, item, body.content_hash, request.state.actor))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/api/healing/runs/{run_id}/reject", dependencies=[Depends(admin)])
+def reject(run_id: int, body: Decision, request: Request, db: Session = Depends(get_db)):
+    item = db.get(HealingRun, run_id)
+    if item is None:
+        raise HTTPException(404, "Healing run not found")
+    try:
+        return healing_service.view(healing_service.reject(db, item, request.state.actor, body.reason))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc

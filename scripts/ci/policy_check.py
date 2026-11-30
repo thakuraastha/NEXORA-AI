@@ -15,14 +15,14 @@ CLI = "ghcr.io/kyverno/kyverno-cli:v1.19.2@sha256:322ec5044d600930cb3af0e56dc331
 POLICIES = ROOT / "kubernetes/security/kyverno-policies.yaml"
 # Manifests that create workloads in the policed namespaces. PLATFORM_IMAGE is replaced at deploy time
 # by the exact pushed digest, so a digest-shaped placeholder stands in for it here.
-MANIFESTS = ["kubernetes/platform/platform.yaml", "kubernetes/platform/ollama.yaml"]
+MANIFESTS = ["kubernetes/platform/platform.yaml", "kubernetes/platform/ollama.yaml", "kubernetes/chaos/lab.yaml"]
 PLACEHOLDER = "registry.invalid/nexora/platform@sha256:" + "0" * 64
 
 
 def kyverno(resources):
     with tempfile.TemporaryDirectory() as directory:
         for index, path in enumerate(resources):
-            text = Path(path).read_text().replace("PLATFORM_IMAGE", PLACEHOLDER)
+            text = Path(path).read_text().replace("PLATFORM_IMAGE", PLACEHOLDER).replace("VALIDATION_IMAGE", PLACEHOLDER)
             Path(directory, f"{index}.yaml").write_text(text)
         args = ["docker", "run", "--rm", "--network=none", "-v", f"{POLICIES}:/policy.yaml:ro", "-v", f"{directory}:/res:ro", CLI,
                 "apply", "/policy.yaml"]
@@ -41,7 +41,7 @@ def main():
     report = {}
     passed, failed, errors, output = kyverno([ROOT / m for m in MANIFESTS] + [ROOT / "kubernetes/security/tests/compliant.yaml"])
     report["repository_manifests"] = {"pass": passed, "fail": failed, "error": errors}
-    if failed or errors or passed < 4:
+    if failed or errors or passed < 5:
         print(output)
         raise SystemExit("Repository manifests would be rejected at admission (or policies failed to load)")
     rejected = {}

@@ -2,14 +2,13 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
-from backend.core.security import admin, content_hash, editable_path
+from backend.core.security import admin, content_hash, editable_path, redact
 from backend.api.projects import fetch
 from sqlalchemy import select
-from backend.core.security import redact
 from backend.models.tables import Diagnosis, Incident
 from backend.services import incident_service
 from backend.schemas.requests import LogRequest, FixRequest, ApproveRequest
-from backend.services.rag_service import diagnose, retrieval_query
+from backend.services.rag_service import diagnose
 from backend.services.fix_service import suggest
 
 router = APIRouter(tags=["Diagnostics"])
@@ -28,15 +27,7 @@ def ai_call(fn):
 
 def remembered_diagnosis(db, log, project_id, source="diagnosis"):
     """Diagnose with recall of similar past incidents, then remember this one."""
-    signal = retrieval_query(redact(log))
-    past = incident_service.similar(db, signal)
-    result = ai_call(lambda: diagnose(log, past))
-    row = Diagnosis(project_id=project_id, error_summary=result["summary"], evidence_json=result)
-    db.add(row)
-    db.flush()
-    incident = incident_service.record(db, signal=signal, diagnosis=result, source=source,
-                                       project_id=project_id, diagnosis_id=row.id)
-    return row, incident, result
+    return incident_service.diagnose_with_memory(db, log, diagnose, project_id, source, call=ai_call)
 
 
 @router.post("/api/diagnose")

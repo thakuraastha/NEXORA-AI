@@ -34,6 +34,9 @@ pages = {
         st.Page(
             "views/12_Incident_Memory.py", title="Incident memory", icon=":material/psychology:", url_path="Incident_Memory"
         ),
+        st.Page(
+            "views/13_Self_Healing.py", title="Self-healing", icon=":material/auto_fix_high:", url_path="Self_Healing"
+        ),
     ],
 }
 st.navigation(pages).run()

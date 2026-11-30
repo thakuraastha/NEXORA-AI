@@ -137,3 +137,23 @@ def similar(db, signal, k=3, exclude=None):
             continue
         found.append(summary(row, relevance))
     return found[:k]
+
+
+def diagnose_with_memory(db, log, diagnose_fn, project_id=None, source="diagnosis", call=lambda fn: fn()):
+    """Diagnose a failure with recall of similar past incidents, then remember it.
+
+    Returns (diagnosis row, incident, diagnosis). call wraps the AI invocation (the API maps
+    model/retrieval outages to 503 through it).
+    """
+    from backend.core.security import redact
+    from backend.models.tables import Diagnosis
+    from backend.services.rag_service import retrieval_query
+
+    signal = retrieval_query(redact(log))
+    past = similar(db, signal)
+    result = call(lambda: diagnose_fn(log, past))
+    row = Diagnosis(project_id=project_id, error_summary=result["summary"], evidence_json=result)
+    db.add(row)
+    db.flush()
+    incident = record(db, signal=signal, diagnosis=result, source=source, project_id=project_id, diagnosis_id=row.id)
+    return row, incident, result

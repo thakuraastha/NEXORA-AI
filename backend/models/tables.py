@@ -91,6 +91,32 @@ class Incident(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
 
 
+class HealingRun(Base):
+    """One self-healing attempt: detection, diagnosis, proposed remediation, isolated validation,
+    human approval and the verified redeployment outcome."""
+
+    __tablename__ = "healing_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    trigger: Mapped[str] = mapped_column(default="alert")
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True)
+    namespace: Mapped[str]
+    deployment: Mapped[str]
+    alert: Mapped[str] = mapped_column(default="")
+    status: Mapped[str] = mapped_column(default="detected", index=True)
+    message: Mapped[str] = mapped_column(Text, default="")
+    evidence_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    plan_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    validation_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    approved_by: Mapped[str] = mapped_column(default="")
+    detected_at: Mapped[datetime] = mapped_column(default=now)
+    diagnosed_at: Mapped[datetime | None] = mapped_column(default=None)
+    validated_at: Mapped[datetime | None] = mapped_column(default=None)
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
 class RollbackEvent(Base):
     __tablename__ = "rollback_events"
     id: Mapped[int] = mapped_column(primary_key=True)

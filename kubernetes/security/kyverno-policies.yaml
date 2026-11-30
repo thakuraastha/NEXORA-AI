@@ -1,6 +1,6 @@
 # Admission-time DevSecOps policies (Kyverno ValidatingPolicy, CEL). Enforced where NEXORA runs the
 # platform (nexora) and where generated, untrusted applications are validated and previewed
-# (nexora-validation, previews in nexora). A non-compliant Pod - or a Deployment, Job, StatefulSet,
+# (nexora-validation, previews in nexora) and the chaos lab (nexora-chaos). A non-compliant Pod - or a Deployment, Job, StatefulSet,
 # DaemonSet, ReplicaSet or CronJob that would create one - is rejected before it reaches the cluster.
 # The same policies run in CI against the repository manifests (kubernetes/security/tests).
 apiVersion: policies.kyverno.io/v1
@@ -18,7 +18,7 @@ spec:
   matchConstraints:
     namespaceSelector:
       matchExpressions:
-      - {key: kubernetes.io/metadata.name, operator: In, values: [nexora, nexora-validation]}
+      - {key: kubernetes.io/metadata.name, operator: In, values: [nexora, nexora-validation, nexora-chaos]}
     resourceRules:
     - apiGroups: [""]
       apiVersions: [v1]

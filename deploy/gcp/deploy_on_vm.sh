@@ -165,7 +165,20 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=CHROMA_PATH=/app/data/chroma \
   --from-literal=HF_HOME=/app/data/huggingface \
   --from-literal=VALIDATION_NAMESPACE=nexora-validation \
+  --from-literal=HEALING_NAMESPACES=nexora-chaos \
   --from-literal=VALIDATION_IMAGE="$VALIDATION_IMAGE" | kubectl apply -f -
+
+echo "== chaos lab and self-healing detection"
+sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml" | kubectl apply -f -
+# One detection-only token, shared by Alertmanager (sender) and the backend (receiver). Created once;
+# passed on stdin so it never appears in arguments or logs.
+if ! kubectl -n nexora-chaos get secret nexora-healing-webhook >/dev/null 2>&1; then
+  python3 -c 'import json, secrets; print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-healing-webhook", "namespace": "nexora-chaos"}, "stringData": {"token": secrets.token_urlsafe(32)}}))' |
+    kubectl create -f - >/dev/null
+fi
+kubectl -n nexora-chaos get secret nexora-healing-webhook -o jsonpath='{.data.token}' |
+  python3 -c 'import base64, json, sys; print(json.dumps({"stringData": {"HEALING_WEBHOOK_TOKEN": base64.b64decode(sys.stdin.read()).decode()}}))' |
+  kubectl -n nexora patch secret nexora-settings --type merge --patch-file /dev/stdin >/dev/null
 
 # In-cluster Ollama is the AI runtime here (no Mac): running, 7 of 8 vCPUs, 7B model memory.
 sed -e 's/^  replicas: 0$/  replicas: 1/' \

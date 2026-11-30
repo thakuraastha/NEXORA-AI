@@ -1,0 +1,55 @@
+import json
+
+import streamlit as st
+from client import setup, api, authorized, need_admin
+
+setup("Self-healing")
+st.caption(
+    "Prometheus detects failing workloads in the chaos lab; NEXORA collects pod status, events and logs, diagnoses "
+    "them with RAG and incident memory, proposes one bounded remediation, and runs it as a clone in the isolated "
+    "validation namespace. Nothing is redeployed until an operator approves the exact validated plan."
+)
+if not authorized("operator"):
+    need_admin()
+    st.stop()
+with st.expander("Start a run manually"):
+    deployment = st.text_input("Deployment in nexora-chaos", value="chaos-shop", key="healing.deployment")
+    if st.button("Detect and diagnose now"):
+        created = api("POST", "/api/healing/runs", json={"namespace": "nexora-chaos", "deployment": deployment})
+        if created:
+            st.success(f"Run #{created['id']} started")
+runs = api("GET", "/api/healing/runs") or []
+if not runs:
+    st.info("No self-healing runs yet. Inject a fault with scripts/chaos_lab.py or start a run manually.")
+for run in runs:
+    with st.expander(f"#{run['id']} · {run['namespace']}/{run['deployment']} · {run['status']} · {run['alert']}",
+                     expanded=run["status"] == "awaiting_approval"):
+        st.text(run["message"])
+        cols = st.columns(4)
+        for col, (label, key) in zip(cols, [("Detected", "detected_at"), ("Diagnosed", "diagnosed_at"),
+                                            ("Validated", "validated_at"), ("Resolved", "resolved_at")]):
+            col.caption(label)
+            col.text((run[key] or "-")[:19].replace("T", " "))
+        detail = api("GET", f"/api/healing/runs/{run['id']}") or {}
+        diagnosis = (detail.get("evidence") or {}).get("diagnosis") or {}
+        if diagnosis:
+            st.markdown("**Diagnosis**")
+            st.text(diagnosis.get("summary", ""))
+            for item in diagnosis.get("similar_incidents", []):
+                st.caption(f"Recalled incident #{item['incident_id']}: {item['summary'][:100]} - {item['outcome']}")
+        if run["plan"]:
+            st.markdown(f"**Proposed remediation: {run['plan'].get('kind')}**")
+            st.text(run["plan"].get("summary", ""))
+            st.code(json.dumps(run["plan"].get("changes", []), indent=2), language="json")
+        if run["validation"]:
+            (st.success if run["validation"].get("passed") else st.error)(
+                "Isolated validation: " + run["validation"].get("reason", ""))
+        if run["status"] == "awaiting_approval":
+            left, right = st.columns(2)
+            if left.button("Approve and redeploy", key=f"approve.{run['id']}", type="primary"):
+                result = api("POST", f"/api/healing/runs/{run['id']}/approve", json={"content_hash": run["content_hash"]})
+                if result:
+                    st.success(f"Run #{run['id']}: {result['status']} - {result['message']}")
+            if right.button("Reject", key=f"reject.{run['id']}"):
+                api("POST", f"/api/healing/runs/{run['id']}/reject", json={"reason": "Rejected in Studio"})
+                st.rerun()

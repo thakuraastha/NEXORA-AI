@@ -118,7 +118,8 @@ def instrument(app):
 
                 actor, role = identity(request.headers.get("authorization", ""))
                 request.state.actor, request.state.role = actor, role
-            if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            # The Alertmanager webhook authenticates with its own detection-only token in the route.
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path != "/api/healing/alerts":
                 workspace_write(request, request.headers.get("authorization", ""))
             response = await call_next(request)
             status = response.status_code
