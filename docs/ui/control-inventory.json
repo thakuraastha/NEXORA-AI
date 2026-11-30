@@ -4,44 +4,44 @@
     {
       "control": "page_link",
       "label": "dashboard",
-      "line": 22
+      "line": 24
     },
     {
       "control": "expander",
       "label": "group",
-      "line": 25
+      "line": 27
     },
     {
       "control": "page_link",
       "label": "child",
-      "line": 27
+      "line": 29
     }
   ],
   "frontend/assistant.py": [
     {
       "control": "selectbox",
       "label": "'Assistant model'",
-      "line": 13
+      "line": 14
     },
     {
       "control": "expander",
       "label": "'Analyze a separate Python snippet'",
-      "line": 51
+      "line": 52
     },
     {
       "control": "button",
       "label": "'Analyze without execution'",
-      "line": 60
+      "line": 61
     },
     {
       "control": "expander",
       "label": "'Model interpretation \u2014 verify against source'",
-      "line": 22
+      "line": 23
     },
     {
       "control": "expander",
       "label": "'Retrieved source citations'",
-      "line": 25
+      "line": 26
     }
   ],
   "frontend/client.py": [
@@ -640,22 +640,22 @@
     {
       "control": "selectbox",
       "label": "'Reload an existing project for review'",
-      "line": 303
+      "line": 309
     },
     {
       "control": "button",
       "label": "'Load project files'",
-      "line": 309
+      "line": 315
     },
     {
       "control": "download_button",
       "label": "'Download complete project'",
-      "line": 366
+      "line": 372
     },
     {
       "control": "page_link",
       "label": "'views/3_AST_Review.py'",
-      "line": 375
+      "line": 381
     },
     {
       "control": "button",
@@ -695,27 +695,32 @@
     {
       "control": "expander",
       "label": "'Explore generated source'",
-      "line": 348
+      "line": 354
     },
     {
       "control": "selectbox",
       "label": "'Preview file'",
-      "line": 350
+      "line": 356
     },
     {
       "control": "download_button",
       "label": "'Download this file'",
-      "line": 352
+      "line": 358
+    },
+    {
+      "control": "page_link",
+      "label": "'views/14_Operations.py'",
+      "line": 285
     },
     {
       "control": "button",
       "label": "'Cancel generation'",
-      "line": 284
+      "line": 290
     },
     {
       "control": "button",
       "label": "'Open generated project'",
-      "line": 288
+      "line": 294
     }
   ],
   "frontend/views/3_AST_Review.py": [
@@ -1121,12 +1126,12 @@
     {
       "control": "tabs",
       "label": "['Alertmanager alerts', 'Request traces and logs']",
-      "line": 122
+      "line": 125
     },
     {
       "control": "page_link",
       "label": "'views/14_Operations.py'",
-      "line": 184
+      "line": 187
     },
     {
       "control": "selectbox",
@@ -1141,52 +1146,52 @@
     {
       "control": "button",
       "label": "'Retrieve current alerts'",
-      "line": 124
+      "line": 127
     },
     {
       "control": "button",
       "label": "'Load recent slow operations'",
-      "line": 134
+      "line": 137
     },
     {
       "control": "text_input",
       "label": "'Request ID'",
-      "line": 139
+      "line": 142
     },
     {
       "control": "button",
       "label": "'Read correlated evidence'",
-      "line": 141
+      "line": 144
     },
     {
       "control": "page_link",
       "label": "'views/7_AI_Diagnostics.py'",
-      "line": 167
+      "line": 170
     },
     {
       "control": "page_link",
       "label": "'views/12_Incident_Memory.py'",
-      "line": 168
+      "line": 171
     },
     {
       "control": "page_link",
       "label": "'views/2_AI_Generator.py'",
-      "line": 198
+      "line": 201
     },
     {
       "control": "page_link",
       "label": "'views/11_GitHub_Workspace.py'",
-      "line": 219
+      "line": 222
     },
     {
       "control": "page_link",
       "label": "'views/9_Workspace_Operations.py'",
-      "line": 220
+      "line": 223
     },
     {
       "control": "page_link",
       "label": "'views/13_Self_Healing.py'",
-      "line": 233
+      "line": 236
     },
     {
       "control": "expander",
@@ -1201,22 +1206,27 @@
     {
       "control": "download_button",
       "label": "'Download observed results'",
-      "line": 180
+      "line": 183
+    },
+    {
+      "control": "expander",
+      "label": "file['path']",
+      "line": 96
     },
     {
       "control": "text_input",
       "label": "'Filter runbook files'",
-      "line": 161
+      "line": 164
     },
     {
       "control": "expander",
       "label": "row['name']",
-      "line": 165
+      "line": 168
     },
     {
       "control": "expander",
       "label": "model['name']",
-      "line": 193
+      "line": 196
     },
     {
       "control": "expander",

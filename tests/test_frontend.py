@@ -856,3 +856,20 @@ def test_platform_copy_is_emoji_free_without_rewriting_source_or_user_input(ui):
     original = 'Source literal: ' + chr(0x1F680)
     assert chr(0x1F680) not in professional_text(original)
     assert original.endswith(chr(0x1F680))
+
+
+@pytest.mark.parametrize('name', ['18_Rollouts.py', '19_Terraform.py', '22_Policies.py', '24_Chaos.py',
+                                  '25_Knowledge.py', '28_Audit.py', '29_Configuration.py'])
+def test_operator_evidence_pages_use_real_backend_contracts(ui, name):
+    view = page(name)
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    assert any(call[1].startswith('/api/studio/') or call[1] in {'/api/audit', '/api/healing/runs'} for call in ui.calls)
+
+
+def test_developer_assistant_keeps_inference_locked_in_browsing_mode(ui):
+    view = page('15_Assistant.py')
+    assert view.chat_input[0].disabled
+    field(view, "Workspace token").input("test-secret").run()
+    assert not view.chat_input[0].disabled
+    clean(view)

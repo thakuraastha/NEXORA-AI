@@ -1,10 +1,11 @@
 import streamlit as st
-from client import api, cached_get, fingerprint, professional_text
+from client import api, cached_get, fingerprint, professional_text, authorized, need_admin
 
 
 def render_assistant(p):
     pid, version = p["id"], p["content_hash"]
     st.subheader("Understand this code")
+    need_admin()
     st.caption(
         "Read-only Ollama assistant. Answers retrieve source from this project version; they cannot approve, edit, publish or deploy."
     )
@@ -26,7 +27,7 @@ def render_assistant(p):
                     for ref in message["references"]:
                         st.caption(ref["id"])
                         st.code(ref["excerpt"], language="python" if ref["path"].endswith(".py") else "text")
-    question = st.chat_input("Ask how a route, function, or file works…", disabled=not models, key=f"review.ask.{pid}")
+    question = st.chat_input("Ask how a route, function, or file works…", disabled=not (models and authorized()), key=f"review.ask.{pid}")
     if question:
         response = api(
             "POST",
@@ -57,7 +58,7 @@ def render_assistant(p):
             persist_state="session",
             max_chars=200000,
         )
-        if st.button("Analyze without execution", disabled=not source.strip()):
+        if st.button("Analyze without execution", disabled=not (source.strip() and authorized())):
             report = api("POST", "/api/analyze", json={"source": source})
             if report:
                 st.session_state["ast.review"] = {"source": fingerprint(source), "result": report}
