@@ -958,3 +958,33 @@ def test_setting_an_undeclared_field_on_a_request_model_is_flagged():
         validate_acceptance_contract({"app/main.py": source}, {})
     fine = source.replace("    note.id = len(notes) + 1\n", "    note.title = note.title.strip()\n")
     validate_acceptance_contract({"app/main.py": fine}, {})
+
+
+def test_request_model_fields_no_approved_request_sends_become_optional():
+    from fastapi.testclient import TestClient
+
+    from backend.services.generator_service import relax_request_models, validate_acceptance_contract
+
+    source = (
+        "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\nnotes = []\n"
+        "class Note(BaseModel):\n    id: int\n    title: str\n    text: str\n"
+        '@app.post("/api/notes")\ndef add(note: Note):\n'
+        "    item = {'id': len(notes) + 1, 'title': note.title, 'text': note.text}\n"
+        "    notes.append(item)\n    return item\n"
+    )
+    scope = {"acceptance_checks": [{
+        "method": "POST", "path": "/api/notes", "request_json": {"title": "a", "text": "b"},
+        "expected_status": 200, "expected_json": {"id": 1, "title": "a", "text": "b"},
+    }]}
+    fixed = relax_request_models(source, scope)
+    assert "    id: Optional[int] = None\n    title: str\n    text: str\n" in fixed
+    assert "from typing import Optional" in fixed
+    validate_acceptance_contract({"app/main.py": fixed}, scope)
+    namespace = {}
+    exec(compile(fixed, "app/main.py", "exec"), namespace)
+    client = TestClient(namespace["app"])
+    assert client.post("/api/notes", json={"title": "a", "text": "b"}).json() == {"id": 1, "title": "a", "text": "b"}
+    # Fields the client does send stay required, and nothing changes without a scope.
+    assert client.post("/api/notes", json={"title": "a"}).status_code == 422
+    assert relax_request_models(source, {}) == source
+    assert relax_request_models(fixed, scope) == fixed

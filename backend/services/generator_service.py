@@ -281,6 +281,61 @@ def validate_acceptance_contract(files, scope):
         raise ValueError("app/main.py breaks the approved contract: " + " | ".join(problems)[:450])
 
 
+def relax_request_models(source, scope):
+    """Make request-model fields that no approved request sends optional (`id: int` -> `id: Optional[int] = None`).
+
+    A model that requires a server-assigned field such as id rejects every approved create
+    request with 422. Only required fields that no approved request for the handler sends are
+    changed, so validation of the fields the client does send is kept. The result must parse.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    handlers = _route_handlers(tree)
+    classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    models = _model_fields(tree)
+    sent = {}  # model -> fields sent by any approved request that uses it
+    for check in (scope or {}).get("acceptance_checks", []):
+        body = check.get("request_json")
+        if not isinstance(body, dict) or not body:
+            continue
+        handler = next(
+            (fn for (m, p), fn in handlers.items() if m == check.get("method", "") and _matches(p, check.get("path", ""))),
+            None,
+        )
+        if handler is None:
+            continue
+        for arg in handler.args.args + handler.args.kwonlyargs:
+            model = ast.unparse(arg.annotation) if arg.annotation else ""
+            if model in models:
+                sent.setdefault(model, set()).update(body)
+    lines = source.splitlines(keepends=True)
+    edits = []
+    for model, fields in sent.items():
+        for item in classes[model].body:
+            if (
+                isinstance(item, ast.AnnAssign)
+                and isinstance(item.target, ast.Name)
+                and models[model].get(item.target.id)
+                and item.target.id not in fields
+                and item.lineno == item.end_lineno
+            ):
+                edits.append((item.lineno, item.col_offset, item.end_col_offset, item))
+    if not edits:
+        return source
+    for lineno, start, end, item in sorted(edits, reverse=True):
+        line = lines[lineno - 1]
+        replacement = f"{item.target.id}: Optional[{ast.unparse(item.annotation)}] = None"
+        lines[lineno - 1] = line[:start] + replacement + line[end:]
+    candidate = "".join(lines)
+    try:
+        ast.parse(candidate)
+    except SyntaxError:
+        return source
+    return add_missing_imports(candidate)
+
+
 def _split_top_level(text):
     parts, depth, current, quote = [], 0, "", None
     for char in text:
@@ -725,6 +780,8 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         # Dependency order: app/main.py, then the page, then app.js with the page's element IDs.
         updates = {"app/main.py": write("app/main.py", {})}
         if scope:
+            # A server-assigned field such as id must not be required from the client.
+            updates["app/main.py"] = relax_request_models(updates["app/main.py"], scope)
             # Close contract gaps with small targeted requests before the page and script are
             # written against this file; a 7B model repairs one gap far better than a whole file.
             updates["app/main.py"] = repair_contract(updates["app/main.py"], scope, required_routes, model_name)
