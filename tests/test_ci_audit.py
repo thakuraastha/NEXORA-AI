@@ -324,3 +324,14 @@ def test_deploy_refuses_clearly_outside_vm_hours():
     script = steps["deploy"]["args"][-1]
     assert script.index("value(status)") < script.index("gcloud compute scp")
     assert '"$$state" != RUNNING' in script and "Nothing changed" in script
+
+
+def test_publish_retries_only_the_registry_read_after_write():
+    import yaml
+
+    publish = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["publish"]
+    script = next(s["run"] for s in publish["steps"] if s.get("name") == "Publish tested main image")
+    loop = script[script.index("for wait in"):]
+    assert "docker buildx imagetools inspect" in loop and "docker push" not in loop
+    assert "for wait in 5 10 20 0" in loop and '[ "$wait" = 0 ] && exit 1' in loop
+    assert script.count("docker push") == 2 and script.count("imagetools create") == 1
