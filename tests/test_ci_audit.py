@@ -302,3 +302,12 @@ def test_platform_lease_expiry_matches_backend_semantics(lease, expired):
     from scripts.ci.platform_lease import expired as is_expired
 
     assert is_expired(lease, datetime.now(timezone.utc)) is expired
+
+
+def test_deploy_refuses_clearly_outside_vm_hours():
+    import yaml
+
+    steps = {s["id"]: s for s in yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())["steps"]}
+    script = steps["deploy"]["args"][-1]
+    assert script.index("value(status)") < script.index("gcloud compute scp")
+    assert '"$$state" != RUNNING' in script and "Nothing changed" in script

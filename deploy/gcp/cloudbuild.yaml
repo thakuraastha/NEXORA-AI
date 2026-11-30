@@ -95,6 +95,13 @@ steps:
   - -ceu
   - |
     [ ! -f /workspace/superseded ] || { echo 'Superseded by a newer deployable main commit; skipping'; exit 0; }
+    # The VM runs 08:00-02:00 IST on a schedule. Outside those hours say so plainly (nothing has
+    # changed) instead of failing inside an SSH tunnel; re-run this build once the VM is up.
+    state=$(gcloud compute instances describe ${_VM} --zone ${_ZONE} --format='value(status)')
+    if [ "$$state" != RUNNING ]; then
+      echo "Deploy not attempted: ${_VM} is $$state (scheduled hours 08:00-02:00 IST). Nothing changed; re-run this build when the VM is RUNNING." >&2
+      exit 1
+    fi
     tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp scripts/ci
     gcloud compute scp --zone ${_ZONE} --tunnel-through-iap --quiet /workspace/nexora-deploy.tgz ${_VM}:/tmp/nexora-deploy-$BUILD_ID.tgz
     gcloud compute ssh ${_VM} --zone ${_ZONE} --tunnel-through-iap --quiet --command \
