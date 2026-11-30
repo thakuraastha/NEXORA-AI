@@ -262,8 +262,11 @@ def test_concurrent_alert_deliveries_open_one_run_not_two(client, healing):
             pass  # serialized: the other delivery cannot arrive while this one holds the lock
         return original(db, alerts, trigger, cluster)
 
+    cluster = FakeCluster(evidence([pod()]))
+
     def deliver(name):
-        healing.detect(next(factory()), [{"labels": {"namespace": "nexora-chaos", "deployment": "shop", "alertname": name}}])
+        healing.detect(next(factory()), [{"labels": {"namespace": "nexora-chaos", "deployment": "shop", "alertname": name}}],
+                       cluster=cluster)
 
     module._detect = racing
     try:
@@ -286,13 +289,14 @@ def test_stale_open_run_is_superseded_and_never_blocks_detection(client, healing
 
     db = next(app.dependency_overrides[get_db]())
     alert = [{"labels": {"namespace": "nexora-chaos", "deployment": "shop", "alertname": "NexoraHealingCrashLoop"}}]
-    (first,) = healing.detect(db, alert)
+    cluster = FakeCluster(evidence([pod()]))
+    (first,) = healing.detect(db, alert, cluster=cluster)
     first.status = "awaiting_approval"
     db.commit()
-    assert healing.detect(db, alert) == [], "a live open run absorbs a repeat alert"
+    assert healing.detect(db, alert, cluster=cluster) == [], "a live open run absorbs a repeat alert"
     first.updated_at = datetime.now(timezone.utc) - timedelta(seconds=healing.STALE_SECONDS + 60)
     db.commit()
-    (second,) = healing.detect(db, alert)
+    (second,) = healing.detect(db, alert, cluster=cluster)
     db.refresh(first)
     assert first.status == "superseded" and second.id != first.id
     assert db.query(HealingRun).filter(HealingRun.status.in_(healing.OPEN)).count() == 1
@@ -312,3 +316,69 @@ def test_a_verified_heal_closes_sibling_runs(client, healing):
                        headers=AUTH).json()["status"] == "healed"
     db.refresh(sibling)
     assert sibling.status == "superseded" and f"#{run.id}" in sibling.message
+
+
+def test_alert_for_a_replaced_pod_still_reaches_its_deployment(healing):
+    """Live finding: the alert arrived after the crashing pod was replaced, so the owner lookup 404ed."""
+    class Gone(FakeCluster):
+        def owner_deployment(self, namespace, pod):
+            raise RuntimeError("(404) pod not found")
+
+    cluster = Gone(evidence([pod()]))
+    assert healing.resolve_deployment(cluster, "nexora-chaos", "chaos-shop-64f884d4fc-shpzb") == "chaos-shop"
+
+    class NoSuchDeployment(Gone):
+        def deployment(self, namespace, name):
+            raise RuntimeError("(404) deployment not found")
+
+    assert healing.resolve_deployment(NoSuchDeployment(evidence([pod()])), "nexora-chaos", "x-64f884d4fc-shpzb") is None
+
+
+def test_already_healthy_deployment_is_cleared_without_a_diagnosis(client, healing, monkeypatch):
+    calls = []
+    monkeypatch.setattr(healing, "diagnose", lambda *a, **k: calls.append(1))
+
+    class Healthy(FakeCluster):
+        def deployment(self, namespace, name):
+            return {"metadata": {"generation": 1}, "spec": {"replicas": 1, "template": self.state["template"]},
+                    "status": {"observedGeneration": 1, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1,
+                               "availableReplicas": 1}}
+
+    cluster = Healthy(evidence([pod(waiting_reason="", restarts=0, ready=True, last_terminated_reason="")]))
+    _, run = run_to_validation(client, healing, cluster)
+    assert run.status == "cleared" and calls == [] and not cluster.clones
+
+
+def test_rollback_targets_the_last_verified_release_not_just_the_previous_one(healing):
+    """Live finding: back-to-back bad releases made 'previous revision' another broken one, which
+    isolated validation rightly refused. The watchdog's verified revision is the rollback target."""
+    good = template(image=OLD_DIGEST)
+    bad_a = template(image="example.com/chaos/app@sha256:" + "c" * 64)
+    bad_b = template(image=DIGEST)
+    revisions = [{"revision": 4, "template": good}, {"revision": 5, "template": bad_a}, {"revision": 6, "template": bad_b}]
+    crash = evidence([pod()], revisions, bad_b)
+    unverified = healing.plan_remediation(crash, {"summary": "x"})
+    assert unverified["template"]["spec"]["containers"][0]["image"] == bad_a["spec"]["containers"][0]["image"]
+    assert unverified["verified_target"] is False and "none verified yet" in unverified["summary"]
+    verified = healing.plan_remediation({**crash, "verified_revision": 4}, {"summary": "x"})
+    assert verified["template"]["spec"]["containers"][0]["image"] == OLD_DIGEST
+    assert verified["verified_target"] is True and "last verified healthy release" in verified["summary"]
+
+
+def test_alert_naming_a_missing_deployment_opens_no_run(client, healing):
+    """Live finding: such an alert opened a run that then failed with a 404."""
+    class Missing(FakeCluster):
+        def deployment(self, namespace, name):
+            if name == "matrix-probe":
+                raise RuntimeError("(404) not found")
+            return super().deployment(namespace, name)
+
+    from backend.core.database import get_db
+    from backend.main import app
+
+    db = next(app.dependency_overrides[get_db]())
+    cluster = Missing(evidence([pod()]))
+    assert healing.detect(db, [{"labels": {"namespace": "nexora-chaos", "deployment": "matrix-probe",
+                                           "alertname": "FailureMatrixDuplicate"}}], trigger="alert", cluster=cluster) == []
+    assert len(healing.detect(db, [{"labels": {"namespace": "nexora-chaos", "deployment": "shop",
+                                               "alertname": "NexoraHealingCrashLoop"}}], trigger="alert", cluster=cluster)) == 1

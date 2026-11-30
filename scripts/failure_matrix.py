@@ -19,8 +19,9 @@ import urllib.request
 CHAOS, SHOP = "nexora-chaos", "chaos-shop"
 
 
-def kubectl(*args, stdin=None, check=True):
-    return subprocess.run(["kubectl", *args], input=stdin, capture_output=True, text=True, check=check, timeout=90).stdout
+def kubectl(*args, stdin=None, check=True, timeout=90):
+    return subprocess.run(["kubectl", *args], input=stdin, capture_output=True, text=True, check=check,
+                          timeout=timeout).stdout
 
 
 def api(method, path, body=None, token=None, timeout=120):
@@ -57,10 +58,12 @@ def shop_template():
     return json.loads(kubectl("-n", CHAOS, "get", "deployment", SHOP, "-o", "json"))["spec"]["template"]
 
 
-def set_shop(template):
+def set_shop(template, wait=True):
+    """Apply a pod template. A faulty version never becomes ready, so only the baseline is waited for."""
     kubectl("-n", CHAOS, "patch", "deployment", SHOP, "--type", "json", "--patch-file", "/dev/stdin",
             stdin=json.dumps([{"op": "replace", "path": "/spec/template", "value": template}]))
-    kubectl("-n", CHAOS, "rollout", "status", f"deployment/{SHOP}", "--timeout=180s", check=False)
+    if wait:
+        kubectl("-n", CHAOS, "rollout", "status", f"deployment/{SHOP}", "--timeout=240s", check=False, timeout=260)
 
 
 def with_mode(template, mode):
@@ -122,7 +125,7 @@ def chaos_mode(mode, expected_kind, args):
     """HTTP 503 or wrong output despite HTTP 200: Blackbox probes -> alert -> self-healing -> verified."""
     baseline = shop_template()
     started = time.time()
-    set_shop(with_mode(baseline, mode))
+    set_shop(with_mode(baseline, mode), wait=False)
     try:
         run, detect = wait(lambda: next((r for r in api("GET", "/api/healing/runs") if r["deployment"] == SHOP
                                          and r["detected_at"] and r["detected_at"][:19] >= datetime.fromtimestamp(started - 5, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")), None), 600, 10)

@@ -168,6 +168,10 @@ def check_kubernetes(db, cfg, cluster=None, **_):
                                 "warning", "nexora/operation-lease", {"holder": holder},
                                 lambda: k.delete_expired_lease(lease) or "removed expired lease"))
     for namespace in [n.strip() for n in cfg.healing_namespaces.split(",") if n.strip()]:
+        try:
+            k.record_verified_revisions(namespace)  # "last verified healthy release" for Level 2 rollbacks
+        except Exception as exc:
+            LOG.warning("Verified revisions not recorded in %s: %s", namespace, type(exc).__name__)
         for item in k.stuck_deployments(namespace):
             findings.append(Finding("deployment_stuck", f"{namespace}/{item['name']}",
                                     f"Deployment {namespace}/{item['name']} exceeded its progress deadline", "critical",

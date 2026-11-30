@@ -209,6 +209,9 @@ class FakeCluster:
     def delete_expired_lease(self, lease):
         self.leases_removed.append(lease["metadata"]["uid"])
 
+    def record_verified_revisions(self, namespace):
+        return {}
+
     def stuck_deployments(self, namespace):
         return [{"name": "chaos-shop", "message": "ReplicaSet has timed out progressing"}] if namespace == "nexora-chaos" else []
 
@@ -314,3 +317,14 @@ def test_selftest_database_case_checks_the_migrated_schema(tmp_path, monkeypatch
     passed, detail = selftest.database()
     assert passed and detail["schema"].startswith("0004")
     engine.dispose()
+
+
+def test_exporter_labels_do_not_hijack_correlation():
+    """Live finding: kube-state-metrics alerts carry service=<the exporter>; the pod must win."""
+    from backend.services.alert_service import correlation_key
+
+    live = {"alertname": "KubePodCrashLooping", "container": "app", "endpoint": "http", "instance": "10.42.0.50:8080",
+            "job": "kube-state-metrics", "namespace": "nexora-chaos", "pod": "chaos-shop-64f884d4fc-shpzb",
+            "reason": "CrashLoopBackOff", "service": "nexora-monitoring-kube-state-metrics", "severity": "warning"}
+    assert correlation_key(live) == "nexora-chaos/chaos-shop"
+    assert correlation_key({"namespace": "nexora", "service": "nexora-backend"}) == "nexora/nexora-backend"
