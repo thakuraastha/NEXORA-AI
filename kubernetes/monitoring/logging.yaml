@@ -1,0 +1,83 @@
+# Centralized logging: Fluent Bit ships NEXORA, validation and monitoring container logs off the VM
+# to Google Cloud Logging, using the VM service account (roles/logging.logWriter) through the
+# metadata server. Retention is the _Default bucket's 30 days, free within the 50 GiB/month
+# ingestion allowance. No credentials are mounted; host logs are read-only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexora-log-shipper
+  namespace: monitoring
+  labels: {app: nexora-log-shipper}
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Log_Level     warn
+        HTTP_Server   On
+        HTTP_Listen   0.0.0.0
+        HTTP_Port     2020
+        Health_Check  On
+        storage.path  /state/buffer
+    [INPUT]
+        Name              tail
+        # The tag carries namespace, pod and container from the CRI log file name.
+        Tag               nexora.*
+        Path              /var/log/containers/*_nexora_*.log,/var/log/containers/*_nexora-validation_*.log,/var/log/containers/*_monitoring_*.log
+        Exclude_Path      /var/log/containers/nexora-log-shipper-*.log
+        multiline.parser  cri
+        DB                /state/tail.db
+        Mem_Buf_Limit     16MB
+        storage.type      filesystem
+        Skip_Long_Lines   On
+        Refresh_Interval  10
+    [OUTPUT]
+        Name        stackdriver
+        Match       nexora.*
+        resource    global
+        Retry_Limit 5
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nexora-log-shipper
+  namespace: monitoring
+  labels: {app: nexora-log-shipper}
+spec:
+  selector:
+    matchLabels: {app: nexora-log-shipper}
+  template:
+    metadata:
+      labels: {app: nexora-log-shipper}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: fluent-bit
+        image: cr.fluentbit.io/fluent/fluent-bit:4.1.1@sha256:2a5cb41f99b7c5f3386bb34d42ce3b19eb47fbef6d93b64c0bd4afe9e6ec389c
+        args: ["-c", "/config/fluent-bit.conf"]
+        ports:
+        - {name: http, containerPort: 2020}
+        livenessProbe: {httpGet: {path: /api/v1/health, port: http}, periodSeconds: 30}
+        resources:
+          requests: {cpu: 20m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        securityContext:
+          # Container log files are root-owned 0640; root reads them as owner without capabilities.
+          runAsUser: 0
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+        volumeMounts:
+        - {name: config, mountPath: /config, readOnly: true}
+        - {name: containers, mountPath: /var/log/containers, readOnly: true}
+        - {name: pods, mountPath: /var/log/pods, readOnly: true}
+        - {name: state, mountPath: /state}
+      volumes:
+      - name: config
+        configMap: {name: nexora-log-shipper}
+      - name: containers
+        hostPath: {path: /var/log/containers, type: Directory}
+      - name: pods
+        hostPath: {path: /var/log/pods, type: Directory}
+      - name: state
+        hostPath: {path: /var/lib/nexora-log-shipper, type: DirectoryOrCreate}

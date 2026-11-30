@@ -1,0 +1,10 @@
+[Unit]
+Description=NEXORA verified backup to Cloud Storage
+After=k3s.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nexora-backup
+TimeoutStartSec=1800
+Nice=10

@@ -61,7 +61,7 @@ def run_deploy(tmp_path, rollback_fails=False, ready="1", lease=None):
         path.chmod(0o755)
     executable("kubectl", "#!" + sys.executable + '\n' + KUBECTL_DOUBLE)
     executable("curl", '#!/bin/sh\ncase "$*" in *project/project-id*) echo audit-project;; *nexora-domain*) echo audit.invalid;; *) echo \'{"access_token":"audit-fixture"}\';; esac\n')
-    for name in ['install', 'apparmor_parser', 'helm', 'k3s']:
+    for name in ['install', 'apparmor_parser', 'helm', 'k3s', 'systemctl']:
         executable(name, '#!/bin/sh\nexit 0\n')
     executable("python3", '''#!/bin/sh
 case "$1" in

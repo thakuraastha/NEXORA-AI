@@ -102,6 +102,18 @@ if ! gcloud billing budgets list --billing-account "$BILLING" --format='value(di
     --credit-types-treatment exclude-all-credits \
     --threshold-rule percent=0.5 --threshold-rule percent=0.9 --threshold-rule percent=1.0
 fi
-g compute instances add-metadata "$VM" --zone "$ZONE" --metadata "nexora-domain=${IP//./-}.sslip.io" >/dev/null
+# Off-VM backups: private bucket, no public access, copies age out after 30 days.
+BACKUPS="$PROJECT-nexora-backups"
+if ! exists gcloud storage buckets describe "gs://$BACKUPS" --project "$PROJECT"; then
+  gcloud storage buckets create "gs://$BACKUPS" --project "$PROJECT" --location "$REGION" \
+    --default-storage-class STANDARD --uniform-bucket-level-access --public-access-prevention >/dev/null
+fi
+printf '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30}}]}' > /tmp/nexora-lifecycle.json
+gcloud storage buckets update "gs://$BACKUPS" --lifecycle-file /tmp/nexora-lifecycle.json >/dev/null
+for role in roles/storage.objectCreator roles/storage.objectViewer; do
+  gcloud storage buckets add-iam-policy-binding "gs://$BACKUPS" --member "serviceAccount:$VM_SA" --role "$role" >/dev/null
+done
+g compute instances add-metadata "$VM" --zone "$ZONE" \
+  --metadata "nexora-domain=${IP//./-}.sslip.io,nexora-backup-bucket=$BACKUPS" >/dev/null
 echo "Website: https://${IP//./-}.sslip.io"
 echo "Project $PROJECT ready: VM $VM in $ZONE"

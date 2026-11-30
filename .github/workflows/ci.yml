@@ -5,9 +5,9 @@ permissions:
 concurrency:
   # Every main push needs its own completed CI result: Cloud Build admits a commit only on that
   # exact SHA's success, and a cancelled run left code that a later docs-only push never deploys.
-  # Superseded pull-request runs are still cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Superseded runs on other branches and pull requests are still cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -218,12 +218,16 @@ jobs:
         docker buildx imagetools inspect "$IMAGE"
     timeout-minutes: 10
 'on':
+  # Every commit on every branch is built and tested. A pull request's commits are already
+  # covered by their push runs (checks attach to the SHA); the pull_request run adds one
+  # merge-result check when the PR is opened or reopened.
   push:
     branches:
-    - main
+    - '**'
   pull_request:
     branches:
     - main
+    types: [opened, reopened, ready_for_review]
   workflow_dispatch: null
 defaults:
   run:

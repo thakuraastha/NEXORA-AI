@@ -101,6 +101,12 @@ echo "== AppArmor profile nexora-workload"
 install -m 0644 "$SRC/kubernetes/platform/apparmor/nexora-workload" /etc/apparmor.d/nexora-workload
 apparmor_parser -r /etc/apparmor.d/nexora-workload
 
+echo "== host services: nightly verified backup"
+install -m 0750 "$SRC/deploy/gcp/backup.sh" /usr/local/sbin/nexora-backup
+install -m 0644 "$SRC/deploy/gcp/nexora-backup.service" "$SRC/deploy/gcp/nexora-backup.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now nexora-backup.timer >/dev/null
+
 echo "== pulling tested images"
 for image in "$PLATFORM_IMAGE" "$VALIDATION_IMAGE"; do
   k3s crictl pull --creds "oauth2accesstoken:$(token)" "$image" >/dev/null
@@ -122,7 +128,8 @@ kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml"
 kubectl -n nexora get secret nexora-github-connections >/dev/null 2>&1 ||
   kubectl -n nexora create secret generic nexora-github-connections
 sed '1,/^---$/d' "$SRC/kubernetes/platform/github-connections.yaml" | kubectl apply -f -
-kubectl apply -f "$SRC/kubernetes/monitoring/dashboard.yaml" -f "$SRC/kubernetes/monitoring/alerts.yaml"
+kubectl apply -f "$SRC/kubernetes/monitoring/dashboard.yaml" -f "$SRC/kubernetes/monitoring/alerts.yaml" \
+  -f "$SRC/kubernetes/monitoring/logging.yaml"
 
 if ! kubectl -n nexora get secret nexora-settings >/dev/null 2>&1; then
   # The workspace token lives in Secret Manager; it is never printed or written to disk.
