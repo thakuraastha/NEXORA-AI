@@ -12,6 +12,8 @@ dashboard = st.Page("home.py", title="Dashboard", icon=":material/dashboard:", d
 groups = {group: [st.Page(f"views/{name}.py", title=title, url_path=url) for name, title, url in pages]
           for group, (_, pages) in GROUPS.items()}
 page = st.navigation([dashboard] + [p for pages in groups.values() for p in pages], position="hidden")
+# Registered URL paths are fixed application identifiers, never user HTML.
+st.markdown(f'<style>[data-testid="stSidebar"] a[data-testid="stPageLink-NavLink"][href="{page.url_path}"] {{background:#25334A;border-left:2px solid #D5B893;color:#D5B893;}}</style>', unsafe_allow_html=True)
 active = next((group for group, pages in groups.items() if any(p.url_path == page.url_path for p in pages)), None)
 changed = st.session_state.get("nav.active") != page.url_path
 if changed:

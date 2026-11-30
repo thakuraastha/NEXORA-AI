@@ -56,3 +56,20 @@ def test_studio_rbac_can_only_read_rollout_and_policy_evidence():
     for role in roles:
         assert role['rules'][0]['verbs'] == ['get', 'list']
         assert set(role['rules'][0]['resources']) <= {'rollouts', 'clusterpolicies'}
+
+
+def test_generation_supervision_uses_recorded_time_and_the_actual_deadline(monkeypatch):
+    from datetime import timedelta
+    from backend.models.tables import now
+    from backend.core.config import settings
+    from backend.api.generator import job_supervision
+    cfg = settings()
+    moment = now()
+    job = SimpleNamespace(status='running', created_at=moment - timedelta(seconds=50),
+                          updated_at=moment - timedelta(seconds=cfg.watchdog_job_heartbeat_seconds + 10))
+    value = job_supervision(job)
+    assert value['watchdog']['state'] == 'Deadline exceeded'
+    assert value['watchdog']['heartbeat_age_seconds'] >= cfg.watchdog_job_heartbeat_seconds
+    assert value['elapsed_seconds'] >= 50
+    monkeypatch.setattr(cfg, 'watchdog_enabled', False)
+    assert job_supervision(job)['watchdog']['state'] == 'Disabled'

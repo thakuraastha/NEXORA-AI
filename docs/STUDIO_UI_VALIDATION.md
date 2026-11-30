@@ -6,7 +6,7 @@ Implementation started 1 December 2026 (IST). Production deployment validation i
 
 This remains Streamlit plus FastAPI on the existing Google Cloud VM and K3s cluster. No frontend framework, paid dependency, VM, service or model was added. The original NEXORA logo, Segoe UI typography, dark navy surfaces, champagne accent and Workspace Access are retained. The promotional landing banner was replaced with a compact operational dashboard. All old public page paths remain registered.
 
-The sidebar has exactly nine primary entries: Dashboard, Development, CI/CD, Infrastructure, Security, Observability, Reliability, Intelligence and Administration. Dashboard opens directly. Native Streamlit expanders persist their state on reruns, and navigation automatically opens the selected page's parent. Streamlit retains its own collapse control. The active project follows Create app, Code review, Security, Pipelines, Releases, Deployments, Monitoring and the read-only assistant.
+The sidebar has exactly nine primary entries: Dashboard, Development, CI/CD, Infrastructure, Security, Observability, Reliability, Intelligence and Administration. Dashboard opens directly. Native Streamlit expanders persist their state on reruns, and navigation automatically opens the selected page's parent. Streamlit retains its own collapse control. Generation progress includes actual persisted update age, operation age and configured watchdog deadlines; it does not assert the watchdog worker is alive merely because deadlines are configured. The active project follows Create app, Code review, Security, Pipelines, Releases, Deployments, Monitoring and the read-only assistant.
 
 ## Functionality preservation matrix
 
@@ -61,7 +61,7 @@ Vulnerability details stay linked to real Trivy workflow artifacts. No unqueried
 - Shared read-only assistant: frontend/assistant.py; Code review delegates to it.
 - Reusable evidence workspaces: frontend/workspaces.py and views/15_Assistant.py through views/29_Configuration.py.
 - Existing Projects, Code review, Releases, Monitoring, Troubleshoot and Workspace tools are updated in place.
-- Backend: backend/api/studio.py, router registration in backend/main.py, professional explanation instruction in llm_service.py.
+- Backend: backend/api/studio.py, recorded job timestamps and watchdog deadlines in backend/api/generator.py, router registration in backend/main.py, professional explanation instruction in llm_service.py.
 - Packaging: Dockerfile and platform Containerfile include only Terraform .tf configuration, not state or tfvars. Existing deployment applies the read-only Studio role definitions after creating the delivery namespace.
 - Regression: tests/test_frontend.py and tests/test_studio.py. Existing behavior tests remain; the expected Code review title now matches the concise approved label.
 

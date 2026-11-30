@@ -277,6 +277,12 @@ if job_id:
             st.session_state[terminal_key] = True
             st.rerun()
         st.info(job["status"].title() + " · " + job["message"])
+        supervision = job.get("watchdog")
+        if supervision:
+            st.caption(f"Watchdog: {supervision['state']} · job age {job['elapsed_seconds']:.0f}s · last update {supervision['heartbeat_age_seconds']:.0f}s ago · heartbeat deadline {supervision['heartbeat_deadline_seconds']}s")
+            if supervision['state'] == 'Deadline exceeded':
+                st.warning("A configured generation deadline has been exceeded. Inspect watchdog evidence before retrying.")
+            st.page_link("views/14_Operations.py", label="Inspect watchdog and incident evidence")
         if job.get("trace_id"):
             st.caption("Request trace: " + job["trace_id"])
             st.link_button("Investigate this request", "/Workspace_Operations?trace_id=" + job["trace_id"])

@@ -119,7 +119,27 @@ def get_job(job_id: str, db: Session = Depends(get_db)):
         "message": job.message,
         "result": job.result_json,
         "trace_id": job.request_json.get("_trace_id"),
+        **job_supervision(job),
     }
+
+
+def job_supervision(job):
+    from backend.core.config import settings
+    from backend.models.tables import now
+    from backend.services.reliability import aware
+
+    cfg = settings()
+    moment = now()
+    quiet = max(0, (moment - aware(job.updated_at)).total_seconds())
+    elapsed = max(0, (moment - aware(job.created_at)).total_seconds())
+    watched = job.status in {"running", "saving"}
+    exceeded = watched and (quiet > cfg.watchdog_job_heartbeat_seconds or elapsed > cfg.watchdog_generation_deadline_seconds)
+    return {"created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat(),
+            "elapsed_seconds": round(elapsed, 1), "watchdog": {
+                "enabled": cfg.watchdog_enabled, "heartbeat_age_seconds": round(quiet, 1),
+                "heartbeat_deadline_seconds": cfg.watchdog_job_heartbeat_seconds,
+                "operation_deadline_seconds": cfg.watchdog_generation_deadline_seconds,
+                "state": "Disabled" if not cfg.watchdog_enabled else "Deadline exceeded" if exceeded else "Within deadlines" if watched else "Not running"}}
 
 
 @router.post("/api/generation-jobs/{job_id}/cancel")
