@@ -238,3 +238,77 @@ def test_wrong_output_after_a_rollout_plans_a_rollback_even_with_ready_pods(heal
     plan = healing.plan_remediation({**quiet, "alert": "NexoraLabAppIncorrect"}, {"summary": "wrong total"})
     assert plan["kind"] == "rollback" and plan["level"] == 2
     assert plan["template"]["spec"]["containers"][0]["image"] == OLD_DIGEST
+
+
+def test_concurrent_alert_deliveries_open_one_run_not_two(client, healing):
+    """Live finding: Alertmanager delivered the OOM and crash-loop groups concurrently and NEXORA opened
+    two runs for one failure; the orphan then blocked every later detection of that Deployment."""
+    import threading
+
+    import backend.services.healing_service as module
+    from backend.core.database import get_db
+    from backend.main import app
+    from backend.models.tables import HealingRun
+
+    factory = app.dependency_overrides[get_db]
+    meet = threading.Barrier(2, timeout=1)
+    original = module._detect
+
+    def racing(db, alerts, trigger, cluster):
+        # Without serialization both deliveries pass this point together and both see no open run.
+        try:
+            meet.wait()
+        except threading.BrokenBarrierError:
+            pass  # serialized: the other delivery cannot arrive while this one holds the lock
+        return original(db, alerts, trigger, cluster)
+
+    def deliver(name):
+        healing.detect(next(factory()), [{"labels": {"namespace": "nexora-chaos", "deployment": "shop", "alertname": name}}])
+
+    module._detect = racing
+    try:
+        threads = [threading.Thread(target=deliver, args=(n,)) for n in ("NexoraHealingOOMKilled", "NexoraHealingCrashLoop")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+    finally:
+        module._detect = original
+    assert next(factory()).query(HealingRun).count() == 1
+
+
+def test_stale_open_run_is_superseded_and_never_blocks_detection(client, healing):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.core.database import get_db
+    from backend.main import app
+    from backend.models.tables import HealingRun
+
+    db = next(app.dependency_overrides[get_db]())
+    alert = [{"labels": {"namespace": "nexora-chaos", "deployment": "shop", "alertname": "NexoraHealingCrashLoop"}}]
+    (first,) = healing.detect(db, alert)
+    first.status = "awaiting_approval"
+    db.commit()
+    assert healing.detect(db, alert) == [], "a live open run absorbs a repeat alert"
+    first.updated_at = datetime.now(timezone.utc) - timedelta(seconds=healing.STALE_SECONDS + 60)
+    db.commit()
+    (second,) = healing.detect(db, alert)
+    db.refresh(first)
+    assert first.status == "superseded" and second.id != first.id
+    assert db.query(HealingRun).filter(HealingRun.status.in_(healing.OPEN)).count() == 1
+
+
+def test_a_verified_heal_closes_sibling_runs(client, healing):
+    from backend.models.tables import HealingRun
+
+    cluster = FakeCluster(evidence([pod(last_terminated_reason="OOMKilled")]))
+    db, run = run_to_validation(client, healing, cluster)
+    sibling = HealingRun(trigger="alert", fingerprint=run.fingerprint, namespace=run.namespace, deployment=run.deployment,
+                         alert="NexoraHealingCrashLoop", status="awaiting_approval")
+    db.add(sibling)
+    db.commit()
+    healing.Cluster = lambda: cluster
+    assert client.post(f"/api/healing/runs/{run.id}/approve", json={"content_hash": run.content_hash},
+                       headers=AUTH).json()["status"] == "healed"
+    db.refresh(sibling)
+    assert sibling.status == "superseded" and f"#{run.id}" in sibling.message
