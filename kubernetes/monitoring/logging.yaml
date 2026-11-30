@@ -50,6 +50,7 @@ spec:
       labels: {app: nexora-log-shipper}
     spec:
       automountServiceAccountToken: false
+      securityContext: {seccompProfile: {type: RuntimeDefault}}
       containers:
       - name: fluent-bit
         image: cr.fluentbit.io/fluent/fluent-bit:4.1.1@sha256:2a5cb41f99b7c5f3386bb34d42ce3b19eb47fbef6d93b64c0bd4afe9e6ec389c

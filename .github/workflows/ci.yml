@@ -54,6 +54,13 @@ jobs:
       run: |-
         if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts -lll; fi
         python scripts/ci/run.py --name bandit-app --timeout 60 -- bandit -q -r "$APP_ROOT/app" -lll
+    - name: Kubernetes admission policies and misconfiguration scan
+      run: |-
+        # Platform repository only: standalone generated-app repositories carry no cluster manifests.
+        if [ -f kubernetes/security/kyverno-policies.yaml ]; then
+          python scripts/ci/run.py --name kyverno-policies --timeout 300 -- python scripts/ci/policy_check.py
+          python scripts/ci/run.py --name trivy-config --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c config --skip-version-check --severity HIGH,CRITICAL --exit-code 1 --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs tests --skip-dirs kubernetes/security/tests --skip-dirs generated_projects /repo
+        fi
     - name: Select immutable image
       id: image
       env:

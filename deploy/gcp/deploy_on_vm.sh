@@ -120,6 +120,15 @@ helm upgrade --install nexora-monitoring prometheus-community/kube-prometheus-st
   -f "$SRC/monitoring/prometheus/values.yaml" -f "$SRC/monitoring/prometheus/k3s-values.yaml" \
   --atomic --wait --timeout 15m >/dev/null
 
+echo "== admission policies (Kyverno chart $(cat "$SRC/kubernetes/security/KYVERNO_CHART_VERSION"))"
+helm repo add kyverno https://kyverno.github.io/kyverno/ >/dev/null 2>&1 || true
+helm repo update kyverno >/dev/null
+helm upgrade --install kyverno kyverno/kyverno --namespace kyverno --create-namespace \
+  --version "$(cat "$SRC/kubernetes/security/KYVERNO_CHART_VERSION")" -f "$SRC/kubernetes/security/kyverno-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+# Policies are in force before any platform workload below is admitted.
+kubectl apply -f "$SRC/kubernetes/security/kyverno-policies.yaml"
+
 echo "== platform manifests"
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml" \
   -f "$SRC/kubernetes/platform/model-power.yaml" -f "$SRC/kubernetes/platform/validation.yaml" \

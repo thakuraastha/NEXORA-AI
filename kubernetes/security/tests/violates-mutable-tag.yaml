@@ -1,0 +1,37 @@
+# Must be rejected: mutable tag.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mutable-tag
+  namespace: nexora
+spec:
+  selector:
+    matchLabels:
+      app: x
+  template:
+    metadata:
+      labels:
+        app: x
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+      - name: app
+        image: docker.io/library/nginx:latest
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          limits:
+            cpu: 500m
+            memory: 256Mi
+        env:
+        - name: GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: s
+              key: t
+        - name: MODE
+          value: x

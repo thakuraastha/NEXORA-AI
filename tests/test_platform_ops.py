@@ -45,3 +45,33 @@ def test_log_shipper_is_pinned_read_only_and_credential_free():
     assert not security["allowPrivilegeEscalation"]
     assert all(m.get("readOnly") for m in container["volumeMounts"] if m["name"] in {"containers", "pods", "config"})
     assert "logging.yaml" in (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
+
+
+def test_admission_policies_cover_every_workload_kind_and_have_negative_controls():
+    (policy,) = docs("kubernetes/security/kyverno-policies.yaml")
+    assert policy["kind"] == "ValidatingPolicy" and policy["spec"]["validationActions"] == ["Deny"]
+    assert policy["spec"]["failurePolicy"] == "Fail"
+    namespaces = policy["spec"]["matchConstraints"]["namespaceSelector"]["matchExpressions"][0]["values"]
+    assert set(namespaces) == {"nexora", "nexora-validation"}
+    assert set(policy["spec"]["autogen"]["podControllers"]["controllers"]) >= {"deployments", "jobs", "statefulsets"}
+    messages = " ".join(v["message"] for v in policy["spec"]["validations"])
+    for concern in ["digest", "hostPath", "privileged", "capabilities", "non-root", "limits", "secretKeyRef"]:
+        assert concern in messages, concern
+    fixtures = {p.stem for p in (ROOT / "kubernetes/security/tests").glob("violates-*.yaml")}
+    assert len(fixtures) >= 9
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    assert "scripts/ci/policy_check.py" in workflow and " config --skip-version-check --severity HIGH,CRITICAL --exit-code 1" in workflow
+    deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
+    assert deploy.index("kyverno-policies.yaml") < deploy.index("kubernetes/platform/platform.yaml")
+
+
+def test_platform_pods_have_read_only_root_filesystems():
+    for path, names in [("kubernetes/platform/platform.yaml", {"api", "ui"}), ("kubernetes/platform/ollama.yaml", {"ollama"})]:
+        for doc in docs(path):
+            if doc.get("kind") != "Deployment":
+                continue
+            spec = doc["spec"]["template"]["spec"]
+            for container in spec["containers"]:
+                if container["name"] in names:
+                    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+                    assert any(m["mountPath"] == "/tmp" for m in container["volumeMounts"])

@@ -1,0 +1,8 @@
+# Reviewed exceptions for `trivy config`. Each entry is scoped to one file and states why.
+misconfigurations:
+  - id: KSV-0056
+    paths:
+      - kubernetes/platform/ablation.yaml
+    statement: >-
+      Namespace-scoped Role for offline ablation experiments in nexora-ablation only; it is not
+      applied by any deployment path, and creating services there is the experiment's purpose.
