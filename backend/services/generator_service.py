@@ -210,10 +210,35 @@ def validate_acceptance_contract(files, scope):
         names |= set(model_fields)
     for check in (scope or {}).get("acceptance_checks", []):
         method, url = check.get("method", ""), check.get("path", "")
-        handler = next((fn for (m, p), fn in handlers.items() if m == method and _matches(p, url)), None)
+        route, handler = next(
+            ((p, fn) for (m, p), fn in handlers.items() if m == method and _matches(p, url)), (None, None)
+        )
         body = check.get("request_json")
-        if handler is not None and isinstance(body, dict):
-            for arg in handler.args.args:
+        if handler is not None and isinstance(body, dict) and body:
+            # FastAPI reads plain scalar parameters from the query string, so a handler that
+            # takes the approved JSON fields as `title: str` rejects the JSON body with 422.
+            path_params = set(re.findall(r"\{([^}:]+)", route))
+            args = handler.args.args + handler.args.kwonlyargs
+            defaults = dict(zip([a.arg for a in handler.args.args][::-1], handler.args.defaults[::-1]))
+            defaults.update({a.arg: d for a, d in zip(handler.args.kwonlyargs, handler.args.kw_defaults) if d})
+
+            def reads_body(arg):
+                annotation = ast.unparse(arg.annotation) if arg.annotation else ""
+                default = defaults.get(arg.arg)
+                return (
+                    annotation in models
+                    or annotation.split("[")[0] in {"dict", "Dict"}
+                    or (isinstance(default, ast.Call) and getattr(default.func, "id", "") == "Body")
+                )
+
+            if not any(reads_body(arg) for arg in args):
+                as_query = sorted(arg.arg for arg in args if arg.arg in body and arg.arg not in path_params)
+                problems.append(
+                    f"{method} {url}: handler {handler.name} does not read the JSON request body"
+                    + (f" (it takes {as_query} as query parameters)" if as_query else "")
+                    + "; accept a Pydantic model with the approved request fields"
+                )
+            for arg in args:
                 model = ast.unparse(arg.annotation) if arg.annotation else ""
                 if model in models:
                     fields = models[model]
@@ -503,14 +528,19 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         def shape(route):
             return re.sub(r"\{[^}]+\}", "{}", route)
 
-        actual = {shape(route) for route in routes(files)}
-        expected = {shape(route) for route in expected}
-        if actual - expected or expected - actual:
+        # Compare path shapes (parameter names may differ) but report the approved spelling:
+        # a repair prompt naming "GET /tasks/{}" leaves the model guessing which route it is.
+        written = {shape(route): route for route in routes(files)}
+        approved = {shape(route): route for route in sorted(expected)}
+        missing = sorted(approved[key] for key in approved.keys() - written.keys())
+        unexpected = sorted(written[key] for key in written.keys() - approved.keys())
+        if missing or unexpected:
             raise ValueError(
                 "Generated routes do not match the approved scope; missing: "
-                + (", ".join(sorted(expected - actual)) or "none")
+                + (", ".join(missing) or "none")
                 + "; unexpected: "
-                + (", ".join(sorted(actual - expected)) or "none")
+                + (", ".join(unexpected) or "none")
+                + ". Define every approved route as its own @app.<method>(path) function."
             )
         files["NEXORA_SCOPE.json"] = json.dumps(
             {

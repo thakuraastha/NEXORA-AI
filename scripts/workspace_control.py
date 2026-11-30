@@ -87,6 +87,15 @@ def main():
         ensure_apparmor_profile()
         run(KUBE + ["-n", "nexora", "rollout", "status", "deployment/nexora-backend", "--timeout=120s"])
         run(KUBE + ["-n", "nexora", "rollout", "status", "deployment/nexora-frontend", "--timeout=120s"])
+        # Right after a VM boot the Deployments still report their pre-shutdown status while
+        # the restarted pods come up, so wait for the pods themselves before forwarding.
+        for namespace, selector in [
+            ("nexora", "app in (nexora-backend,nexora-frontend)"),
+            ("monitoring", "app.kubernetes.io/name in (grafana,prometheus)"),
+        ]:
+            # Only running pods: a finished pod from an old ReplicaSet never becomes Ready.
+            ready = ["wait", "--for=condition=Ready", "pod", "-l", selector, "--field-selector=status.phase=Running"]
+            run(KUBE + ["-n", namespace] + ready + ["--timeout=180s"])
         forwards("start")
         print("Studio: http://127.0.0.1:8501 · Models: enable only when needed with models-on.")
     else:

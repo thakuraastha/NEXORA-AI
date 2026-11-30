@@ -767,7 +767,7 @@ def test_route_mismatch_names_the_routes_and_ignores_parameter_names(monkeypatch
     generator_service.generate("A task API please", "fastapi-tasks", scope=scope)  # {task_id} == {item_id}
     scope["features"][0]["routes"] = routes(base) + ["GET /tasks/{item_id}/history"]
     generator_service._cache.clear()
-    with pytest.raises(ValueError, match="missing: GET /tasks/\\{\\}/history; unexpected: none"):
+    with pytest.raises(ValueError, match="missing: GET /tasks/\\{item_id\\}/history; unexpected: none"):
         generator_service.generate("A task API please", "fastapi-tasks", scope=scope)
 
 
@@ -830,3 +830,44 @@ def test_escaped_backticks_are_repaired_only_when_the_result_parses():
     assert files["web/assets/app.js"] == "const label = `Notes: ` + 3;\n"
     with pytest.raises(ValueError, match="JavaScript syntax error"):
         validate_files({"web/assets/app.js": "list.innerHTML += \\<div>Loading</div>\\n;\n"})
+
+
+def test_json_fields_taken_as_query_parameters_break_the_contract():
+    import pytest
+
+    from backend.services.generator_service import validate_acceptance_contract
+
+    scope = {
+        "acceptance_checks": [
+            {"method": "POST", "path": "/api/notes", "status": 200, "request_json": {"title": "a", "text": "b"}}
+        ]
+    }
+    query = 'from fastapi import FastAPI\napp = FastAPI()\n@app.post("/api/notes")\ndef add(title: str, text: str):\n    return {}\n'
+    with pytest.raises(ValueError, match=r"does not read the JSON request body \(it takes \['text', 'title'\]"):
+        validate_acceptance_contract({"app/main.py": query}, scope)
+    model = (
+        "from fastapi import FastAPI\nfrom pydantic import BaseModel\napp = FastAPI()\n"
+        "class Note(BaseModel):\n    title: str\n    text: str\n"
+        '@app.post("/api/notes")\ndef add(note: Note):\n    return {}\n'
+    )
+    validate_acceptance_contract({"app/main.py": model}, scope)
+
+
+def test_route_mismatch_names_the_approved_route_spelling(monkeypatch):
+    import pytest
+
+    from backend.services import generator_service
+
+    main = (
+        "from fastapi import FastAPI\nfrom fastapi.responses import FileResponse\n"
+        "from prometheus_client import make_asgi_app\napp = FastAPI()\n"
+        'app.mount("/metrics", make_asgi_app())\n'
+        '@app.get("/")\ndef root():\n    return {}\n'
+        '@app.get("/health")\ndef health():\n    return {"status": "ok"}\n'
+        '@app.get("/tasks")\ndef tasks():\n    return []\n'
+    )
+    scope = {"features": [{"routes": ["GET /tasks", "GET /tasks/{task_id}"]}], "limitations": [], "acceptance_checks": []}
+    monkeypatch.setattr(generator_service, "complete_json", lambda *a, **k: {"source": main})
+    monkeypatch.setattr(generator_service.settings(), "generation_mode", "llm")
+    with pytest.raises(ValueError, match=r"missing: GET /tasks/\{task_id\}; unexpected: none"):
+        generator_service._generate_once("A task API", "fastapi-tasks", "m", scope)
