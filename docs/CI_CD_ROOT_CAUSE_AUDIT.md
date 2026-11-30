@@ -45,7 +45,7 @@ Captured 60 recent workflow records, complete logs and job/step metadata for ten
 
 ## Security and approval invariants
 
-Pull requests keep read-only package permissions. Publishing still needs verify, platform-security and full-history secret scanning, and only runs on trusted main pushes. No vulnerability allowlist, gate suppression, assert removal or test retry was added. Cloud Build's CI-read Secret is exposed only to its gate step; it must be granted read access to the existing GitHub Secret before activation. Prefer a dedicated read-only Actions credential when replacing the existing approved credential.
+Pull requests keep read-only package permissions. Publishing still needs verify, platform-security and full-history secret scanning, and only runs on trusted main pushes. No vulnerability allowlist, gate suppression, assert removal or test retry was added. Cloud Build's CI-read Secret is exposed only to its gate step. The existing deployer identity was granted Secret Accessor on the existing nexora-github-token Secret only, and the no-deploy Cloud Build controls verified this access. The setup script now reproduces that scoped grant. No personal key was created. Prefer a dedicated read-only Actions credential when replacing the existing approved credential.
 
 Application releases retain the separate exact-image human approval, trusted CI/CD provenance, namespace Lease, immutable-image checks, smoke checks, durable attempt handling and verified rollback. The legacy `minikube-local` deployment environment name is retained because it is a validated API protocol value, not a statement that the cloud uses Minikube. Platform rollout changes do not automatically approve/publish a generated application.
 
@@ -59,10 +59,23 @@ Baseline: 294 existing tests pass locally even though the standalone AST gate re
 
 Candidate local checks: AST, Ruff, Bandit, shell syntax and YAML parsing pass. The expanded suite reports 310 passed, three Linux-only controls skipped on macOS and 12 existing infrastructure integration tests deselected. Linux controls must execute on Ubuntu CI; this is not evidence of successful live-cluster fault injection.
 
-Repeated remote candidate runs and controlled-failure results: pending. Do not call the pipeline fixed or deploy this candidate based solely on these local checks.
+Initial complete hosted candidate [46474180353](https://github.com/thakuraastha/NEXORA-AI/actions/runs/46474180353), code `1661979`, passed all verification, four platform scans and full-history secret scanning. The Linux-only lock and recovery controls executed on Ubuntu. Real Trivy and Gitleaks negative controls passed, as did both architecture smoke checks. This is one initial candidate run, not yet repeated evidence for the final revision.
+
+Live Cloud Build no-source/no-deploy controls use the existing deployer identity and real private-repository API:
+
+| Control | Build | Observed result |
+|---|---|---|
+| Accept exact successful main-push SHA `95d9a08` | `64457d82-2981-4c6b-8465-b53f1a416da5` | SUCCESS; admitted GitHub run 46430192708, attempt 1. |
+| Reject exact failed main-push SHA `7f59cf2` | `c23784cd-f7b5-40fd-885a-c03520437907` | Expected FAILURE; explicit rejection of GitHub run 46459872628. No build/push/deploy step exists in this control. |
+
+The first version of both cloud controls failed before executing Python because the pinned Cloud SDK image has no python3 on PATH. This was a candidate configuration defect discovered by validation, not a historical root cause. The admission step now uses the same pinned Python image as the application base; SDK remains only for the deployment transport. Both corrected controls above exercised the real credential and API.
+
+The new rollout verifier also passed read-only against both current VM deployments: Ready replicas, exact spec/runtime digest and HTTP 200 through their Services. It does not constitute a live rollback fault test. Repeated final-revision CI validation remains pending; do not call the deployed pipeline fixed based on these checks.
 
 ## Residual limits
 
 Hash locks and snapshots control package/artifact selection; they do not establish bit-for-bit equality of arbitrary Docker builds. GitHub-hosted runner kernels/tool images, remote service availability, package retention and vulnerability database updates remain external inputs. Security DB updates may intentionally turn a previously green image red. The live VM showed 50 GB free disk, about 28 GB available memory and a Ready node at baseline; this does not prove future resource safety under every AI workload.
 
-The cloud trigger and production scripts remain unchanged until reviewed candidate changes are activated. A production main-push test and an explicitly approved application release are distinct from branch/workflow-dispatch validation. Do not merge, activate a new deployment or manufacture an approval merely to make this report green.
+The main branch, cloud trigger configuration and production scripts remain unchanged until reviewed candidate changes are activated; only the scoped Secret read grant and isolated no-deploy controls were applied live. A production main-push test and an explicitly approved application release are distinct from branch/workflow-dispatch validation. Do not merge, activate a new deployment or manufacture an approval merely to make this report green.
+
+GitHub returned HTTP 403 for the private repository branch-protection API, requiring a plan upgrade or public repository. No plan, visibility or protection change was made. The cloud exact-SHA CI gate and existing explicit application approval remain necessary controls; repository administrators can still change workflow code and should review these changes.

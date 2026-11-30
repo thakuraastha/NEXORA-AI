@@ -7,7 +7,7 @@ substitutions:
   _REPOSITORY: nexora
 steps:
 - id: trusted-ci
-  name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:58661d3e1ea51bdf05fb4cb536467f186dd14304eb128ea0a2184653b2dce548
+  name: python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5
   entrypoint: python3
   args: [scripts/ci/run.py, --name, trusted-ci, --timeout, '1250', --, python3, scripts/ci/github_gate.py]
   env: ['COMMIT_SHA=$COMMIT_SHA', 'REPOSITORY=$REPO_FULL_NAME', 'BUILD_ID=$BUILD_ID']

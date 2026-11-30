@@ -11,6 +11,9 @@ permissions:
 concurrency:
   group: nexora-local-delivery
   cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
 jobs:
   prepare-delivery:
     if: >-
@@ -54,3 +57,18 @@ jobs:
             echo 'Open NEXORA → Releases → Local delivery approval to approve this exact image.'
             echo 'This workflow prepares delivery only. A successful workflow does not mean the image was deployed.'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Capture failed delivery context
+        if: failure()
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |-
+          mkdir -p .ci-evidence
+          jq -n --arg sha "$TESTED_SHA" --arg ci "$CI_RUN_ID" --arg run "$GITHUB_RUN_ID" '{schema_version:1, category:"delivery_preparation_failed", commit_sha:$sha, ci_run_id:$ci, cd_run_id:$run, approval:"not_granted", cluster_changed:false}' > .ci-evidence/delivery-failure.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: delivery-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ci-evidence/
+          include-hidden-files: true
+          retention-days: 7

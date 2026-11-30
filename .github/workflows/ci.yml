@@ -168,9 +168,20 @@ jobs:
       with:
         persist-credentials: false
         fetch-depth: 0
+    - name: Initialize evidence
+      run: mkdir -p .ci-evidence
     - name: Scan history for secrets with redacted output
-      run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-        git /repo --redact --no-banner
+      run: python3 scripts/ci/run.py --name gitleaks --timeout 180 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.ci-evidence:/evidence"
+        ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo
+        --redact --no-banner --report-format json --report-path /evidence/gitleaks.json
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: ci-evidence-secrets-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .ci-evidence/
+        include-hidden-files: true
+        retention-days: 7
+        if-no-files-found: warn
     timeout-minutes: 5
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -211,3 +222,6 @@ jobs:
     branches:
     - main
   workflow_dispatch: null
+defaults:
+  run:
+    shell: bash
