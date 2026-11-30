@@ -5,8 +5,29 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import sys
+import threading
 import time
+
+
+class Cancelled(Exception):
+    """The CI job was cancelled or timed out at the job level (SIGTERM/SIGINT)."""
+
+
+def stop_group(process, grace=10):
+    """Terminate the command's whole process group, then kill whatever ignores SIGTERM."""
+    for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def redact(text):
@@ -23,6 +44,8 @@ def classify(output, code):
         return "passed"
     if code == 124:
         return "timeout"
+    if code == 130:
+        return "cancelled"
     for name, pattern in [
         ("resource_exhaustion", r"no space left|oomkilled|out of memory"),
         ("architecture", r"exec format error"),
@@ -48,15 +71,41 @@ def main():
     directory = Path(os.getenv("CI_EVIDENCE_DIR", ".ci-evidence"))
     directory.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
+    lines, code, process, reader = [], 1, None, None
+
+    def pump(stream):
+        # Each line is redacted before it reaches the live job log or the evidence file.
+        for raw in iter(stream.readline, b""):
+            line = redact(raw.decode("utf-8", errors="replace"))
+            lines.append(line)
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+    def stop(signum, frame):
+        raise Cancelled(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, stop)
     try:
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                timeout=args.timeout, check=False)
-        code, output = result.returncode, result.stdout
-    except subprocess.TimeoutExpired as exc:
-        code, output = 124, exc.stdout or b""
+        # Own process group: a timeout or job cancellation stops the whole tree (docker CLI,
+        # shell children), not only the direct child, so no orphan keeps the pipe open.
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        reader = threading.Thread(target=pump, args=(process.stdout,), daemon=True)
+        reader.start()
+        code = process.wait(timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        code = 124
+    except Cancelled:
+        code = 130
     except OSError as exc:
-        code, output = 127, str(exc).encode()
-    clean = redact(output.decode("utf-8", errors="replace"))
+        code = 127
+        lines.append(redact(str(exc)) + "\n")
+    finally:
+        if process is not None and process.poll() is None:
+            stop_group(process)
+        if reader is not None:
+            reader.join(timeout=10)
+    clean = "".join(lines)
     (directory / f"{args.name}.log").write_text(clean)
     record = {
         "schema_version": 1, "step": args.name, "exit_code": code,
@@ -77,7 +126,6 @@ def main():
         (directory / f"{args.name}-diagnosis.json").write_text(json.dumps({
             "log": json.dumps(record) + "\n" + tail, "project_id": None,
         }, indent=2))
-    print(clean, end="" if clean.endswith("\n") else "\n")
     print(json.dumps(record), flush=True)
     return code if 0 <= code <= 255 else 1
 

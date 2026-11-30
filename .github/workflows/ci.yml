@@ -3,8 +3,11 @@ name: NEXORA CI
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Every main push needs its own completed CI result: Cloud Build admits a commit only on that
+  # exact SHA's success, and a cancelled run left code that a later docs-only push never deploys.
+  # Superseded pull-request runs are still cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
     runs-on: ubuntu-24.04

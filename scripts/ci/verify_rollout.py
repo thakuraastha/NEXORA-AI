@@ -22,7 +22,9 @@ def verify(name, image, container):
         raise ValueError(f"{name}: approved image differs from live template")
     labels = ",".join(k + "=" + v for k, v in value["spec"]["selector"]["matchLabels"].items())
     pods = get("get", "pods", "-l", labels)["items"]
-    live = [p for p in pods if not p["metadata"].get("deletionTimestamp")]
+    # Evicted/Failed and Succeeded pods keep their labels until garbage-collected; they are history.
+    live = [p for p in pods if not p["metadata"].get("deletionTimestamp")
+            and p.get("status", {}).get("phase") not in ("Failed", "Succeeded")]
     if len(live) != count:
         raise ValueError(f"{name}: running pod count differs from approved replicas")
     digest = image.split("@", 1)[1]

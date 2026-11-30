@@ -15,6 +15,14 @@ COMMIT_SHA=${3:?Full tested commit SHA required}
 umask 077
 exec 9>"${NEXORA_DEPLOY_LOCK_FILE:-/var/lock/nexora-platform-deploy.lock}"
 flock -w 600 9 || { echo 'Platform deployment lock timed out' >&2; exit 1; }
+# Bound on-disk history: keep the five newest staged releases and a week of rollback state.
+case "$SRC" in
+  /opt/nexora/releases/*)
+    ls -1dt /opt/nexora/releases/*/ | tail -n +6 | while read -r old; do
+      [ "${old%/}" = "$SRC" ] || rm -rf -- "${old%/}"
+    done ;;
+esac
+find /var/tmp -maxdepth 1 -name 'nexora-deploy.*' -mtime +7 -exec rm -rf -- {} + 2>/dev/null || true
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 PROJECT=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/project/project-id)
 DOMAIN=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/instance/attributes/nexora-domain || true)
@@ -30,7 +38,7 @@ for _ in $(seq 1 100); do kubectl get nodes >/dev/null 2>&1 && break; sleep 3; d
 kubectl wait --for=condition=Ready node --all --timeout=300s
 
 # The platform and application controllers coordinate on the existing namespace Lease.
-lease_uid=""
+lease_holder=""
 changed=false
 state=$(mktemp -d /var/tmp/nexora-deploy.XXXXXX)
 on_exit() {
@@ -53,11 +61,8 @@ on_exit() {
       done
     fi
   fi
-  if [ -n "$lease_uid" ]; then
-    current=$(kubectl -n nexora get lease nexora-operation-lock -o jsonpath='{.metadata.uid}' 2>/dev/null)
-    if [ "$current" = "$lease_uid" ]; then
-      kubectl -n nexora delete lease nexora-operation-lock --wait=false || result=1
-    fi
+  if [ -n "$lease_holder" ]; then
+    python3 "$SRC/scripts/ci/platform_lease.py" release "$lease_holder" || result=1
   fi
   printf '{"commit_sha":"%s","exit_code":%s,"recovery":"%s"}\n' "$COMMIT_SHA" "$result" "$recovery" | tee "$state/result.json"
   exit "$result"
@@ -66,11 +71,19 @@ trap on_exit EXIT
 trap 'exit 143' TERM INT
 # Namespace may not exist on first installation; no release can then be in progress.
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" >/dev/null
-lease_uid=$(printf '{"apiVersion":"coordination.k8s.io/v1","kind":"Lease","metadata":{"name":"nexora-operation-lock"},"spec":{"holderIdentity":"cloud-platform:%s"}}' "$COMMIT_SHA" | kubectl -n nexora create -f - -o jsonpath='{.metadata.uid}')
-# Do not interrupt inference work while replacing the single SQLite backend.
-if kubectl -n nexora get deployment nexora-backend >/dev/null 2>&1; then
-  active=$(kubectl -n nexora exec deploy/nexora-backend -- python -c "import sqlite3; print(sqlite3.connect('/app/data/nexora.db').execute(\"select count(*) from generation_jobs where status in ('queued','running','saving')\").fetchone()[0])")
-  [ "$active" = 0 ] || { echo 'Active generation jobs block platform rollout' >&2; exit 1; }
+# A unique holder per run; an expired Lease left by a killed run is taken over, a live one refuses.
+holder="cloud-platform:$COMMIT_SHA:$(date +%s)-$$"
+python3 "$SRC/scripts/ci/platform_lease.py" acquire "$holder"
+lease_holder=$holder
+# Do not interrupt inference work while replacing the single SQLite backend. Generation runs
+# inside the backend process, so a backend with no ready pod (crashing, Pending) has no
+# running jobs; refusing then would block the very deployment that repairs it.
+ready=$(kubectl -n nexora get deployment nexora-backend -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+if [ "${ready:-0}" -ge 1 ]; then
+  active=$(kubectl -n nexora exec deploy/nexora-backend -- python -c "import sqlite3; print(sqlite3.connect('/app/data/nexora.db', timeout=30).execute(\"select count(*) from generation_jobs where status in ('queued','running','saving')\").fetchone()[0])")
+  [ "$active" = 0 ] || { echo "Active generation jobs ($active) block platform rollout; retry the build after they finish" >&2; exit 1; }
+else
+  echo "Backend has no ready pod; no in-process generation can be running"
 fi
 for name in nexora-backend nexora-frontend; do
   if kubectl -n nexora get deployment "$name" -o json > "$state/current.json" 2>/dev/null; then
