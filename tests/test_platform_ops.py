@@ -89,15 +89,19 @@ def test_chaos_lab_is_isolated_and_self_healing_is_least_privileged():
     assert all("secrets" not in rule["resources"] for rule in healing)
     validation = lab[("Role", "healing-validation", "nexora-validation")]["rules"]
     assert "patch" not in validation[0]["verbs"] and "secrets" not in validation[1]["resources"]
-    route = lab[("AlertmanagerConfig", "nexora-self-healing", "nexora-chaos")]["spec"]
-    webhook = route["receivers"][0]["webhookConfigs"][0]
-    assert webhook["url"].endswith("/api/healing/alerts")
-    assert webhook["httpConfig"]["authorization"]["credentials"] == {"name": "nexora-healing-webhook", "key": "token"}
+    # Routing is global (every alert, severity-routed, with recovery notices), not per namespace.
+    assert not [k for k in lab if k[0] == "AlertmanagerConfig"]
+    values = yaml.safe_load((ROOT / "monitoring/prometheus/k3s-values.yaml").read_text())["alertmanager"]
+    webhook = next(r for r in values["config"]["receivers"] if r["name"] == "nexora")["webhook_configs"][0]
+    assert webhook["url"].endswith("/api/alerts") and webhook["send_resolved"] is True
+    assert webhook["http_config"]["authorization"]["credentials_file"] == "/etc/alertmanager/secrets/nexora-alert-webhook/token"
+    assert values["alertmanagerSpec"]["secrets"] == ["nexora-alert-webhook"]
     rules = lab[("PrometheusRule", "nexora-self-healing", "monitoring")]["spec"]["groups"][0]["rules"]
     assert all(r["labels"]["healing"] == "true" and 'namespace="nexora-chaos"' in r["expr"] for r in rules)
     deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
     assert 'sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml"' in deploy
     assert "--patch-file /dev/stdin" in deploy and "HEALING_NAMESPACES=nexora-chaos" in deploy
+    assert deploy.index("nexora-alert-webhook") < deploy.index("kube-prometheus-stack"), "token exists before Alertmanager mounts it"
     # The token is generated and moved on stdin only, never as a command-line argument.
     assert "--from-literal=token" not in deploy and "HEALING_WEBHOOK_TOKEN=" not in deploy
 
@@ -140,3 +144,40 @@ def test_progressive_delivery_promotes_only_on_healthy_metrics():
     assert docs_["PodMonitor"]["spec"]["podTargetLabels"] == ["rollouts-pod-template-hash"]
     deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
     assert "argo/argo-rollouts" in deploy and "kubernetes/delivery/canary.yaml" in deploy
+
+
+def test_lab_declares_and_probes_its_correct_business_answer():
+    import json
+    import re
+
+    lab = {(d["kind"], d["metadata"]["name"]): d for d in docs("kubernetes/chaos/lab.yaml")}
+    annotations = lab[("Deployment", "chaos-shop")]["metadata"]["annotations"]
+    expect = annotations["nexora.ai/functional-expect"]
+    assert annotations["nexora.ai/functional-path"] == "quote/2"
+    assert [bool(re.search(expect, json.dumps({"quantity": 2, "total": t}))) for t in (20, 19, 200)] == [True, False, False]
+    code = lab[("ConfigMap", "chaos-shop-code")]["data"]["shop.py"]
+    assert '"wrong-output"' in code and '"http503"' in code
+    probes = {d["metadata"]["name"]: d for d in docs("kubernetes/monitoring/probes.yaml") if d["kind"] == "Probe"}
+    business = probes["nexora-lab-business"]["spec"]
+    assert business["targets"]["staticConfig"]["static"] == ["http://chaos-shop.nexora-chaos.svc:8000/quote/2"]
+    assert business["targets"]["staticConfig"]["labels"]["deployment"] == "chaos-shop"
+    modules = yaml.safe_load((ROOT / "kubernetes/monitoring/blackbox-values.yaml").read_text())["config"]["modules"]
+    assert modules[business["module"]]["http"]["fail_if_body_not_matches_regexp"] == ['"total"\\s*:\\s*20\\b']
+    assert modules["http_selftest"]["http"]["fail_if_body_not_matches_regexp"] == ['"passed"\\s*:\\s*true']
+    policy = next(d for d in docs("kubernetes/monitoring/probes.yaml") if d["kind"] == "NetworkPolicy")
+    assert policy["spec"]["ingress"] == [{"from": [{"podSelector": {"matchLabels": {"app.kubernetes.io/name": "prometheus"}}}]}]
+
+
+def test_operations_dashboard_is_rendered_from_live_queries_only():
+    import json
+
+    from scripts.render_operations_dashboard import JSON_OUT, YAML_OUT, build
+
+    assert json.loads(JSON_OUT.read_text()) == build(), "run python -m scripts.render_operations_dashboard"
+    configmap = yaml.safe_load(YAML_OUT.read_text())
+    assert json.loads(configmap["data"]["operations.json"]) == build()
+    targets = [t for p in build()["panels"] for t in p.get("targets", [])]
+    assert len(targets) >= 35 and all(t["expr"] and t["datasource"]["type"] == "prometheus" for t in targets)
+    for metric in ["nexora_mttd_seconds", "nexora_mttr_seconds", "probe_success", "nexora_watchdog_check_ok",
+                   "nexora_ci_success_ratio", "node_cpu_seconds_total", "nexora_heartbeat_age_seconds"]:
+        assert any(metric in t["expr"] for t in targets), metric

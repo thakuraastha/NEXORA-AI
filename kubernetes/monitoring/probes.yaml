@@ -1,0 +1,123 @@
+# What the Blackbox Exporter probes, and the only destinations it may reach. NEXORA_DOMAIN and
+# NEXORA_PUBLIC_IP are substituted at deploy time from the VM's metadata.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: blackbox-exporter-allowlist, namespace: monitoring}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: prometheus-blackbox-exporter}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+  egress:
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+    ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: nexora}}}]
+    ports: [{protocol: TCP, port: 8000}, {protocol: TCP, port: 8501}, {protocol: TCP, port: 11434}]
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: nexora-chaos}}}]
+    ports: [{protocol: TCP, port: 8000}]
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: nexora-delivery}}}]
+    ports: [{protocol: TCP, port: 8000}]
+  - to: [{ipBlock: {cidr: NEXORA_PUBLIC_IP/32}}]
+    ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-public-https, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 60s
+  module: https_tls
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [https://NEXORA_DOMAIN/_stcore/health, https://grafana.NEXORA_DOMAIN/api/health]
+      labels: {probe_tier: public, severity_on_failure: critical}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-backend-health, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 30s
+  module: http_health_ok
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [http://nexora-backend.nexora.svc:8000/health]
+      labels: {probe_tier: platform, severity_on_failure: critical}
+---
+# Business logic, not liveness: static analysis must flag eval, retrieval must return the right runbook,
+# deterministic diagnosis must name an OOM kill, and the schema must be current.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-functional-selftest, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 300s
+  scrapeTimeout: 60s
+  module: http_selftest
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [http://nexora-backend.nexora.svc:8000/api/selftest]
+      labels: {probe_tier: functional, severity_on_failure: critical}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-ollama-tcp, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 60s
+  module: tcp_connect
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [ollama.nexora.svc:11434]
+      labels: {probe_tier: dependency, severity_on_failure: critical}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-dns, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 120s
+  module: dns_nexora
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [kube-dns.kube-system.svc.cluster.local:53]
+      labels: {probe_tier: dependency, severity_on_failure: warning}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-lab-apps, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 30s
+  module: http_health_ok
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [http://chaos-shop.nexora-chaos.svc:8000/health]
+      labels: {probe_tier: lab, severity_on_failure: warning, namespace: nexora-chaos, deployment: chaos-shop}
+---
+# Correct output, not just HTTP 200: 2 items at 10 each must cost 20.
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-lab-business, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 30s
+  module: http_shop_quote
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [http://chaos-shop.nexora-chaos.svc:8000/quote/2]
+      labels: {probe_tier: lab, severity_on_failure: warning, namespace: nexora-chaos, deployment: chaos-shop}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Probe
+metadata: {name: nexora-canary-output, namespace: monitoring, labels: {release: nexora-monitoring}}
+spec:
+  interval: 30s
+  module: http_canary_version
+  prober: {url: prometheus-blackbox-exporter.monitoring.svc:9115}
+  targets:
+    staticConfig:
+      static: [http://canary-shop.nexora-delivery.svc:8000/]
+      labels: {probe_tier: lab, severity_on_failure: warning, namespace: nexora-delivery}

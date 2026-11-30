@@ -29,10 +29,13 @@ class Decision(BaseModel):
 
 @router.post("/api/healing/alerts", dependencies=[Depends(healing_webhook)])
 def alerts(body: AlertPayload, db: Session = Depends(get_db)):
-    runs = healing_service.detect(db, body.alerts)
-    for run in runs:
-        healing_service.schedule(run.id)
-    return {"created": [run.id for run in runs]}
+    """Earlier webhook path: every alert now takes the same deduplicating, correlating ingestion."""
+    from backend.services import alert_service
+
+    report = alert_service.ingest(db, body.alerts)
+    for run_id in report["healing_runs"]:
+        healing_service.schedule(run_id)
+    return {**report, "created_runs": report["healing_runs"]}
 
 
 @router.post("/api/healing/runs", dependencies=[Depends(admin)], status_code=201)

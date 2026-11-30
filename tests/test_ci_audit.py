@@ -111,14 +111,24 @@ def test_live_digest_and_http_are_both_required(monkeypatch):
         if args[1] == "pods":
             return {"items": pods}
         return {"spec": {"clusterIP": "10.0.0.1", "ports": [{"port": 8000}]}}
+    selftest = {"passed": True, "checks": []}
+
     @contextmanager
-    def response(*args, **kwargs):
+    def response(url, *args, **kwargs):
         class Healthy:
             status = 200
+
+            def read(self):
+                return json.dumps(selftest).encode()
         yield Healthy()
     monkeypatch.setattr(verify_rollout, "get", get)
     monkeypatch.setattr(verify_rollout.urllib.request, "urlopen", response)
-    assert verify_rollout.verify("nexora-backend", IMAGE, "api")["digest_verified"]
+    assert verify_rollout.verify("nexora-backend", IMAGE, "api")["functional_selftest"] == "passed"
+    # Healthy, ready and digest-correct - but the business logic fails: the rollout is not verified.
+    selftest.update(passed=False, checks=[{"name": "runbook_retrieval", "passed": False}])
+    with pytest.raises(ValueError, match="functional self-test failed: \\['runbook_retrieval'\\]"):
+        verify_rollout.verify("nexora-backend", IMAGE, "api")
+    selftest.update(passed=True, checks=[])
     pods[0]["status"]["containerStatuses"][0]["imageID"] = "example.com/other@sha256:" + "c" * 64
     with pytest.raises(ValueError, match="digest"):
         verify_rollout.verify("nexora-backend", IMAGE, "api")
@@ -213,6 +223,9 @@ def test_failed_and_evicted_pods_do_not_fail_rollout_verification(monkeypatch):
     def response(*args, **kwargs):
         class Healthy:
             status = 200
+
+            def read(self):
+                return b'{"passed": true, "checks": []}'
         yield Healthy()
     monkeypatch.setattr(verify_rollout, "get", get)
     monkeypatch.setattr(verify_rollout.urllib.request, "urlopen", response)
@@ -302,3 +315,12 @@ def test_platform_lease_expiry_matches_backend_semantics(lease, expired):
     from scripts.ci.platform_lease import expired as is_expired
 
     assert is_expired(lease, datetime.now(timezone.utc)) is expired
+
+
+def test_deploy_refuses_clearly_outside_vm_hours():
+    import yaml
+
+    steps = {s["id"]: s for s in yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())["steps"]}
+    script = steps["deploy"]["args"][-1]
+    assert script.index("value(status)") < script.index("gcloud compute scp")
+    assert '"$$state" != RUNNING' in script and "Nothing changed" in script

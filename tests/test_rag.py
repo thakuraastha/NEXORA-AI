@@ -33,8 +33,15 @@ def test_grounding(monkeypatch):
     monkeypatch.setattr(
         "backend.services.rag_service.complete_json", lambda *a, **kw: {**PAYLOAD, "evidence_line_numbers": [99]}
     )
+    from backend.services.rag_service import model_diagnosis
+
+    # An ungrounded model answer (a nonexistent evidence line) is refused...
     with pytest.raises(ValueError):
-        diagnose("pod state CrashLoopBackOff")
+        model_diagnosis("pod state CrashLoopBackOff")
+    # ...and the operator gets an evidence-only deterministic diagnosis instead of the model's claim.
+    fallback = diagnose("pod state CrashLoopBackOff")
+    assert fallback["engine"] == "deterministic" and fallback["evidence"] == ["pod state CrashLoopBackOff"]
+    assert fallback["confidence"] == "probable"
 
 
 def test_fix_validation(monkeypatch):

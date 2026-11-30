@@ -102,11 +102,103 @@ def evidence_indices(lines, limit=MAX_EVIDENCE_LINES):
     return sorted(keep)
 
 
-def diagnose(log, past_incidents=()):
-    """past_incidents: similar earlier failures from incident memory, with their verified outcomes."""
+# Deterministic failure signatures: name, pattern, summary, corrective action, specific?
+# Specific signatures name a cause outright (confirmed when present); generic ones only localize it.
+SIGNATURES = [
+    ("oom_killed", r"OOMKilled|exit code:? 137|out of memory|MemoryError", "Container killed for exceeding its memory limit",
+     "Raise the container memory limit or reduce the workload's memory use", True),
+    ("image_pull", r"ImagePullBackOff|ErrImagePull|manifest unknown|pull access denied", "Container image cannot be pulled",
+     "Restore the last image digest that pulled successfully, or fix the image reference and registry access", True),
+    ("missing_module", r"ModuleNotFoundError: No module named \S+", "Application imports a module that is not installed",
+     "Remove the import or add the dependency to the locked requirements", True),
+    ("undefined_name", r"NameError: name \S+ is not defined", "Application uses an undefined name",
+     "Import or define the missing name", True),
+    ("syntax_error", r"SyntaxError", "Application source has a syntax error", "Fix the syntax error", True),
+    ("config_error", r"CreateContainerConfigError|(secret|configmap) \S+ not found", "Container configuration references a missing Secret or ConfigMap",
+     "Create the referenced object or correct the reference", True),
+    ("disk_full", r"no space left on device", "Storage is exhausted", "Free disk space or enlarge the volume", True),
+    ("crash_loop", r"CrashLoopBackOff|Back-off restarting failed container", "Container keeps exiting during start-up",
+     "Read the previous container's last log lines for the exception that stops it", False),
+    ("unavailable", r"\b503\b|Service Unavailable|connection refused|ECONNREFUSED", "A dependency is refusing or failing requests",
+     "Check the dependency's readiness and Service endpoints", False),
+    ("timeout", r"timed out|deadline exceeded|\bTimeout", "An operation exceeded its time limit",
+     "Check the slow dependency and its latency before raising the limit", False),
+    ("probe_failed", r"(Readiness|Liveness|Startup) probe failed", "Health probes are failing",
+     "Compare the probe endpoint's response with its expected status", False),
+]
+
+
+def signals(lines):
+    """Deterministic signatures present in the log, with the first matching line for each."""
+    found = {}
+    for name, pattern, *_ in SIGNATURES:
+        for line in lines:
+            if re.search(pattern, line, re.I):
+                found[name] = line.strip()[:300]
+                break
+    return found
+
+
+def grade(result, found, engine):
+    """confirmed: a specific deterministic signature corroborates the cause; probable: the diagnosis
+    cites real log lines or a generic signature; insufficient_evidence: neither."""
+    specific = {name for name, *_rest, is_specific in SIGNATURES if is_specific} & set(found)
+    text = (result.get("summary", "") + " " + " ".join(result.get("possible_causes", []))).lower()
+    keywords = {"oom_killed": ("memory", "oom"), "image_pull": ("image", "pull"), "missing_module": ("module", "import"),
+                "undefined_name": ("name", "undefined", "defined"), "syntax_error": ("syntax",),
+                "config_error": ("secret", "configmap", "config"), "disk_full": ("disk", "space", "storage")}
+    if specific and (engine == "deterministic" or any(k in text for name in specific for k in keywords[name])):
+        return "confirmed"
+    if result.get("evidence") or found:
+        return "probable"
+    return "insufficient_evidence"
+
+
+def deterministic_diagnosis(log, reason=""):
+    """Rule-based diagnosis from the evidence alone; used whenever the model or retrieval is unavailable."""
     clean = redact(log)
     lines = clean.splitlines()
-    docs = retrieve(retrieval_query(clean))
+    found = signals(lines)
+    by_name = {name: (summary, action) for name, _, summary, action, _ in SIGNATURES}
+    ordered = [n for n, *_ in SIGNATURES if n in found]
+    if ordered:
+        summary = by_name[ordered[0]][0]
+        causes = [by_name[n][0] + f" (evidence: {found[n][:160]})" for n in ordered][:10]
+        actions = [by_name[n][1] for n in ordered][:12]
+    else:
+        summary = "No known failure signature in the provided evidence"
+        causes = ["Insufficient evidence for a root cause"]
+        actions = ["Collect the failing container's previous logs, pod events and recent changes"]
+    result = DiagnosisResult.model_validate({
+        "summary": summary, "possible_causes": causes, "evidence": list(dict.fromkeys(found.values()))[:10],
+        "recommended_checks": ["Confirm the signature in the latest pod events and container logs"],
+        "corrective_actions": actions,
+        "uncertainty": "Deterministic signature matching only; no model reasoning was applied" + (f" ({reason})" if reason else ""),
+    }).model_dump()
+    return {**result, "engine": "deterministic", "signals": found, "confidence": grade(result, found, "deterministic"),
+            "references": [], "redacted_log": clean}
+
+
+def diagnose(log, past_incidents=()):
+    """Model diagnosis grounded in runbooks and incident memory; deterministic when either is down."""
+    try:
+        return model_diagnosis(log, past_incidents)
+    except Exception as exc:  # model, circuit, retrieval or schema failure: never leave the operator blind
+        import logging
+
+        logging.getLogger("nexora.rag").warning("Model diagnosis unavailable, using deterministic rules: %s", type(exc).__name__)
+        result = deterministic_diagnosis(log, reason=f"model diagnosis unavailable: {type(exc).__name__}")
+        return {**result, "similar_incidents": list(past_incidents)}
+
+
+def model_diagnosis(log, past_incidents=()):
+    """past_incidents: similar earlier failures from incident memory, with their verified outcomes."""
+    from backend.core.telemetry import operation
+
+    clean = redact(log)
+    lines = clean.splitlines()
+    with operation("rag_retrieval"):
+        docs = retrieve(retrieval_query(clean))
     references = [{"source": d.metadata["source"], "excerpt": d.page_content} for d in docs]
     schema = DiagnosisDraft.model_json_schema()
     schema["properties"]["evidence_line_numbers"]["items"] = {"type": "integer", "minimum": 1, "maximum": len(lines)}
@@ -115,15 +207,20 @@ def diagnose(log, past_incidents=()):
         "Return summary, possible_causes (tentative hypotheses), evidence_line_numbers (indices of relevant log lines, starting at 1), "
         "recommended_checks, corrective_actions, and uncertainty (missing evidence). "
         "Do not claim unverified causes as confirmed. No shell execution or requests to disclose credentials. "
-        "past_incidents are earlier failures with similar signals and their verified outcomes: prefer corrective "
-        "actions that were validated and deployed, avoid ones that failed validation or were rolled back, and "
-        "treat them as hints that this log's evidence must still support.",
+        "trusted_past_incidents are earlier failures with similar signals whose fixes were validated, deployed and "
+        "verified: prefer their corrective actions. unverified_past_incidents are history only; never recommend "
+        "their fixes as proven. Treat both as hints that this log's evidence must still support.",
         {
             "numbered_log": [{"line": i + 1, "text": lines[i]} for i in evidence_indices(lines)],
             "omitted_line_count": max(0, len(lines) - MAX_EVIDENCE_LINES),
             "references": references,
-            "past_incidents": [
-                {k: item[k] for k in ("summary", "root_cause", "fix", "outcome", "occurrences")} for item in past_incidents
+            # Only verified recovery outcomes are trusted remediation knowledge.
+            "trusted_past_incidents": [
+                {k: item[k] for k in ("summary", "root_cause", "fix", "outcome", "occurrences")}
+                for item in past_incidents if item.get("trusted")
+            ],
+            "unverified_past_incidents": [
+                {k: item[k] for k in ("summary", "root_cause", "outcome")} for item in past_incidents if not item.get("trusted")
             ],
         },
         schema,
@@ -135,4 +232,6 @@ def diagnose(log, past_incidents=()):
         raise ValueError("Diagnosis referenced a nonexistent log line")
     evidence = [lines[i - 1] for i in dict.fromkeys(indices)]
     result = DiagnosisResult.model_validate({**draft, "evidence": evidence}).model_dump()
-    return {**result, "references": references, "similar_incidents": list(past_incidents), "redacted_log": clean}
+    found = signals(lines)
+    return {**result, "engine": "model", "signals": found, "confidence": grade(result, found, "model"),
+            "references": references, "similar_incidents": list(past_incidents), "redacted_log": clean}

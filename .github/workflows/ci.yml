@@ -64,7 +64,8 @@ jobs:
     - name: Infrastructure as code (Terraform format and validation)
       run: |-
         if [ -d deploy/terraform ]; then
-          TF=public.ecr.aws/hashicorp/terraform:1.14.3@sha256:20056ea0d2706f2a944e202befa8a558dbcc5798da0b64f884b2647aab82a4ef
+          # Same digest as the public.ecr.aws mirror; Docker Hub avoids its anonymous data limit on shared runners.
+          TF=docker.io/hashicorp/terraform:1.14.3@sha256:20056ea0d2706f2a944e202befa8a558dbcc5798da0b64f884b2647aab82a4ef
           python scripts/ci/run.py --name terraform-fmt --timeout 120 -- docker run --rm -v "$PWD/deploy:/deploy:ro" -w /deploy/terraform "$TF" fmt -check -recursive -diff
           # No credentials and no backend: provider schemas only, pinned by the committed lock file.
           python scripts/ci/run.py --name terraform-validate --timeout 300 -- docker run --rm -e TF_DATA_DIR=/tmp/tf -v "$PWD/deploy:/deploy:ro" -w /deploy/terraform --entrypoint sh "$TF" -c 'terraform init -backend=false -lockfile=readonly -input=false >/dev/null && terraform validate'

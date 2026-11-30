@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     healing_webhook_token: str = ""
     healing_namespaces: str = "nexora-chaos"
     healing_validation_seconds: int = 150
+    # Watchdog deadlines. A running generation must heartbeat (every 30 s) and finish in time;
+    # a CI run queued or running longer than its deadline is stuck.
+    watchdog_enabled: bool = True
+    watchdog_job_heartbeat_seconds: int = 180
+    watchdog_generation_deadline_seconds: int = 2700
+    watchdog_ci_deadline_seconds: int = 3600
 
     @field_validator("access_users_json")
     @classmethod

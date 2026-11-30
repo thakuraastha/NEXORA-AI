@@ -12,6 +12,12 @@ if [ ! -s /etc/rancher/k3s/config.yaml ]; then
     http://metadata.google.internal/computeMetadata/v1/instance/hostname)" > /etc/rancher/k3s/config.yaml
 fi
 
+# Bounded container logs on the shared disk: the kubelet rotates each container log at 10 MiB and
+# keeps 3 files. Read when K3s starts, i.e. on the next boot (the VM restarts daily on its schedule).
+if ! grep -q container-log-max-size /etc/rancher/k3s/config.yaml; then
+  printf 'kubelet-arg:\n  - "container-log-max-size=10Mi"\n  - "container-log-max-files=3"\n' >> /etc/rancher/k3s/config.yaml
+fi
+
 if ! command -v k3s >/dev/null; then
   # Official installer, pinned to the version observed on the current cloud node. Traefik and the service load balancer are not
   # used: Studio and Grafana are reached only through an IAP tunnel to NodePorts.

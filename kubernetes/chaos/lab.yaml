@@ -30,11 +30,11 @@ kind: ConfigMap
 metadata: {name: chaos-shop-code, namespace: nexora-chaos}
 data:
   shop.py: |
-    """Chaos lab test application. CHAOS_MODE selects an injected failure at start-up."""
+    """Chaos lab test application. CHAOS_MODE selects an injected failure: crash, oom, http503, wrong-output."""
     import os
     import sys
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Response
 
     mode = os.environ.get("CHAOS_MODE", "none")
     if mode == "crash":
@@ -48,11 +48,24 @@ data:
         print(f"Loaded {len(ballast) // (1024 * 1024)} MiB product cache", flush=True)
 
     app = FastAPI()
+    PRICE = 10
 
 
     @app.get("/health")
-    def health():
+    def health(response: Response):
+        if mode == "http503":
+            response.status_code = 503
+            return {"status": "unavailable", "mode": mode}
         return {"status": "ok", "mode": mode}
+
+
+    @app.get("/quote/{quantity}")
+    def quote(quantity: int):
+        """Business logic with a known correct answer: 2 items at 10 each cost 20."""
+        total = quantity * PRICE
+        if mode == "wrong-output":
+            total -= 1  # still HTTP 200, but the answer is wrong
+        return {"quantity": quantity, "total": total}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -60,6 +73,10 @@ metadata:
   name: chaos-shop
   namespace: nexora-chaos
   labels: {app: chaos-shop, nexora.ai/self-healing: enabled}
+  annotations:
+    # Functional correctness after any recovery: GET this path through the Service; the body must match.
+    nexora.ai/functional-path: quote/2
+    nexora.ai/functional-expect: '"total":\s*20\b'
 spec:
   replicas: 1
   revisionHistoryLimit: 5
@@ -173,25 +190,3 @@ spec:
       labels: {severity: warning, healing: 'true'}
       annotations:
         summary: 'Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has unavailable replicas'
----
-# Routing: Alertmanager sends this namespace's healing alerts to NEXORA with a detection-only token.
-apiVersion: monitoring.coreos.com/v1alpha1
-kind: AlertmanagerConfig
-metadata: {name: nexora-self-healing, namespace: nexora-chaos}
-spec:
-  route:
-    receiver: nexora-healing
-    matchers: [{name: healing, value: 'true', matchType: '='}]
-    groupBy: [alertname, namespace, pod, deployment]
-    groupWait: 10s
-    groupInterval: 1m
-    repeatInterval: 30m
-  receivers:
-  - name: nexora-healing
-    webhookConfigs:
-    - url: http://nexora-backend.nexora.svc:8000/api/healing/alerts
-      sendResolved: false
-      httpConfig:
-        authorization:
-          type: Bearer
-          credentials: {name: nexora-healing-webhook, key: token}

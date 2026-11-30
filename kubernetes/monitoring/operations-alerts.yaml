@@ -1,0 +1,80 @@
+# Feature 8 alerting. Every rule has a severity (routing and inhibition in Alertmanager) and a
+# sustained-condition window (for:) so a single failed probe or scrape never pages anyone.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nexora-operations
+  namespace: monitoring
+  labels: {release: nexora-monitoring}
+spec:
+  groups:
+  - name: nexora.availability
+    rules:
+    - alert: NexoraEndpointDown
+      expr: probe_success{probe_tier=~"public|platform|dependency"} == 0
+      for: 2m
+      labels: {severity: critical}
+      annotations:
+        summary: 'Endpoint {{ $labels.instance }} failed its {{ $labels.job }} probe for 2 minutes'
+    - alert: NexoraFunctionalCheckFailing
+      expr: probe_success{probe_tier="functional"} == 0
+      for: 6m
+      labels: {severity: critical}
+      annotations:
+        summary: 'NEXORA answers but its business logic self-test fails ({{ $labels.instance }})'
+    - alert: NexoraLabAppIncorrect
+      expr: probe_success{probe_tier="lab"} == 0
+      for: 1m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Lab application {{ $labels.instance }} is down or returns incorrect output'
+    - alert: NexoraTLSCertificateExpiring
+      expr: (probe_ssl_earliest_cert_expiry - time()) < 14 * 86400
+      for: 1h
+      labels: {severity: warning}
+      annotations:
+        summary: 'TLS certificate for {{ $labels.instance }} expires in under 14 days'
+  - name: nexora.watchdog
+    rules:
+    - alert: NexoraWatchdogStalled
+      expr: (time() - nexora_watchdog_last_cycle_timestamp) > 300 or absent(nexora_watchdog_last_cycle_timestamp)
+      for: 5m
+      labels: {severity: critical}
+      annotations:
+        summary: The NEXORA watchdog has not completed a cycle for 5 minutes
+    - alert: NexoraHeartbeatOverdue
+      expr: nexora_heartbeat_overdue == 1
+      for: 5m
+      labels: {severity: critical}
+      annotations:
+        summary: 'Supervised activity {{ $labels.name }} missed its heartbeat deadline'
+    - alert: NexoraCircuitOpen
+      expr: nexora_circuit_open == 1
+      for: 5m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Circuit {{ $labels.circuit }} is open: calls fail fast and deterministic fallbacks are in use'
+    - alert: NexoraWatchdogCheckFailing
+      expr: nexora_watchdog_check_ok == 0
+      for: 10m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Watchdog check {{ $labels.check }} has reported a problem for 10 minutes'
+    - alert: NexoraRecoveryEscalated
+      expr: increase(nexora_watchdog_recoveries_total{level="escalated"}[15m]) > 0
+      labels: {severity: warning}
+      annotations:
+        summary: 'Automatic recovery for {{ $labels.check }} was exhausted and escalated'
+  - name: nexora.delivery
+    rules:
+    - alert: NexoraCIFailureRateHigh
+      expr: nexora_ci_success_ratio < 0.7
+      for: 30m
+      labels: {severity: warning}
+      annotations:
+        summary: Fewer than 70 % of recent CI runs succeeded
+    - alert: NexoraHealingFailing
+      expr: increase(nexora_healing_outcomes_total{outcome=~"failed|redeploy_failed|validation_failed"}[1h]) > 1
+      labels: {severity: warning}
+      annotations:
+        summary: Self-healing produced repeated failed outcomes in the last hour

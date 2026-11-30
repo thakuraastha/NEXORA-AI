@@ -1,6 +1,8 @@
 import threading
 import httpx
 import json
+
+from backend.core.resilience import CircuitBreaker
 from backend.core.config import settings
 from backend.core.security import redact_tree
 
@@ -62,6 +64,18 @@ def context_window(profile, configured=None, kv_budget_mb=None):
     return window
 
 
+OLLAMA = CircuitBreaker("ollama", threshold=3, cooldown=180)
+
+
+def unavailable(exc):
+    """Timeouts and connection failures (not model output problems) indicate an unavailable runtime."""
+    import httpx
+
+    text = type(exc).__name__.lower() + " " + str(exc).lower()
+    return isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, ConnectionError, TimeoutError)) or any(
+        marker in text for marker in ("timed out", "timeout", "connection refused", "connecterror", "name or service not known"))
+
+
 def model_looped(exc):
     return "repeat limit" in str(exc).lower()
 
@@ -106,7 +120,8 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
             num_predict=num_predict,
             keep_alive=cfg.ollama_keep_alive,
             client_kwargs={
-                "timeout": cfg.ollama_timeout_seconds,
+                # Long reads for slow CPU inference, but an unreachable runtime fails within 10 s.
+                "timeout": httpx.Timeout(cfg.ollama_timeout_seconds, connect=10),
                 "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},
             },
         )
@@ -126,19 +141,24 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
     from backend.core.telemetry import operation
 
     payload = {"data": json.dumps(redact_tree(data))}
-    with operation("ollama_generation", model_name or cfg.ollama_model):
+
+    def invoke():
         try:
-            response = (prompt_for(instruction) | build(schema or "json", recovery=recovery)).invoke(payload)
+            return (prompt_for(instruction) | build(schema or "json", recovery=recovery)).invoke(payload)
         except Exception as exc:
             if model_looped(exc):
-                response = (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
-            elif schema and grammar_unsupported(exc):
+                return (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
+            if schema and grammar_unsupported(exc):
                 # Older Ollama servers cannot compile some JSON-schema grammars. Retry once in
                 # plain JSON mode with the schema in the instructions; callers still validate it.
                 guided = instruction + " The JSON object must conform to this JSON Schema: " + json.dumps(schema)
-                response = (prompt_for(guided) | build("json")).invoke(payload)
-            else:
-                raise
+                return (prompt_for(guided) | build("json")).invoke(payload)
+            raise
+
+    with operation("ollama_generation", model_name or cfg.ollama_model):
+        # Repeated timeouts or refused connections open the circuit: callers then fail fast and
+        # deterministic paths (diagnosis, monitoring, recovery) carry on without the model.
+        response = OLLAMA.call(invoke, counts=unavailable)
     if response.response_metadata.get("done_reason") == "length":
         raise OutputTruncated("Model output truncated: increase the output/context budget or narrow the requested scope")
     result = json.loads(response.content)

@@ -117,6 +117,48 @@ class HealingRun(Base):
     updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
 
 
+class OperationalEvent(Base):
+    """One deduplicated operational signal: a watchdog finding or an Alertmanager alert.
+
+    key deduplicates repeats of the same signal; correlation_key groups related signals about one
+    workload into a single incident, so it is diagnosed and recovered once.
+    """
+
+    __tablename__ = "operational_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(96))
+    key: Mapped[str] = mapped_column(String(64), index=True)
+    correlation_key: Mapped[str] = mapped_column(String(200), index=True)
+    severity: Mapped[str] = mapped_column(String(16), default="warning")
+    status: Mapped[str] = mapped_column(String(16), default="firing", index=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    labels_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    occurrences: Mapped[int] = mapped_column(default=1)
+    attempts: Mapped[int] = mapped_column(default=0)
+    recovery_level: Mapped[int] = mapped_column(default=0)
+    recovery_log: Mapped[list] = mapped_column(JSON, default=list)
+    incident_id: Mapped[int | None] = mapped_column(ForeignKey("incidents.id", ondelete="SET NULL"))
+    healing_run_id: Mapped[int | None] = mapped_column(ForeignKey("healing_runs.id", ondelete="SET NULL"))
+    started_at: Mapped[datetime] = mapped_column(default=now)
+    first_seen: Mapped[datetime] = mapped_column(default=now)
+    last_seen: Mapped[datetime] = mapped_column(default=now)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(default=None)
+    resolved_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class Heartbeat(Base):
+    """Liveness of a supervised activity (backup, worker, watchdog) against its own deadline."""
+
+    __tablename__ = "heartbeats"
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    deadline_seconds: Mapped[int] = mapped_column(default=600)
+    last_seen: Mapped[datetime] = mapped_column(default=now)
+
+
 class RollbackEvent(Base):
     __tablename__ = "rollback_events"
     id: Mapped[int] = mapped_column(primary_key=True)

@@ -268,3 +268,57 @@ class KubernetesService:
             ]
         except Exception:
             return [{"message": "Pod diagnostics unavailable; verify API access and namespace permissions"}]
+
+
+class WatchdogCluster(KubernetesService):
+    """Read-mostly cluster access for the watchdog. Its only writes are clean-ups of objects that are
+    already dead: a failed or overrun validation Job, and an operation Lease past its own expiry."""
+
+    def __init__(self):
+        super().__init__(write=True)
+        from kubernetes import client
+
+        self.batch = client.BatchV1Api(self.api_client)
+        self.serialize = self.api_client.sanitize_for_serialization
+
+    def validation_jobs(self):
+        namespace = settings().validation_namespace
+        return self.serialize(self.batch.list_namespaced_job(namespace, _request_timeout=10))["items"]
+
+    def delete_validation_job(self, name):
+        self.batch.delete_namespaced_job(valid_name(name), settings().validation_namespace,
+                                         propagation_policy="Background", _request_timeout=10)
+
+    def operation_lease(self):
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            return self.serialize(self.coordination.read_namespaced_lease(LEASE_NAME, self.namespace, _request_timeout=10))
+        except ApiException as exc:
+            if exc.status == 404:
+                return None
+            raise
+
+    def lease_is_expired(self, lease):
+        from datetime import datetime, timedelta, timezone
+
+        spec, metadata = lease.get("spec") or {}, lease.get("metadata") or {}
+        started = spec.get("renewTime") or spec.get("acquireTime") or metadata.get("creationTimestamp")
+        if not started:
+            return False
+        started = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        return datetime.now(timezone.utc) > started + timedelta(seconds=spec.get("leaseDurationSeconds") or 600)
+
+    def delete_expired_lease(self, lease):
+        # The uid/resourceVersion preconditions never delete a Lease that was renewed or replaced.
+        self.coordination.delete_namespaced_lease(
+            LEASE_NAME, self.namespace, _request_timeout=10,
+            body={"preconditions": {"uid": lease["metadata"]["uid"], "resourceVersion": lease["metadata"]["resourceVersion"]}})
+
+    def stuck_deployments(self, namespace):
+        stuck = []
+        for item in self.serialize(self.apps.list_namespaced_deployment(valid_name(namespace), _request_timeout=10))["items"]:
+            for condition in item.get("status", {}).get("conditions") or []:
+                if condition.get("type") == "Progressing" and condition.get("reason") == "ProgressDeadlineExceeded":
+                    stuck.append({"name": item["metadata"]["name"], "message": (condition.get("message") or "")[:300]})
+        return stuck

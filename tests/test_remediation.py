@@ -26,9 +26,10 @@ def test_every_write_operation_requires_workspace_authentication(client):
     assert len(checked) > 30
     # The Alertmanager webhook has its own detection-only credential: refused with 401, or with 503
     # while that credential is unconfigured. No unauthenticated write ever succeeds.
-    webhook = [row for row in checked if row[2] == "/api/healing/alerts"]
-    assert webhook and all(row[0] in {401, 503} for row in webhook)
-    assert [row for row in checked if row[0] != 401 and row[2] != "/api/healing/alerts"] == []
+    webhooks = {"/api/healing/alerts", "/api/alerts"}
+    webhook = [row for row in checked if row[2] in webhooks]
+    assert len(webhook) == 2 and all(row[0] in {401, 503} for row in webhook)
+    assert [row for row in checked if row[0] != 401 and row[2] not in webhooks] == []
 
 
 class FakeCoordination:
