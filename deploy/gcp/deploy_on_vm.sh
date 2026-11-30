@@ -6,6 +6,15 @@ set -euo pipefail
 PLATFORM_IMAGE=$1
 VALIDATION_IMAGE=$2
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
+# Reject mutable tags before taking locks or touching the cluster.
+for image in "$PLATFORM_IMAGE" "$VALIDATION_IMAGE"; do
+  [[ "$image" =~ ^[a-z0-9.-]+/[A-Za-z0-9_./-]+@sha256:[a-f0-9]{64}$ ]] || { echo 'Digest-pinned images required' >&2; exit 2; }
+done
+COMMIT_SHA=${3:?Full tested commit SHA required}
+[[ "$COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo 'Full commit SHA required' >&2; exit 2; }
+umask 077
+exec 9>"${NEXORA_DEPLOY_LOCK_FILE:-/var/lock/nexora-platform-deploy.lock}"
+flock -w 600 9 || { echo 'Platform deployment lock timed out' >&2; exit 1; }
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 PROJECT=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/project/project-id)
 DOMAIN=$(curl -sf -H Metadata-Flavor:Google http://metadata.google.internal/computeMetadata/v1/instance/attributes/nexora-domain || true)
@@ -19,6 +28,61 @@ token() {
 echo "== waiting for K3s"
 for _ in $(seq 1 100); do kubectl get nodes >/dev/null 2>&1 && break; sleep 3; done
 kubectl wait --for=condition=Ready node --all --timeout=300s
+
+# The platform and application controllers coordinate on the existing namespace Lease.
+lease_uid=""
+changed=false
+state=$(mktemp -d /var/tmp/nexora-deploy.XXXXXX)
+on_exit() {
+  result=$?
+  trap - EXIT
+  set +e
+  recovery=not_required
+  if [ "$result" -ne 0 ]; then
+    kubectl -n nexora get pods -o wide
+    kubectl -n nexora get events --field-selector=type=Warning --sort-by=.lastTimestamp | tail -30
+    if [ "$changed" = true ]; then
+      recovery=verified
+      for name in nexora-backend nexora-frontend; do
+        if [ ! -s "$state/$name.json" ]; then recovery=no_previous_template; continue; fi
+        kubectl -n nexora patch deployment "$name" --type=json --patch-file "$state/$name.json" || recovery=rollback_failed
+        kubectl -n nexora rollout status "deployment/$name" --timeout=180s || recovery=rollback_failed
+        image=$(cat "$state/$name.image")
+        container=api; [ "$name" != nexora-frontend ] || container=ui
+        python3 "$SRC/scripts/ci/verify_rollout.py" "$name" "$image" "$container" || recovery=rollback_failed
+      done
+    fi
+  fi
+  if [ -n "$lease_uid" ]; then
+    current=$(kubectl -n nexora get lease nexora-operation-lock -o jsonpath='{.metadata.uid}' 2>/dev/null)
+    if [ "$current" = "$lease_uid" ]; then
+      kubectl -n nexora delete lease nexora-operation-lock --wait=false || result=1
+    fi
+  fi
+  printf '{"commit_sha":"%s","exit_code":%s,"recovery":"%s"}\n' "$COMMIT_SHA" "$result" "$recovery" | tee "$state/result.json"
+  exit "$result"
+}
+trap on_exit EXIT
+trap 'exit 143' TERM INT
+# Namespace may not exist on first installation; no release can then be in progress.
+kubectl apply -f "$SRC/kubernetes/namespace.yaml" >/dev/null
+lease_uid=$(printf '{"apiVersion":"coordination.k8s.io/v1","kind":"Lease","metadata":{"name":"nexora-operation-lock"},"spec":{"holderIdentity":"cloud-platform:%s"}}' "$COMMIT_SHA" | kubectl -n nexora create -f - -o jsonpath='{.metadata.uid}')
+# Do not interrupt inference work while replacing the single SQLite backend.
+if kubectl -n nexora get deployment nexora-backend >/dev/null 2>&1; then
+  active=$(kubectl -n nexora exec deploy/nexora-backend -- python -c "import sqlite3; print(sqlite3.connect('/app/data/nexora.db').execute(\"select count(*) from generation_jobs where status in ('queued','running','saving')\").fetchone()[0])")
+  [ "$active" = 0 ] || { echo 'Active generation jobs block platform rollout' >&2; exit 1; }
+fi
+for name in nexora-backend nexora-frontend; do
+  if kubectl -n nexora get deployment "$name" -o json > "$state/current.json" 2>/dev/null; then
+    python3 - "$state/current.json" "$state/$name" <<'PYCODE'
+import json, sys
+from pathlib import Path
+value = json.loads(Path(sys.argv[1]).read_text())
+Path(sys.argv[2] + '.json').write_text(json.dumps([{'op': 'replace', 'path': '/spec/template', 'value': value['spec']['template']}]))
+Path(sys.argv[2] + '.image').write_text(value['spec']['template']['spec']['containers'][0]['image'])
+PYCODE
+  fi
+done
 
 echo "== AppArmor profile nexora-workload"
 install -m 0644 "$SRC/kubernetes/platform/apparmor/nexora-workload" /etc/apparmor.d/nexora-workload
@@ -35,7 +99,7 @@ helm repo update prometheus-community >/dev/null
 helm upgrade --install nexora-monitoring prometheus-community/kube-prometheus-stack \
   --namespace monitoring --create-namespace --version "$(cat "$SRC/monitoring/CHART_VERSION")" \
   -f "$SRC/monitoring/prometheus/values.yaml" -f "$SRC/monitoring/prometheus/k3s-values.yaml" \
-  --wait --timeout 15m >/dev/null
+  --atomic --wait --timeout 15m >/dev/null
 
 echo "== platform manifests"
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml" \
@@ -81,6 +145,7 @@ sed -e 's/^  replicas: 0$/  replicas: 1/' \
     -e "/OLLAMA_KEEP_ALIVE/{n;s/60s/30m/}" \
     -e 's/storage: 16Gi/storage: 30Gi/' \
     "$SRC/kubernetes/platform/ollama.yaml" | kubectl apply -f -
+changed=true
 sed "s|PLATFORM_IMAGE|$PLATFORM_IMAGE|g" "$SRC/kubernetes/platform/platform.yaml" | kubectl apply -f -
 kubectl apply -f "$SRC/deploy/gcp/access.yaml"
 
@@ -92,5 +157,7 @@ kubectl -n nexora rollout status deployment/nexora-backend --timeout=15m
 # Index the runbooks for failure diagnosis; idempotent, and keeps the index in step with the code.
 kubectl -n nexora exec deployment/nexora-backend -- python -m rag.ingest
 kubectl -n nexora rollout status deployment/nexora-frontend --timeout=10m
+python3 "$SRC/scripts/ci/verify_rollout.py" nexora-backend "$PLATFORM_IMAGE" api
+python3 "$SRC/scripts/ci/verify_rollout.py" nexora-frontend "$PLATFORM_IMAGE" ui
 kubectl -n nexora get deployments -o wide
 echo "Deployed $PLATFORM_IMAGE"

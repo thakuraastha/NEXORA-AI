@@ -47,6 +47,7 @@ def starter_files(template):
         "app/main.py",
         "tests/test_main.py",
         "requirements.txt",
+        "requirements.lock",
         "Dockerfile",
         ".dockerignore",
         "README.md",

@@ -13,9 +13,9 @@ if [ ! -s /etc/rancher/k3s/config.yaml ]; then
 fi
 
 if ! command -v k3s >/dev/null; then
-  # Official installer, stable channel. Traefik and the service load balancer are not
+  # Official installer, pinned to the version observed on the current cloud node. Traefik and the service load balancer are not
   # used: Studio and Grafana are reached only through an IAP tunnel to NodePorts.
-  curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -s - server \
+  curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.2+k3s1 sh -s - server \
     --disable traefik --disable servicelb --write-kubeconfig-mode 0600
 fi
 

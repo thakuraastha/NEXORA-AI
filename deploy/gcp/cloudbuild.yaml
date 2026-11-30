@@ -6,40 +6,77 @@ substitutions:
   _VM: nexora-vm
   _REPOSITORY: nexora
 steps:
+- id: trusted-ci
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:58661d3e1ea51bdf05fb4cb536467f186dd14304eb128ea0a2184653b2dce548
+  entrypoint: python3
+  args: [scripts/ci/run.py, --name, trusted-ci, --timeout, '1250', --, python3, scripts/ci/github_gate.py]
+  env: ['COMMIT_SHA=$COMMIT_SHA', 'REPOSITORY=$REPO_FULL_NAME', 'BUILD_ID=$BUILD_ID']
+  secretEnv: [NEXORA_GITHUB_CI_TOKEN]
+  timeout: 1300s
 - id: platform
-  name: gcr.io/cloud-builders/docker
-  args: [build, -f, kubernetes/platform/Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/platform:$SHORT_SHA', .]
+  name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
+  args: [build, -f, kubernetes/platform/Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/platform:$COMMIT_SHA', .]
+  waitFor: [trusted-ci]
+  timeout: 1200s
 - id: validation
-  name: gcr.io/cloud-builders/docker
-  args: [build, -f, kubernetes/platform/validation.Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/validation:$SHORT_SHA', .]
-  waitFor: ['-']
+  name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
+  args: [build, -f, kubernetes/platform/validation.Containerfile, -t, '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/validation:$COMMIT_SHA', .]
+  waitFor: [trusted-ci]
+  timeout: 600s
+- id: scan-built-images
+  name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
+  entrypoint: bash
+  args:
+  - -ceu
+  - |
+    mkdir -p /workspace/.ci-evidence /workspace/.trivy
+    for name in platform validation; do
+      code=0
+      docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+        -v /workspace/.trivy:/root/.cache/trivy -v /workspace/.ci-evidence:/evidence \
+        aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
+        image --format json --output /evidence/cloud-$$name-trivy.json \
+        --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+        ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$COMMIT_SHA || code=$$?
+      cat /workspace/.ci-evidence/cloud-$$name-trivy.json || true
+      printf '{"step":"scan-built-images","image":"%s","exit_code":%s,"attempts":1}\n' "$$name" "$$code"
+      test "$$code" = 0
+    done
+  waitFor: [platform, validation]
+  timeout: 600s
 - id: push
-  name: gcr.io/cloud-builders/docker
+  name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
   entrypoint: bash
   args:
   - -ceu
   - |
     for name in platform validation; do
-      image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$SHORT_SHA
+      image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$COMMIT_SHA
       docker push "$$image" >/dev/null
       # Deploy the exact pushed digest, never a movable tag.
       docker inspect --format '{{index .RepoDigests 0}}' "$$image" > /workspace/$$name.digest
       cat /workspace/$$name.digest
     done
-  waitFor: [platform, validation]
+  waitFor: [scan-built-images]
+  timeout: 300s
 - id: deploy
-  name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+  name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim@sha256:58661d3e1ea51bdf05fb4cb536467f186dd14304eb128ea0a2184653b2dce548
   entrypoint: bash
   args:
   - -ceu
   - |
-    tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp
-    gcloud compute scp --zone ${_ZONE} --tunnel-through-iap --quiet /workspace/nexora-deploy.tgz ${_VM}:/tmp/nexora-deploy.tgz
+    tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp scripts/ci
+    gcloud compute scp --zone ${_ZONE} --tunnel-through-iap --quiet /workspace/nexora-deploy.tgz ${_VM}:/tmp/nexora-deploy-$BUILD_ID.tgz
     gcloud compute ssh ${_VM} --zone ${_ZONE} --tunnel-through-iap --quiet --command \
-      "sudo bash -c 'rm -rf /opt/nexora/src && mkdir -p /opt/nexora/src && tar xzf /tmp/nexora-deploy.tgz -C /opt/nexora/src && bash /opt/nexora/src/deploy/gcp/deploy_on_vm.sh $$(cat /workspace/platform.digest) $$(cat /workspace/validation.digest)'"
+      "sudo mkdir -p /opt/nexora/releases/$BUILD_ID && sudo tar xzf /tmp/nexora-deploy-$BUILD_ID.tgz -C /opt/nexora/releases/$BUILD_ID && sudo timeout --signal=TERM --kill-after=360 1800 bash /opt/nexora/releases/$BUILD_ID/deploy/gcp/deploy_on_vm.sh $$(cat /workspace/platform.digest) $$(cat /workspace/validation.digest) $COMMIT_SHA"
   waitFor: [push]
+  timeout: 2250s
+availableSecrets:
+  secretManager:
+  - versionName: projects/$PROJECT_ID/secrets/nexora-github-token/versions/latest
+    env: NEXORA_GITHUB_CI_TOKEN
 serviceAccount: projects/$PROJECT_ID/serviceAccounts/nexora-deployer@$PROJECT_ID.iam.gserviceaccount.com
-timeout: 3600s
+timeout: 4800s
 options:
   logging: CLOUD_LOGGING_ONLY
   machineType: E2_HIGHCPU_8

@@ -426,10 +426,13 @@ def test_dead_code_findings_carry_a_review_class_and_entry_points_are_never_find
 
 
 def test_python_platform_images_install_cpu_only_torch():
-    pinned = re.search(r"^torch==([\w.]+)$", (ROOT / "requirements.lock").read_text(), re.M).group(1)
+    pinned = re.search(r"^torch==([\w.]+)(?:\s|$)", (ROOT / "requirements.lock").read_text(), re.M).group(1)
+    cpu = (ROOT / "requirements-torch-cpu.lock").read_text()
+    assert re.search(r"^torch==" + re.escape(pinned) + r"\s", cpu, re.M)
+    assert "--hash=sha256:" in cpu
     for recipe in ["Dockerfile", "kubernetes/platform/Containerfile"]:
         text = (ROOT / recipe).read_text()
-        assert f"torch=={pinned} --index-url https://download.pytorch.org/whl/cpu" in text, recipe
+        assert "--no-deps --require-hashes -r requirements-torch-cpu.lock --index-url https://download.pytorch.org/whl/cpu" in text, recipe
         assert text.index("download.pytorch.org/whl/cpu") < text.index("-r requirements.lock"), recipe
 
 
@@ -961,7 +964,9 @@ def test_setting_an_undeclared_field_on_a_request_model_is_flagged():
 
 
 def test_request_model_fields_no_approved_request_sends_become_optional():
-    from fastapi.testclient import TestClient
+    import ast
+    from pydantic import ValidationError, create_model
+    import pytest
 
     from backend.services.generator_service import relax_request_models, validate_acceptance_contract
 
@@ -980,11 +985,24 @@ def test_request_model_fields_no_approved_request_sends_become_optional():
     assert "    id: Optional[int] = None\n    title: str\n    text: str\n" in fixed
     assert "from typing import Optional" in fixed
     validate_acceptance_contract({"app/main.py": fixed}, scope)
-    namespace = {}
-    exec(compile(fixed, "app/main.py", "exec"), namespace)
-    client = TestClient(namespace["app"])
-    assert client.post("/api/notes", json={"title": "a", "text": "b"}).json() == {"id": 1, "title": "a", "text": "b"}
+    # Validate the actual transformed field declarations without executing source text.
+    # The CI admission gate must continue to reject exec/eval, including in tests.
+    compile(fixed, "app/main.py", "exec")
+    note = next(n for n in ast.parse(fixed).body if isinstance(n, ast.ClassDef) and n.name == "Note")
+    fields = {}
+    types = {"int": int, "str": str}
+    for field in note.body:
+        if not isinstance(field, ast.AnnAssign):
+            continue
+        annotation = field.annotation
+        optional = isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name) and annotation.value.id == "Optional"
+        kind = types[annotation.slice.id if optional else annotation.id]
+        default = ast.literal_eval(field.value) if field.value is not None else ...
+        fields[field.target.id] = (kind | None if optional else kind, default)
+    repaired = create_model("RepairedNote", **fields)
+    assert repaired.model_validate({"title": "a", "text": "b"}).model_dump() == {"id": None, "title": "a", "text": "b"}
     # Fields the client does send stay required, and nothing changes without a scope.
-    assert client.post("/api/notes", json={"title": "a"}).status_code == 422
+    with pytest.raises(ValidationError, match="text"):
+        repaired.model_validate({"title": "a"})
     assert relax_request_models(source, {}) == source
     assert relax_request_models(fixed, scope) == fixed
