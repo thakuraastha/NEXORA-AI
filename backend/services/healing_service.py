@@ -321,8 +321,31 @@ def plan_remediation(evidence, diagnosis):
 # --------------------------------------------------------------------------- lifecycle
 
 
+DETECT_LOCK = threading.Lock()
+STALE_SECONDS = 1200
+
+
 def detect(db, alerts, trigger="alert", cluster=None):
-    """Create one run per unhealthy managed Deployment; an open run absorbs repeat alerts."""
+    """Create one run per unhealthy managed Deployment; an open run absorbs repeat alerts.
+
+    Serialized: Alertmanager delivers alert groups concurrently, and two requests checking for an open
+    run at the same moment would otherwise open two runs (two diagnoses, two competing recoveries)
+    for one failure. An open run left undecided for STALE_SECONDS is superseded by a new detection,
+    so a forgotten run can never block detection of later failures.
+    """
+    with DETECT_LOCK:
+        return _detect(db, alerts, trigger, cluster)
+
+
+def supersede(db, fingerprint_, reason, keep=None):
+    for stale in db.query(HealingRun).filter(HealingRun.fingerprint == fingerprint_, HealingRun.status.in_(OPEN)):
+        if keep is not None and stale.id == keep:
+            continue
+        stale.status, stale.message = "superseded", reason
+        OUTCOMES.labels("superseded").inc()
+
+
+def _detect(db, alerts, trigger, cluster):
     created = []
     allowed = healable_namespaces()
     for alert in alerts:
@@ -338,8 +361,13 @@ def detect(db, alerts, trigger="alert", cluster=None):
         if not deployment:
             continue
         key = fingerprint(namespace, deployment)
-        if db.query(HealingRun).filter(HealingRun.fingerprint == key, HealingRun.status.in_(OPEN)).first():
+        open_runs = db.query(HealingRun).filter(HealingRun.fingerprint == key, HealingRun.status.in_(OPEN)).all()
+        moment = now()
+        live = [r for r in open_runs if (moment - (r.updated_at if r.updated_at.tzinfo else r.updated_at.replace(tzinfo=timezone.utc))).total_seconds() < STALE_SECONDS]
+        if live:
             continue
+        if open_runs:
+            supersede(db, key, f"Superseded: undecided for over {STALE_SECONDS // 60} min when a new failure was detected")
         run = HealingRun(trigger=trigger, fingerprint=key, namespace=namespace, deployment=deployment,
                          alert=labels.get("alertname", "manual"), message="Detected; collecting evidence")
         db.add(run)
@@ -415,6 +443,7 @@ def approve(db, run, content_hash, actor, cluster=None):
     if verification["passed"]:
         run.status, run.resolved_at = "healed", now()
         run.message = "Redeployed and verified: functional health, approved images, failure cleared, stable"
+        supersede(db, run.fingerprint, f"Superseded: run #{run.id} healed this Deployment", keep=run.id)
         if incident:
             # Only a verified outcome becomes trusted remediation knowledge.
             incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
