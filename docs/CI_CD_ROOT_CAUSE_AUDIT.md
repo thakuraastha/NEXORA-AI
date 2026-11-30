@@ -1,6 +1,6 @@
 # NEXORA CI/CD root-cause audit
 
-Audit started 30 November 2026 (IST). Status: candidate fixes under validation; production reliability is not yet established.
+Audit started 30 November 2026 (IST); second pass 1 December 2026. Status: branch `fix/ci-root-cause-audit` at `9731f48` passed five consecutive hosted CI runs plus controlled-failure, live-API and live-cluster checks. It is not merged: the production Cloud Build path still runs the pre-audit configuration from `main` until the branch is reviewed and merged.
 
 ## Scope and method
 
@@ -79,3 +79,62 @@ Hash locks and snapshots control package/artifact selection; they do not establi
 The main branch, cloud trigger configuration and production scripts remain unchanged until reviewed candidate changes are activated; only the scoped Secret read grant and isolated no-deploy controls were applied live. A production main-push test and an explicitly approved application release are distinct from branch/workflow-dispatch validation. Do not merge, activate a new deployment or manufacture an approval merely to make this report green.
 
 GitHub returned HTTP 403 for the private repository branch-protection API, requiring a plan upgrade or public repository. No plan, visibility or protection change was made. The cloud exact-SHA CI gate and existing explicit application approval remain necessary controls; repository administrators can still change workflow code and should review these changes.
+
+
+## Second pass (1 December 2026)
+
+### History re-classified
+
+All 58 `NEXORA CI` runs (29 Oct to 30 Nov) were pulled: 39 success, 12 failure, 7 cancelled. No commit SHA ever both passed and failed, so there is no evidence of a test that flips between pass and fail on unchanged code. Every failure was classified from its failed step and log:
+
+| Runs | Cause | Class |
+|---|---|---|
+| 46459872628 | AST gate: `exec()` in a regression test | Deterministic, fixed in the first pass |
+| 46176002494, 46173560534, 46164682318 | Bandit B602 `shell=True` | Deterministic, fixed before the audit |
+| 46140925678, 46140923212 | Runner disk exhausted exporting the image to Trivy; `node` exec format error | Resource and architecture, fixed before and in the first pass |
+| 44323014542, 40962354694, 40962186071, 40961879130 | Trivy HIGH/CRITICAL findings | Genuine security rejections, not flakes |
+| **45391951632** | **`Fatal Python error: Segmentation fault`, exit 139.** The dead-code scan's worker thread was executing on the shared StaticPool SQLite connection while the `client` fixture's teardown ran `engine.dispose()` and closed it. | **The only genuinely nondeterministic failure: a race condition.** Fixed on 24 Nov (`1b857e4`, scans run synchronously in the test fixture). This pass confirmed no other backend thread (generation worker, RAG warm-up, metrics bridge) starts when `get_db` is overridden. |
+| **45502242532** | PR from the Studio UI: `generated_projects/second-project/tests` did not exist (pytest exit 4). | **Deterministic generated-project defect.** Generated apps now always receive platform-written tests. |
+| 46202600476 (`33d12a2`), 41085517673 (`8fc0bba`) | Main pushes cancelled by `cancel-in-progress: true` | **Observed.** These would have been refused by the first pass's exact-SHA cloud gate. |
+
+### Defects found in the first-pass candidate and fixed (`9731f48`)
+
+An independent review of `7f59cf2..8fc171c`, verified against the live trigger and VM, found these. All were fixed:
+
+| Defect | Failure scenario | Fix | Files |
+|---|---|---|---|
+| Deploy Lease had no duration and could not be reclaimed | A deploy killed by the timeout, an IAP drop or the 02:00 VM stop leaves the Lease, so every later deploy fails until someone deletes it by hand. The backend also read it as expiring after 600 s, so an app release could take it during a longer platform deploy. | Lease records `leaseDurationSeconds` 3300 plus acquire/renew time. An expired Lease is taken over atomically with `kubectl replace` and its resourceVersion; a live one refuses with exit 75 before any cluster change. Release deletes only our holder. | `scripts/ci/platform_lease.py`, `deploy/gcp/deploy_on_vm.sh` |
+| Active-job check required a running backend | A backend that is crashing or Pending makes `kubectl exec` fail, so the deploy that would repair it can never ship. | Check jobs only when the backend has a ready pod; generation runs in-process, so a pod that isn't ready can't be running jobs. SQLite busy timeout set to 30 s. | `deploy/gcp/deploy_on_vm.sh` |
+| Main-push CI cancelled itself | A code push followed by a docs-only push: CI for the code commit is cancelled, its cloud build is refused, and the docs push starts no build (the trigger ignores `docs/**` and `*.md`). The code is never deployed. | Main pushes are grouped per SHA and never cancelled; pull requests still cancel superseded runs. | `.github/workflows/ci.yml` |
+| Out-of-order deploys | With uncancelled CI, an older build could finish after a newer one and roll production back. | `github_gate.py current` compares the commit with main. Newer commits that change deployable files mark the build superseded; later steps skip, because the newer commit's gated build deploys. Checked after admission and again just before deploy. | `scripts/ci/github_gate.py`, `deploy/gcp/cloudbuild.yaml` |
+| Timeout budget could SIGKILL a rollback | `timeout --kill-after=360 1800` while two rollbacks can take about 400 s; the step timeouts summed above the 4800 s overall limit. | VM `timeout --kill-after=900 2400`; deploy step 3450 s; overall 7200 s. The sequential worst case is 7070 s, tested. | `deploy/gcp/cloudbuild.yaml` |
+| `run.py` lost the log of a hung step and left orphans | Output was buffered until exit, so a job-level timeout or cancel wrote no evidence. Only the direct child was killed, so docker CLIs kept running. | Own process group, line-by-line redacted streaming, SIGTERM then SIGKILL to the group, and evidence always written (exit 130, category `cancelled`). | `scripts/ci/run.py` |
+| Evicted pods failed rollout verification | Failed or Evicted pods keep their labels, so a healthy rollout (and its rollback check) reported a pod-count mismatch. | Ignore pods in `Failed` or `Succeeded` phase. | `scripts/ci/verify_rollout.py` |
+| VM disk accumulation | `/opt/nexora/releases/*`, the tarballs and rollback state were never removed. | Keep the five newest releases and a week of state; remove the tarball after extracting it. | `deploy/gcp/deploy_on_vm.sh`, `cloudbuild.yaml` |
+| Regression test lost end-to-end coverage | The AST-safe rewrite only rebuilt the Pydantic model. | Import the repaired app in a subprocess and assert 200 `{"id": 1, ...}` and 422 when a client field is missing. | `tests/test_remediation.py` |
+
+### Validation evidence (second pass)
+
+| Check | Result |
+|---|---|
+| Local suite | 325 passed, 6 Linux-only skipped, 12 integration deselected. Ruff, AST gate, Bandit and `bash -n` all clean. |
+| Linux-only deploy controls (Ubuntu container, real `deploy_on_vm.sh` with command doubles) | 6 of 6 passed: rollback verified, `rollback_failed` reported, live Lease refused before any change, expired Lease taken over, unready backend not blocking, flock contention |
+| Repeated hosted CI, final revision `9731f48` | 46480403200, 46482478755, 46483368939, 46484319802, 46485416168: **5 of 5 success**, every job, 278 to 364 s, no reruns. Earlier branch revisions 46474180353 and 46475499192 also succeeded. |
+| Controlled failure: failing unit test | 46480464630: stopped at Pytest. Evidence: `pytest 1 test_failure attempts=1`, `pytest-diagnosis.json`. Publish skipped. |
+| Controlled failure: forbidden `exec()` | 46480470571: stopped at AST analysis. Evidence: `ast 1 security_gate attempts=1`. |
+| CI evidence into the RAG diagnosis | `pytest-diagnosis.json` POSTed to the live cloud `/api/diagnose`. In 42 s it named the failing test and assertion and cited the `github_actions_errors.md#Failed unit tests` runbook. |
+| Gate against the real GitHub API | `7f59cf2` admit: rejected (run 46459872628 failure), current: yes. `95d9a08` admit: accepted (run 46430192708), current: superseded and marker written. |
+| Lease on the live K3s cluster | Acquire; second holder refused (75); wrong-holder release refused; release; expired Lease taken over; release. The Lease was absent before and after. |
+| `verify_rollout.py` on the live VM (read-only) | Backend and frontend: replicas ready, digest `sha256:ae9fc004...` verified, HTTP 200 |
+
+The controlled-failure branches were deleted after their runs.
+
+## Remaining risks (after the second pass)
+
+- **Not active in production until merged.** `main` still carries the pre-audit Cloud Build config, so a commit that fails GitHub CI is still deployed today (as `7f59cf2` was). Merging this branch activates the gate. The first main push after merging is the real end-to-end proof and should be watched.
+- **Frozen Debian snapshot vs. live CVE database.** Builds are reproducible, but once Debian ships a fix for a HIGH/CRITICAL package, Trivy (`--ignore-unfixed`) fails every commit until `DEBIAN_SNAPSHOT` is bumped in each recipe. This is intentional fail-closed behaviour; nothing bumps it automatically. snapshot.debian.org throttling (5xx) is also an unmitigated, though unobserved, external risk.
+- **No retries on the GitHub API reads in the gate.** One 5xx or DNS failure during the up-to-20-minute wait fails the build closed (nothing is deployed) and needs a manual rerun. Not observed, so no retry was added. Re-running a failed CI attempt does not re-trigger Cloud Build.
+- **The rollback restores only the backend and frontend pod templates.** The ConfigMap (`VALIDATION_IMAGE`), the Ollama manifest and the Services stay at the new revision.
+- **Job protection is a point-in-time check.** A generation job submitted after the check can still be interrupted by the backend's Recreate rollout. Active jobs fail the deploy rather than waiting.
+- The flock waits up to 600 s rather than refusing, so overlapping deploys queue.
+- Branch protection could not be set (HTTP 403 on the private-repository plan). Repository administrators can still change workflows.
