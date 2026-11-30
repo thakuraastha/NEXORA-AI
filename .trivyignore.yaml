@@ -6,3 +6,11 @@ misconfigurations:
     statement: >-
       Namespace-scoped Role for offline ablation experiments in nexora-ablation only; it is not
       applied by any deployment path, and creating services there is the experiment's purpose.
+  - id: GCP-0031
+    paths:
+      - deploy/terraform/main.tf
+    statement: >-
+      The VM serves the public website directly from its static IP (Caddy, Let's Encrypt). Only
+      tcp/80 and tcp/443 are open to the internet (nexora-allow-web); SSH, Studio and Grafana node
+      ports admit only Google's IAP range. A load balancer would avoid the public IP but costs money,
+      which this zero-budget deployment rules out.
