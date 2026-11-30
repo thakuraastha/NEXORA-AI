@@ -18,7 +18,7 @@ spec:
   matchConstraints:
     namespaceSelector:
       matchExpressions:
-      - {key: kubernetes.io/metadata.name, operator: In, values: [nexora, nexora-validation, nexora-chaos]}
+      - {key: kubernetes.io/metadata.name, operator: In, values: [nexora, nexora-validation, nexora-chaos, nexora-delivery]}
     resourceRules:
     - apiGroups: [""]
       apiVersions: [v1]

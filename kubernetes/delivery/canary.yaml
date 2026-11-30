@@ -1,0 +1,225 @@
+# Intelligent progressive delivery (Argo Rollouts + Prometheus). A new version receives 20 % of the
+# traffic, then 60 %, and is promoted only while Prometheus shows its success rate >= 99 % and p95
+# latency < 300 ms; otherwise the rollout aborts automatically and every request returns to the stable
+# version. Traffic is split by replica count (5 replicas: 1 canary pod = 20 %), so no service mesh
+# is needed. VALIDATION_IMAGE is replaced at deploy time by the validation image digest.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nexora-delivery
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Pods talk only to each other (traffic generator -> shop); Prometheus scrapes from monitoring.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: in-namespace-only, namespace: nexora-delivery}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+  - from:
+    - podSelector: {}
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  egress:
+  - to: [{podSelector: {}}]
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+    ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: delivery-budget, namespace: nexora-delivery}
+spec:
+  hard: {requests.cpu: '1500m', requests.memory: 1536Mi, limits.memory: 3Gi, pods: '14'}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: canary-shop-code, namespace: nexora-delivery}
+data:
+  shop.py: |
+    """Progressive-delivery demo service: VERSION labels the build; FAIL_RATE/DELAY_MS simulate a bad one."""
+    import os
+    import random
+    import time
+
+    from fastapi import FastAPI, Response
+    from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+    VERSION = os.environ.get("VERSION", "v1")
+    FAIL_RATE = float(os.environ.get("FAIL_RATE", "0"))
+    DELAY = float(os.environ.get("DELAY_MS", "0")) / 1000
+    REQUESTS = Counter("canary_http_requests_total", "Requests", ["code", "version"])
+    LATENCY = Histogram("canary_http_request_duration_seconds", "Latency", ["version"],
+                        buckets=(0.01, 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 1, 2))
+    app = FastAPI()
+
+
+    @app.get("/")
+    def index(response: Response):
+        start = time.monotonic()
+        time.sleep(DELAY)
+        code = 500 if random.random() < FAIL_RATE else 200
+        response.status_code = code
+        REQUESTS.labels(str(code), VERSION).inc()
+        LATENCY.labels(VERSION).observe(time.monotonic() - start)
+        return {"version": VERSION}
+
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "version": VERSION}
+
+
+    @app.get("/metrics")
+    def metrics():
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+  traffic.py: |
+    """Steady synthetic traffic (about 20 requests/s) so every canary step has data to judge."""
+    import time
+    import urllib.error
+    import urllib.request
+
+    while True:
+        try:
+            urllib.request.urlopen("http://canary-shop:8000/", timeout=2).read()
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.05)
+---
+apiVersion: v1
+kind: Service
+metadata: {name: canary-shop, namespace: nexora-delivery, labels: {app: canary-shop}}
+spec:
+  selector: {app: canary-shop}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata: {name: canary-health, namespace: nexora-delivery}
+spec:
+  args:
+  - name: canary-hash
+  metrics:
+  - name: success-rate
+    interval: 20s
+    count: 3
+    failureLimit: 0
+    # No traffic yet (NaN) is inconclusive rather than a pass.
+    successCondition: len(result) > 0 && result[0] >= 0.99
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}", code!~"5.."}[1m]))
+          / sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m]))
+  - name: p95-latency
+    interval: 20s
+    count: 3
+    failureLimit: 0
+    successCondition: len(result) > 0 && result[0] < 0.3
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          histogram_quantile(0.95, sum by (le) (rate(canary_http_request_duration_seconds_bucket{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])))
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: canary-shop, namespace: nexora-delivery}
+spec:
+  replicas: 5
+  revisionHistoryLimit: 4
+  selector:
+    matchLabels: {app: canary-shop}
+  strategy:
+    canary:
+      steps:
+      - setWeight: 20
+      - pause: {duration: 40s}
+      - analysis:
+          templates: [{templateName: canary-health}]
+          args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
+      - setWeight: 60
+      - pause: {duration: 40s}
+      - analysis:
+          templates: [{templateName: canary-health}]
+          args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
+  template:
+    metadata:
+      labels: {app: canary-shop}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: app
+        image: VALIDATION_IMAGE
+        imagePullPolicy: IfNotPresent
+        command: [python, -m, uvicorn, shop:app, --app-dir, /code, --host, 0.0.0.0, --port, '8000', --no-access-log]
+        env:
+        - {name: VERSION, value: v1}
+        - {name: FAIL_RATE, value: '0'}
+        - {name: DELAY_MS, value: '0'}
+        ports: [{name: http, containerPort: 8000}]
+        readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 3}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: code
+        configMap: {name: canary-shop-code}
+      - name: tmp
+        emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: canary-traffic, namespace: nexora-delivery}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: canary-traffic}
+  template:
+    metadata:
+      labels: {app: canary-traffic}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: traffic
+        image: VALIDATION_IMAGE
+        imagePullPolicy: IfNotPresent
+        command: [python, /code/traffic.py]
+        resources:
+          requests: {cpu: 20m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 64Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+      - name: code
+        configMap: {name: canary-shop-code}
+---
+# Per-pod scrape with the Rollouts pod-template hash, so each version's metrics are separable.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: canary-shop
+  namespace: nexora-delivery
+  labels: {release: nexora-monitoring}
+spec:
+  selector:
+    matchLabels: {app: canary-shop}
+  podTargetLabels: [rollouts-pod-template-hash]
+  podMetricsEndpoints:
+  - {port: http, path: /metrics, interval: 10s}

@@ -12,6 +12,7 @@ from backend.api import (
     diagnostics,
     incidents,
     healing,
+    gitops,
     monitoring,
     operations,
     deadcode,
@@ -78,6 +79,7 @@ app.include_router(deployments.router)
 app.include_router(diagnostics.router)
 app.include_router(incidents.router)
 app.include_router(healing.router)
+app.include_router(gitops.router)
 
 app.include_router(monitoring.router)
 

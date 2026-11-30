@@ -52,7 +52,7 @@ def test_admission_policies_cover_every_workload_kind_and_have_negative_controls
     assert policy["kind"] == "ValidatingPolicy" and policy["spec"]["validationActions"] == ["Deny"]
     assert policy["spec"]["failurePolicy"] == "Fail"
     namespaces = policy["spec"]["matchConstraints"]["namespaceSelector"]["matchExpressions"][0]["values"]
-    assert set(namespaces) == {"nexora", "nexora-validation", "nexora-chaos"}
+    assert set(namespaces) == {"nexora", "nexora-validation", "nexora-chaos", "nexora-delivery"}
     assert set(policy["spec"]["autogen"]["podControllers"]["controllers"]) >= {"deployments", "jobs", "statefulsets"}
     messages = " ".join(v["message"] for v in policy["spec"]["validations"])
     for concern in ["digest", "hostPath", "privileged", "capabilities", "non-root", "limits", "secretKeyRef"]:
@@ -106,3 +106,37 @@ def test_chaos_runner_always_restores_the_baseline():
     source = (ROOT / "scripts/chaos_lab.py").read_text()
     assert "finally:\n                set_template(baseline)" in source
     assert 'NAMESPACE, NAME = "nexora-chaos", "chaos-shop"' in source
+
+
+def test_infrastructure_is_code_without_secret_values():
+    import re
+
+    terraform = ROOT / "deploy/terraform"
+    code = "".join(p.read_text() for p in terraform.glob("*.tf"))
+    assert (terraform / ".terraform.lock.hcl").exists(), "provider versions and hashes are pinned"
+    assert "google_secret_manager_secret_version" not in code, "secret values never enter Terraform state"
+    for resource in ["google_compute_instance", "google_compute_firewall", "google_compute_address",
+                     "google_compute_resource_policy", "google_storage_bucket", "google_artifact_registry_repository",
+                     "google_cloudbuild_trigger", "google_service_account", "google_secret_manager_secret"]:
+        assert f'resource "{resource}"' in code, resource
+    imports = (terraform / "imports.tf").read_text()
+    for name in re.findall(r'resource "(google_[a-z0-9_]+)" "([a-z_]+)"', code):
+        assert ".".join(name) in imports, f"{'.'.join(name)} is not adopted from the live project"
+    assert 'backend "gcs"' in code and "public_access_prevention    = \"enforced\"" in code
+    ignored = (ROOT / ".gitignore").read_text()
+    assert "deploy/terraform/terraform.tfvars" in ignored and "deploy/terraform/*.tfstate*" in ignored
+    assert "terraform validate" in (ROOT / ".github/workflows/ci.yml").read_text()
+
+
+def test_progressive_delivery_promotes_only_on_healthy_metrics():
+    docs_ = {d["kind"]: d for d in docs("kubernetes/delivery/canary.yaml")}
+    steps = docs_["Rollout"]["spec"]["strategy"]["canary"]["steps"]
+    weights = [s["setWeight"] for s in steps if "setWeight" in s]
+    assert weights == [20, 60] and sum("analysis" in s for s in steps) == 2
+    metrics = {m["name"]: m for m in docs_["AnalysisTemplate"]["spec"]["metrics"]}
+    assert metrics["success-rate"]["successCondition"] == "len(result) > 0 && result[0] >= 0.99"
+    assert metrics["p95-latency"]["successCondition"] == "len(result) > 0 && result[0] < 0.3"
+    assert all(m["failureLimit"] == 0 for m in metrics.values())
+    assert docs_["PodMonitor"]["spec"]["podTargetLabels"] == ["rollouts-pod-template-hash"]
+    deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
+    assert "argo/argo-rollouts" in deploy and "kubernetes/delivery/canary.yaml" in deploy

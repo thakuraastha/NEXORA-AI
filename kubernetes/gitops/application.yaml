@@ -1,0 +1,59 @@
+# GitOps: Argo CD continuously compares the declarative cluster configuration on main with the live
+# cluster. Detection only - no automated sync - because Cloud Build remains the single deployment
+# path; a difference means someone changed the cluster outside Git, and NexoraConfigDrift fires.
+# Manifests with deploy-time image substitution (platform, chaos lab, canary) are not included.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nexora-cluster-config
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/thakuraastha/NEXORA-AI.git
+    targetRevision: main
+    path: kubernetes
+    directory:
+      recurse: true
+      include: '{security/kyverno-policies.yaml,monitoring/alerts.yaml,monitoring/dashboard.yaml,monitoring/logging.yaml,platform/generated-network.yaml,platform/validation.yaml}'
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: nexora-gitops
+  namespace: monitoring
+  labels: {release: nexora-monitoring}
+spec:
+  groups:
+  - name: nexora.gitops
+    rules:
+    - alert: NexoraConfigDrift
+      expr: max by (name) (argocd_app_info{name="nexora-cluster-config", sync_status="OutOfSync"}) == 1
+      for: 5m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Cluster configuration differs from Git (Argo CD application {{ $labels.name }} is OutOfSync)'
+    - alert: NexoraGitOpsRepositoryUnreachable
+      expr: max by (name) (argocd_app_info{name="nexora-cluster-config", health_status="Unknown"}) == 1 or absent(argocd_app_info{name="nexora-cluster-config"})
+      for: 15m
+      labels: {severity: warning}
+      annotations:
+        summary: Argo CD cannot compare the cluster with Git
+---
+# NEXORA reads drift status for Studio; it can never change Argo CD objects.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-gitops-reader, namespace: argocd}
+rules:
+- apiGroups: [argoproj.io]
+  resources: [applications]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-gitops-reader, namespace: argocd}
+subjects: [{kind: ServiceAccount, name: nexora-deployer, namespace: nexora}]
+roleRef: {kind: Role, name: nexora-gitops-reader, apiGroup: rbac.authorization.k8s.io}

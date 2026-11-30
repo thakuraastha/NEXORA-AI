@@ -123,3 +123,24 @@ if alerts is not None:
         st.dataframe(alerts, hide_index=True)
     else:
         st.info("No active alerts returned. This does not verify external notification delivery.")
+
+st.subheader("GitOps drift (Argo CD)")
+st.caption("Argo CD compares the cluster's declarative configuration with main on GitHub every 3 minutes. "
+           "OutOfSync means the cluster was changed outside Git; the NexoraConfigDrift alert fires after 5 minutes.")
+if st.button("Check configuration drift"):
+    from client import api
+
+    st.session_state["monitor.gitops"] = api("GET", "/api/gitops/status")
+gitops = st.session_state.get("monitor.gitops")
+if gitops:
+    cols = st.columns(3)
+    cols[0].metric("Sync", gitops["sync_status"])
+    cols[1].metric("Health", gitops["health"])
+    cols[2].metric("Git revision", (gitops["git_revision"] or "-")[:7])
+    if gitops["drifted_resources"]:
+        st.warning("Resources that differ from Git")
+        st.dataframe(gitops["drifted_resources"], hide_index=True)
+    elif gitops["sync_status"] == "Synced":
+        st.success("The live configuration matches Git.")
+    for message in gitops["conditions"]:
+        st.caption(message)

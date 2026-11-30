@@ -168,6 +168,25 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=HEALING_NAMESPACES=nexora-chaos \
   --from-literal=VALIDATION_IMAGE="$VALIDATION_IMAGE" | kubectl apply -f -
 
+echo "== progressive delivery (Argo Rollouts chart $(cat "$SRC/kubernetes/delivery/ARGO_ROLLOUTS_CHART_VERSION"))"
+helm repo add argo https://argoproj.github.io/argo-helm >/dev/null 2>&1 || true
+helm repo update argo >/dev/null
+helm upgrade --install argo-rollouts argo/argo-rollouts --namespace argo-rollouts --create-namespace \
+  --version "$(cat "$SRC/kubernetes/delivery/ARGO_ROLLOUTS_CHART_VERSION")" -f "$SRC/kubernetes/delivery/argo-rollouts-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/delivery/canary.yaml" | kubectl apply -f -
+
+echo "== GitOps drift detection (Argo CD chart $(cat "$SRC/kubernetes/gitops/ARGO_CD_CHART_VERSION"))"
+helm upgrade --install argocd argo/argo-cd --namespace argocd --create-namespace \
+  --version "$(cat "$SRC/kubernetes/gitops/ARGO_CD_CHART_VERSION")" -f "$SRC/kubernetes/gitops/argo-cd-values.yaml" \
+  --atomic --wait --timeout 10m >/dev/null
+# Read-only repository credential from Secret Manager, passed on stdin; never printed or stored on disk.
+curl -sf -H "Authorization: Bearer $(token)" \
+  "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/nexora-github-token/versions/latest:access" |
+  python3 -c 'import base64, json, sys; token = base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip(); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-repository", "namespace": "argocd", "labels": {"argocd.argoproj.io/secret-type": "repository"}}, "stringData": {"type": "git", "url": "https://github.com/thakuraastha/NEXORA-AI.git", "username": "x-access-token", "password": token}}))' |
+  kubectl apply -f - >/dev/null
+kubectl apply -f "$SRC/kubernetes/gitops/application.yaml"
+
 echo "== chaos lab and self-healing detection"
 sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml" | kubectl apply -f -
 # One detection-only token, shared by Alertmanager (sender) and the backend (receiver). Created once;
