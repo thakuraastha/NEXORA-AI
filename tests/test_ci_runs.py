@@ -102,3 +102,39 @@ def test_watchdog_does_not_open_a_ci_incident_for_a_run_github_never_started(cli
     db = next(app.dependency_overrides[get_db]())
     watchdog.cycle(db, {"ci"}, github=SimpleNamespace(request=request), escalate=lambda *a: None)
     assert db.query(OperationalEvent).filter_by(kind="ci_failed").count() == 0
+
+
+def test_only_runs_that_executed_are_listed():
+    runs = [run(1, "not_run"), run(2, "skipped"), run(3, "success"), run(4, "failure")]
+    assert [r["id"] for r in ci_runs.executed(runs)] == [3, 4], "a real failure is never hidden"
+
+
+def test_pipeline_listing_leaves_out_runs_that_never_executed_unless_asked(client, monkeypatch):
+    from backend.api import pipelines
+
+    class Runs:
+        def runs(self):
+            return [run(1, "not_run"), run(2, "skipped"), {**run(3, "success"), "head_sha": "a" * 40}]
+
+        def normalize(self, item):
+            return {"run_id": item["id"], "conclusion": item["conclusion"]}
+
+    monkeypatch.setattr(pipelines, "GitHubService", Runs)
+    assert [r["run_id"] for r in client.get("/api/pipelines").json()] == [3]
+    assert len(client.get("/api/pipelines", params={"include_not_run": True}).json()) == 3
+
+
+def test_cloud_builds_lists_each_built_commit_once_newest_first():
+    checks = {"c3": [check("prepare-delivery", "github-actions", "skipped")],
+              "c2": [check("nexora-deploy (p)", "google-cloud-build", "success")],
+              "c1": [check("nexora-deploy (p)", "google-cloud-build", "failure"),
+                     check("nexora-deploy (p)", "google-cloud-build", "success")]}
+
+    def request(method, path, params=None):
+        if path == "commits":
+            return [commit("c3"), commit("c2", "Ship"), commit("c1")]
+        return {"check_runs": checks[path.split("/")[1]]}
+
+    builds = ci_runs.cloud_builds(request)
+    assert [(b["commit_sha"], b["conclusion"]) for b in builds] == [("c2", "success"), ("c1", "failure")]
+    assert builds[0]["workflow"] == "Cloud Build CI/CD" and builds[0]["message"] == "Ship"

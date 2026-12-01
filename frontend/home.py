@@ -6,7 +6,7 @@ import status
 setup("Dashboard")
 if st.button("Refresh dashboard", icon=":material/refresh:"):
     from client import invalidate
-    invalidate("dash.projects", "dash.runs", "dash.verified_ci", "dash.deployments", "models", "dash.operations", "dash.health",
+    invalidate("dash.projects", "dash.runs", "dash.verified_ci", "dash.cloud_builds", "dash.deployments", "models", "dash.operations", "dash.health",
                "dash.selftest", "dash.gitops", "dash.alerts")
 projects = cached_get("dash.projects", "/api/projects")
 runs = cached_get("dash.runs", "/api/pipelines")
@@ -118,14 +118,16 @@ with left:
         if not signed_out_hint():
             st.info("No projects yet. Start in Create app.")
     st.page_link("views/2_AI_Generator.py", label="Create app", icon=":material/add:")
-    if runs:
+    builds = insights.fetch("dash.cloud_builds", "/api/pipelines/cloud-builds")["value"] or []
+    activity = [{"workflow": b["workflow"], "branch": b["branch"], "commit_sha": b["commit_sha"][:12],
+                 "result": status.label(b["conclusion"]), "url": b.get("url")} for b in builds]
+    activity += [{**{k: r.get(k) for k in ('workflow', 'branch')}, "commit_sha": (r.get('commit_sha') or '')[:12],
+                  "result": status.label(r.get('conclusion') or r.get('status')), "url": r.get('url')} for r in runs or []]
+    if activity:
         st.subheader("Recent CI activity")
-        st.dataframe([{**{k: r.get(k) for k in ('workflow', 'branch', 'commit_sha')},
-                       'result': status.label(r.get('conclusion') or r.get('status'))} for r in runs[:5]], hide_index=True)
-        if any(r.get('conclusion') == 'not_run' for r in runs[:5]):
-            st.caption("Not run: GitHub did not start these runs, so they tested nothing. Cloud Build runs the same "
-                       "checks on main; its result is the Latest CI above.")
-        st.link_button("Open latest workflow evidence", runs[0]['url'])
+        st.dataframe([{k: v for k, v in a.items() if k != "url"} for a in activity[:5]], hide_index=True)
+        if activity[0].get("url"):
+            st.link_button("Open latest CI evidence", activity[0]["url"])
 with right:
     st.subheader("Platform workloads")
     if deployments:

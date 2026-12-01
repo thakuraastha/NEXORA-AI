@@ -104,6 +104,11 @@ class GitHubService:
         runs = self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]
         return classify(runs, lambda run_id: self.request("GET", f"actions/runs/{run_id}/jobs"))
 
+    def cloud_builds(self, branch="main"):
+        from backend.services.ci_runs import cloud_builds
+
+        return cloud_builds(self.request, branch)
+
     def verified_ci(self, branch="main"):
         from backend.services.ci_runs import verified_ci
 

@@ -12,12 +12,20 @@ router = APIRouter(tags=["GitHub"])
 
 
 @router.get("/api/pipelines")
-def runs(db: Session = Depends(get_db)):
+def runs(include_not_run: bool = False, db: Session = Depends(get_db)):
+    """Recent GitHub Actions runs. Runs that executed nothing (GitHub never started them, or a condition skipped
+    them) have no result and are left out unless include_not_run=true."""
+    from backend.services.ci_runs import executed
+
     gh = GitHubService()
-    normalized = []
-    for run in gh.runs():
-        normalized.append(gh.normalize(run))
-    return normalized
+    found = gh.runs()
+    return [gh.normalize(run) for run in (found if include_not_run else executed(found))]
+
+
+@router.get("/api/pipelines/cloud-builds")
+def cloud_builds():
+    """Cloud Build's CI/CD result for each recent main commit it built (read from its GitHub check runs)."""
+    return GitHubService().cloud_builds()
 
 
 @router.get("/api/pipelines/verified")
