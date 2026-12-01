@@ -31,7 +31,7 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
 | Implemented but failing | The watchdog reports each platform deploy as a vector-store outage (`Recreate` restart). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23), duplicate incidents (PR #24), slow-response headline (PR #26), leftover-pod verification and revert overwrite (PR #19) |
 | Missing | SBOM; staging environment; blue-green; placeholder-output detection; distinct probe-failure and drift chaos faults; Baselines A–D (only complete NEXORA has repeated trials) |
-| Redundant or conflicting | `kubernetes/platform/cloudbuild.yaml` (unreferenced, unpinned); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
+| Redundant or conflicting | ~~`kubernetes/platform/cloudbuild.yaml`~~ (removed 1 Dec; the trigger uses `deploy/gcp/cloudbuild.yaml`); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
 ## 3. Gap analysis and implementation order
 
