@@ -36,6 +36,14 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(lab, "healthy", lambda timeout=180: True)
     monkeypatch.setattr(lab, "business_answer", lambda: state["answer"])
     monkeypatch.setattr(lab.signal, "signal", lambda *a: None)
+    state["research"] = []
+
+    def api(method, path, body=None, timeout=60):
+        assert (method, path) == ("PUT", "/api/research/baseline"), "experiments are faked; only the baseline is set"
+        state["research"].append(body["baseline"])
+        return {"baseline": body["baseline"], "features": {"runbooks": body["baseline"] in "DE"}}
+
+    monkeypatch.setattr(lab, "api", api)
     lab.state = state
     return lab
 

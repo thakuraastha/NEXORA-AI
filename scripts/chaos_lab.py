@@ -12,6 +12,13 @@ no-egress NetworkPolicy, CPU and memory limits). Nothing is injected without --c
 approval for a disruptive run). One experiment run at a time (file lock shared with failure_matrix.py).
 SIGTERM, SIGHUP and Ctrl-C restore the baseline before exiting. Every wait is bounded.
 
+Research baselines (--baseline): E is the complete NEXORA (default); D is AI + RAG without the later evidence
+features; C is AI diagnosis without RAG; B is conventional automation (NEXORA self-healing disabled, only
+Kubernetes itself recovers). The script sets the baseline through PUT /api/research/baseline before the first
+experiment, records it in the report (and checks every healing run recorded the same one) and always restores E
+afterwards, also on an error, SIGTERM, SIGHUP or Ctrl-C. Baseline A (manual DevOps recovery) needs a human
+operator and is refused.
+
 Run where kubectl reaches the cluster and NEXORA_API reaches the backend (on the VM: the backend
 Service's cluster IP). NEXORA_TOKEN must be an operator token.
 """
@@ -35,7 +42,11 @@ HEALTH_PATH = "/health"  # the path chaos-shop serves for its probes (kubernetes
 PROBES = ("readinessProbe", "livenessProbe", "startupProbe")
 FAULT_ENV = ("MEMORY_MB", "PRICE", "DELAY_MS")  # variables only faults set; the baseline never carries them
 TERMINAL = {"awaiting_approval", "validation_failed", "needs_human", "failed", "healed", "redeploy_failed", "rejected",
-            "cleared", "superseded"}
+            "cleared", "superseded", "skipped_baseline"}
+BASELINES = ("B", "C", "D", "E")
+DEFAULT_BASELINE = "E"
+RECOVERY_WINDOW = 600  # seconds baseline B waits for Kubernetes alone to restore a correct, healthy app
+SETTLE_SECONDS = 30  # B: a fault that never shows is only called "no outage" after the rollout had time to start
 LOCK = os.environ.get("NEXORA_CHAOS_LOCK", "/var/lock/nexora-chaos.lock")
 RUN_DEADLINE = 900  # seconds a healing run may take to reach a terminal state
 
@@ -236,6 +247,7 @@ def experiment(kind, baseline, approve, detect_timeout):
     detail = api("GET", f"/api/healing/runs/{run['id']}")
     evidence = detail.get("evidence") or {}
     diagnosis = evidence.get("diagnosis") or {}
+    result["research_baseline"] = evidence.get("research_baseline")
     kind_expected, keywords = EXPECTED[kind]
     text = (diagnosis.get("summary", "") + " " + " ".join(diagnosis.get("possible_causes", []))).lower()
     planned = (detail.get("plan") or {}).get("kind")
@@ -263,6 +275,65 @@ def experiment(kind, baseline, approve, detect_timeout):
     return result
 
 
+def set_research_baseline(baseline):
+    """Switch NEXORA's research configuration and confirm the backend reports exactly that one."""
+    answer = api("PUT", "/api/research/baseline", {"baseline": baseline})
+    if answer.get("baseline") != baseline:
+        raise SystemExit(f"backend did not switch to research baseline {baseline}: {answer}")
+    return answer
+
+
+def restore_research_baseline():
+    """Always leave the backend on the complete NEXORA (E); never mask the error that brought us here."""
+    try:
+        set_research_baseline(DEFAULT_BASELINE)
+        return True
+    except BaseException as exc:  # noqa: BLE001 - also a second signal during the restore
+        print(json.dumps({"warning": "research baseline NOT restored to E; run PUT /api/research/baseline "
+                                     '{"baseline": "E"} by hand', "error": f"{type(exc).__name__}: {exc}"[:300]}),
+              file=sys.stderr, flush=True)
+        return False
+
+
+def kubernetes_only(kind, baseline, window):
+    """Baseline B: inject, approve nothing, and wait up to `window` seconds for Kubernetes alone (restarts,
+    rolling-update safety) to bring back a healthy rollout that answers the business request correctly.
+
+    recovered: True once healthy and correct again after an observed outage; False when still broken at the end
+    of the window; None when no outage was ever observed (Kubernetes' rolling update kept serving the old
+    release, so there was nothing to recover from; fault_manifested says so)."""
+    started = time.time()
+    inject(kind, baseline)
+    result = {"fault": kind, "injected_at": datetime.fromtimestamp(started, timezone.utc).isoformat(),
+              "research_baseline": "B"}
+    manifested, recovered, last = False, False, ""
+    while time.time() - started < window:
+        time.sleep(5)
+        correct, last = business_answer()
+        good = correct and healthy(5)
+        manifested = manifested or not good
+        if good and manifested:
+            recovered = True
+            break
+        if good and time.time() - started >= SETTLE_SECONDS:
+            recovered = None  # never broken: nothing to recover from
+            break
+    result.update(recovered=recovered, fault_manifested=manifested, recovery_window_s=window,
+                  business_answer_at_end=last,
+                  time_to_recover_s=round(time.time() - started) if recovered else None)
+    # NEXORA still records the detection, but must not have acted on it.
+    try:
+        runs = [r for r in api("GET", "/api/healing/runs") if r["namespace"] == NAMESPACE and r["deployment"] == NAME
+                and r["detected_at"] and stamp(r["detected_at"]) >= started - 5]
+    except Exception as exc:
+        runs, result["runs_error"] = [], f"{type(exc).__name__}: {exc}"[:200]
+    result.update(detected=bool(runs), run_statuses=sorted({r["status"] for r in runs}),
+                  nexora_acted=any(r["status"] != "skipped_baseline" for r in runs))
+    if runs:
+        result["time_to_detect_s"] = round(min(stamp(r["detected_at"]) for r in runs) - started)
+    return result
+
+
 def stats(values):
     values = sorted(v for v in values if v is not None)
     if not values:
@@ -274,6 +345,7 @@ def stats(values):
 
 
 def summarize(results, approve):
+    """approve: recovery times are meaningful (the operator approved, or baseline B measured Kubernetes alone)."""
     detected = [r for r in results if r.get("detected")]
     return {
         "experiments": len(results),
@@ -283,6 +355,8 @@ def summarize(results, approve):
         "metrics_in_evidence": sum((r.get("evidence_collected") or {}).get("metrics_measured", 0) > 0 for r in detected),
         "validated_in_isolation": sum(r.get("status_after_validation") == "awaiting_approval" for r in detected),
         "recovered": sum(bool(r.get("recovered")) for r in results),
+        # Baseline B only: the fault never broke the service (Kubernetes kept the old release serving).
+        "no_outage_observed": sum(r.get("fault_manifested") is False for r in results),
         "cleanup_verified": sum(bool(r.get("cleanup_verified")) for r in results),
         "time_to_detect_s": stats([r.get("time_to_detect_s") for r in detected]),
         "time_to_recover_s": stats([r.get("time_to_recover_s") for r in results if r.get("recovered")]) if approve else None,
@@ -303,14 +377,26 @@ def main(argv=None):
     parser.add_argument("--approve", action="store_true", help="act as the operator approving validated plans")
     parser.add_argument("--confirm", action="store_true", help="explicit approval to inject the faults")
     parser.add_argument("--detect-timeout", type=int, default=420)
-    parser.add_argument("--report", default=f"/var/lib/nexora/experiments/chaos-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json")
+    parser.add_argument("--baseline", default=DEFAULT_BASELINE, type=str.upper,
+                        help="research configuration: E complete NEXORA, D AI+RAG, C AI without RAG, B Kubernetes only")
+    parser.add_argument("--recovery-window", type=int, default=RECOVERY_WINDOW,
+                        help="baseline B: seconds to wait for the app to recover on its own")
+    parser.add_argument("--report", default=None, help="default: /var/lib/nexora/experiments/chaos-<baseline>-<time>.json")
     args = parser.parse_args(argv)
+    if args.baseline == "A":
+        raise SystemExit("baseline A (manual DevOps recovery) requires a human operator and cannot be automated; "
+                         "run it by hand and time it, or choose --baseline B, C, D or E")
+    if args.baseline not in BASELINES:
+        raise SystemExit(f"unknown baseline {args.baseline!r}; choose one of {', '.join(BASELINES)}")
+    if args.report is None:
+        args.report = f"/var/lib/nexora/experiments/chaos-{args.baseline}-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json"
     faults = args.faults.split(",")
     unknown = [f for f in faults if f not in EXPECTED]
     if unknown:
         raise SystemExit(f"unknown faults: {unknown}; known: {sorted(EXPECTED)}")
     if not args.confirm:
-        print(json.dumps({"plan": {"namespace": NAMESPACE, "deployment": NAME, "faults": faults, "repeat": args.repeat},
+        print(json.dumps({"plan": {"namespace": NAMESPACE, "deployment": NAME, "faults": faults, "repeat": args.repeat,
+                                   "baseline": args.baseline},
                           "injected": False, "reason": "dry run: pass --confirm to approve the injection"}))
         return 0
     lock = open(LOCK, "w")
@@ -323,22 +409,39 @@ def main(argv=None):
     problems = validate_environment()
     if problems:
         raise SystemExit("not the isolated lab: " + "; ".join(problems))
+    try:
+        research = set_research_baseline(args.baseline)
+        return run_lab(args, faults, research)
+    finally:
+        restore_research_baseline()
+
+
+def run_lab(args, faults, research):
     baseline = baseline_of(deployment()["spec"]["template"])
     set_template(baseline)
     correct, body = business_answer()
     if not healthy() or not correct:
         raise SystemExit(f"chaos-shop baseline is not healthy and correct ({body}); refusing to inject faults")
     report = {"environment": {"namespace": NAMESPACE, "deployment": NAME, "started_at": datetime.now(timezone.utc).isoformat(),
+                              "research_baseline": args.baseline, "research_features": research.get("features"),
                               "baseline": {"business_answer": body, "image": baseline["spec"]["containers"][0]["image"],
                                            "resources": baseline["spec"]["containers"][0].get("resources")}},
               "configuration": {"faults": faults, "repeat": args.repeat, "approve": args.approve,
-                                "detect_timeout_s": args.detect_timeout}, "results": []}
+                                "detect_timeout_s": args.detect_timeout, "research_baseline": args.baseline,
+                                "recovery_window_s": args.recovery_window if args.baseline == "B" else None},
+              "results": []}
     try:
         for round_ in range(args.repeat):
             for kind in faults:
                 outcome = {"fault": kind}
                 try:
-                    outcome = experiment(kind, baseline, args.approve, args.detect_timeout)
+                    if args.baseline == "B":
+                        outcome = kubernetes_only(kind, baseline, args.recovery_window)
+                    else:
+                        outcome = experiment(kind, baseline, args.approve, args.detect_timeout)
+                        if outcome.get("research_baseline") not in (None, args.baseline):
+                            outcome["error"] = (f"healing run used baseline {outcome['research_baseline']}, "
+                                                f"not {args.baseline}: result is not comparable")
                 except Interrupted:
                     outcome["error"] = "interrupted"
                     raise
@@ -352,7 +455,7 @@ def main(argv=None):
                     report["results"].append(outcome)
                     print(json.dumps(outcome), flush=True)
     finally:
-        report["summary"] = summarize(report["results"], args.approve)
+        report["summary"] = summarize(report["results"], args.approve or args.baseline == "B")
         report["environment"]["finished_at"] = datetime.now(timezone.utc).isoformat()
         write_report(args.report, report)
         print(json.dumps({"summary": report["summary"], "report": args.report}), flush=True)

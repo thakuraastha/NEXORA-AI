@@ -67,6 +67,18 @@ class Settings(BaseSettings):
     # Read-only credential used only by the watchdog to read GitHub Actions run results (CI/CD
     # reliability metrics, failed and stuck runs). Never used to write to GitHub.
     github_ci_read_token: str = ""
+    # Research comparison (spec baselines): E = complete NEXORA, D = AI + RAG, C = AI without RAG, B = conventional
+    # automation (Kubernetes only). This is only the default; the operator-set value stored in the database
+    # (PUT /api/research/baseline) wins and is read at the start of every healing run.
+    research_baseline: str = "E"
+
+    @field_validator("research_baseline")
+    @classmethod
+    def validate_baseline(cls, value):
+        value = value.strip().upper()
+        if value not in {"B", "C", "D", "E"}:
+            raise ValueError("RESEARCH_BASELINE must be one of B, C, D, E")
+        return value
 
     @field_validator("access_users_json")
     @classmethod

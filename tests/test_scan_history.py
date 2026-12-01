@@ -180,7 +180,7 @@ def test_existing_database_is_migrated_to_scan_history(tmp_path):
     assert {"ix_vulnerability_scans_image_digest", "ix_vulnerability_scans_scanned_at"} <= {i["name"] for i in inspector.get_indexes("vulnerability_scans")}
     assert {c.name for c in VulnerabilityScan.__table__.columns} == {c["name"] for c in inspector.get_columns("vulnerability_scans")}
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD == "0006_vulnerability_scans"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD == "0007_research_baseline"
         assert connection.execute(text("SELECT name FROM projects WHERE id = 3")).scalar() == "kept"
     with Session(engine) as db:
         when = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)

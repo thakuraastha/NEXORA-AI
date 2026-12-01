@@ -85,3 +85,26 @@ def reject(run_id: int, body: Decision, request: Request, db: Session = Depends(
         return healing_service.view(healing_service.reject(db, item, request.state.actor, body.reason))
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+class BaselineChoice(BaseModel):
+    baseline: str = Field(min_length=1, max_length=1)
+
+
+@router.get("/api/research/baseline", dependencies=[Depends(admin)])
+def research_baseline(db: Session = Depends(get_db)):
+    """The research configuration every new self-healing run uses (B, C, D or E)."""
+    from backend.services import research
+
+    return research.view(db)
+
+
+@router.put("/api/research/baseline", dependencies=[Depends(admin)])
+def set_research_baseline(body: BaselineChoice, request: Request, db: Session = Depends(get_db)):
+    """Operator-only: switch the research configuration at runtime; stored, so it survives a restart."""
+    from backend.services import research
+
+    try:
+        return research.set_baseline(db, body.baseline, request.state.actor)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
