@@ -1,0 +1,123 @@
+# Blue-green delivery for a second lab app in the same namespace (apply after canary.yaml, which owns the
+# namespace, quota, NetworkPolicy, shop code and the canary-health AnalysisTemplate reused here).
+# A new version starts as a full preview ReplicaSet behind bluegreen-shop-preview while every user request
+# still goes to bluegreen-shop-active. The pre-promotion analysis judges the preview pods; if it fails the
+# rollout aborts (NexoraRolloutAborted -> NEXORA incident) and the active Service never changes. If it
+# passes, the rollout waits for a human promote (autoPromotionEnabled: false;
+# scripts/progressive_delivery.py --promote bluegreen-shop), which switches the active Service in one step.
+# VALIDATION_IMAGE is replaced at deploy time by the validation image digest.
+apiVersion: v1
+kind: Service
+metadata: {name: bluegreen-shop-active, namespace: nexora-delivery, labels: {app: bluegreen-shop}}
+spec:
+  # Argo Rollouts adds the active version's rollouts-pod-template-hash to this selector.
+  selector: {app: bluegreen-shop}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: bluegreen-shop-preview, namespace: nexora-delivery, labels: {app: bluegreen-shop}}
+spec:
+  # Argo Rollouts adds the preview (new) version's rollouts-pod-template-hash to this selector.
+  selector: {app: bluegreen-shop}
+  ports: [{name: http, port: 8000, targetPort: http}]
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata: {name: bluegreen-shop, namespace: nexora-delivery}
+spec:
+  replicas: 2
+  revisionHistoryLimit: 4
+  selector:
+    matchLabels: {app: bluegreen-shop}
+  strategy:
+    blueGreen:
+      activeService: bluegreen-shop-active
+      previewService: bluegreen-shop-preview
+      autoPromotionEnabled: false
+      # The previous version stays scaled up briefly after the switch, for an instant manual rollback.
+      scaleDownDelaySeconds: 30
+      prePromotionAnalysis:
+        templates: [{templateName: canary-health}]
+        args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
+  template:
+    metadata:
+      labels: {app: bluegreen-shop}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: app
+        image: VALIDATION_IMAGE
+        imagePullPolicy: IfNotPresent
+        command: [python, -m, uvicorn, shop:app, --app-dir, /code, --host, 0.0.0.0, --port, '8000', --no-access-log]
+        env:
+        - {name: VERSION, value: v1}
+        - {name: FAIL_RATE, value: '0'}
+        - {name: DELAY_MS, value: '0'}
+        ports: [{name: http, containerPort: 8000}]
+        readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 3}
+        resources:
+          requests: {cpu: 50m, memory: 64Mi}
+          limits: {cpu: 200m, memory: 128Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: code
+        configMap: {name: canary-shop-code}
+      - name: tmp
+        emptyDir: {sizeLimit: 32Mi}
+---
+# Traffic to both Services: the active version keeps serving users while the preview gets enough
+# requests for its analysis to judge.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: bluegreen-traffic, namespace: nexora-delivery}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: bluegreen-traffic}
+  template:
+    metadata:
+      labels: {app: bluegreen-traffic}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: traffic
+        image: VALIDATION_IMAGE
+        imagePullPolicy: IfNotPresent
+        command: [python, /code/traffic.py]
+        env:
+        - {name: TARGETS, value: 'http://bluegreen-shop-active:8000/ http://bluegreen-shop-preview:8000/'}
+        resources:
+          requests: {cpu: 20m, memory: 32Mi}
+          limits: {cpu: 200m, memory: 64Mi}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        volumeMounts:
+        - {name: code, mountPath: /code, readOnly: true}
+      volumes:
+      - name: code
+        configMap: {name: canary-shop-code}
+---
+# Per-pod scrape with the Rollouts pod-template hash, so active and preview metrics are separable.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: bluegreen-shop
+  namespace: nexora-delivery
+  labels: {release: nexora-monitoring}
+spec:
+  selector:
+    matchLabels: {app: bluegreen-shop}
+  podTargetLabels: [rollouts-pod-template-hash]
+  podMetricsEndpoints:
+  - {port: http, path: /metrics, interval: 10s}

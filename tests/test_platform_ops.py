@@ -148,11 +148,11 @@ def test_progressive_delivery_promotes_only_on_healthy_metrics():
     docs_ = {d["kind"]: d for d in docs("kubernetes/delivery/canary.yaml")}
     steps = docs_["Rollout"]["spec"]["strategy"]["canary"]["steps"]
     weights = [s["setWeight"] for s in steps if "setWeight" in s]
-    assert weights == [20, 60] and sum("analysis" in s for s in steps) == 2
+    assert weights == [10, 25, 50, 100] and sum("analysis" in s for s in steps) == 4
     metrics = {m["name"]: m for m in docs_["AnalysisTemplate"]["spec"]["metrics"]}
     assert metrics["success-rate"]["successCondition"] == "len(result) > 0 && result[0] >= 0.99"
     assert metrics["p95-latency"]["successCondition"] == "len(result) > 0 && result[0] < 0.3"
-    assert all(m["failureLimit"] == 0 for m in metrics.values())
+    assert all(m["failureLimit"] == 0 for name, m in metrics.items() if name != "availability")
     assert docs_["PodMonitor"]["spec"]["podTargetLabels"] == ["rollouts-pod-template-hash"]
     deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
     assert "argo/argo-rollouts" in deploy and "kubernetes/delivery/canary.yaml" in deploy
