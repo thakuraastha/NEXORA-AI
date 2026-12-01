@@ -60,7 +60,7 @@ def test_admission_policies_cover_every_workload_kind_and_have_negative_controls
     fixtures = {p.stem for p in (ROOT / "kubernetes/security/tests").glob("violates-*.yaml")}
     assert len(fixtures) >= 9
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-    assert "scripts/ci/policy_check.py" in workflow and " config --skip-version-check --severity HIGH,CRITICAL --exit-code 1" in workflow
+    assert "scripts/ci/policy_check.py" in workflow and ' config --skip-version-check --severity "$TRIVY_SEVERITY" --exit-code 1' in workflow
     deploy = (ROOT / "deploy/gcp/deploy_on_vm.sh").read_text()
     assert deploy.index("kyverno-policies.yaml") < deploy.index("kubernetes/platform/platform.yaml")
 

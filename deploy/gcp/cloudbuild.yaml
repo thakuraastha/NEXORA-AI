@@ -46,13 +46,14 @@ steps:
   - |
     [ ! -f /workspace/superseded ] || { echo 'Superseded by a newer deployable main commit; skipping'; exit 0; }
     mkdir -p /workspace/.ci-evidence /workspace/.trivy
+    set -a; . /workspace/security-policy.env; set +a
     for name in platform validation; do
       code=0
       docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
         -v /workspace/.trivy:/root/.cache/trivy -v /workspace/.ci-evidence:/evidence \
         aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
         image --format json --output /evidence/cloud-$$name-trivy.json \
-        --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed \
+        --exit-code 1 --severity $$TRIVY_SEVERITY --ignore-unfixed \
         ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$COMMIT_SHA || code=$$?
       cat /workspace/.ci-evidence/cloud-$$name-trivy.json || true
       printf '{"step":"scan-built-images","image":"%s","exit_code":%s,"attempts":1}\n' "$$name" "$$code"

@@ -45,6 +45,8 @@ def integration(name: str):
     if name == "nagios":
         # Do not mistake Prometheus or a filename for a functioning Nagios server.
         return {"status": "Not configured", "detail": "No Nagios integration is configured in this backend. Prometheus and Blackbox checks remain available in Monitoring."}
+    # The deployed admission policy is a Kyverno ValidatingPolicy (policies.kyverno.io/v1), not a legacy
+    # ClusterPolicy: reading clusterpolicies always returned an empty "Connected" list.
     resources = {"rollouts": ("argoproj.io", "v1alpha1", "nexora-delivery", "rollouts"),
                  "policies": ("policies.kyverno.io", "v1", None, "validatingpolicies")}
     if name not in resources:
@@ -62,10 +64,35 @@ def integration(name: str):
         items = [{"kind": r.get("kind"), "api_version": r.get("apiVersion"), "name": r.get("metadata", {}).get("name"), "namespace": r.get("metadata", {}).get("namespace"),
                   "generation": r.get("metadata", {}).get("generation"), "spec": r.get("spec", {}),
                   "status": r.get("status", {})} for r in result.get("items", [])]
-        return {"status": "Connected", "items": items, "observed_at": datetime.now(timezone.utc).isoformat(),
-                "detail": "Read-only observation. Resource ownership and existing operator approval are preserved."}
+        value = {"status": "Connected", "items": items, "observed_at": datetime.now(timezone.utc).isoformat(),
+                 "detail": "Read-only observation. Resource ownership and existing operator approval are preserved."}
+        if name == "policies":
+            value["reports"] = policy_reports(api)
+        return value
     except Exception as exc:
         code = getattr(exc, "status", None)
         return {"status": "Not configured" if code == 404 else "Unavailable", "items": [],
                 "detail": "Kubernetes integration could not be read", "http_status": code,
                 "error_type": type(exc).__name__}
+
+
+def policy_reports(api):
+    """Kyverno background-scan results (wgpolicyk8s.io PolicyReports) for existing resources: totals per
+    result and every non-passing result. Admission already denies new violations; this shows what exists."""
+    totals, violations = {"pass": 0, "fail": 0, "warn": 0, "error": 0, "skip": 0}, []
+    try:
+        reports = api.list_cluster_custom_object("wgpolicyk8s.io", "v1alpha2", "policyreports", _request_timeout=8)
+    except Exception as exc:
+        return {"status": "Unavailable", "error_type": type(exc).__name__, "totals": None, "violations": []}
+    for report in reports.get("items", []):
+        scope = report.get("scope") or {}
+        for result in report.get("results") or []:
+            outcome = result.get("result", "skip")
+            totals[outcome] = totals.get(outcome, 0) + 1
+            if outcome in {"fail", "warn", "error"}:
+                violations.append({"result": outcome, "policy": result.get("policy"), "rule": result.get("rule"),
+                                   "severity": result.get("severity"), "namespace": report["metadata"].get("namespace"),
+                                   "resource": f"{scope.get('kind', '?')}/{scope.get('name', '?')}",
+                                   "message": (result.get("message") or "")[:300]})
+    return {"status": "Connected", "reports": len(reports.get("items", [])), "totals": totals,
+            "violations": violations[:200]}

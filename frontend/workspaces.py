@@ -97,6 +97,20 @@ def integrations(name, title):
                 st.code(file['source'], language='hcl', height=300)
         if value.get('http_status'):
             st.caption('Kubernetes HTTP status: ' + str(value['http_status']))
+        reports = value.get('reports')
+        if reports:
+            st.subheader('Policy results for existing resources')
+            if reports.get('totals') is None:
+                st.warning('Policy reports unavailable: ' + reports.get('error_type', 'unknown error'))
+            else:
+                cols = st.columns(4)
+                for col, key in zip(cols, ['pass', 'fail', 'warn', 'error']):
+                    col.metric(key.capitalize(), reports['totals'].get(key, 0))
+                st.caption(f"{reports.get('reports', 0)} reports from Kyverno background scanning.")
+                if reports.get('violations'):
+                    st.dataframe(reports['violations'], hide_index=True)
+                else:
+                    st.success('No failing, warning or error results.')
     if name == 'rollouts':
         st.caption("The existing Argo Rollouts controller owns its canary resources. NEXORA's application release controller retains ownership of application Deployments; this page does not transfer ownership or promote a canary.")
     if name == 'policies':

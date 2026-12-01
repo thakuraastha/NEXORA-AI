@@ -1,0 +1,6 @@
+# Changes to security gates and exceptions need the repository owner's review.
+.trivyignore.yaml @thakuraastha
+.gitleaksignore @thakuraastha
+security-policy.env @thakuraastha
+kubernetes/security/ @thakuraastha
+scripts/ci/exceptions_check.py @thakuraastha
