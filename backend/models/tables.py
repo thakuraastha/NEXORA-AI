@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import ForeignKey, JSON, String, Text, Index, text
+from sqlalchemy import ForeignKey, JSON, String, Text, Index, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.core.database import Base
 
@@ -169,6 +169,26 @@ class Heartbeat(Base):
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     deadline_seconds: Mapped[int] = mapped_column(default=600)
     last_seen: Mapped[datetime] = mapped_column(default=now)
+
+
+class VulnerabilityScan(Base):
+    """Summary of one image vulnerability scan (counts by severity and the top finding IDs).
+
+    Bounded history: only the most recently recorded scans are kept (see services.scan_history).
+    """
+
+    __tablename__ = "vulnerability_scans"
+    __table_args__ = (UniqueConstraint("image_digest", "scanned_at", name="uq_vulnerability_scans_image_digest_scanned_at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    image: Mapped[str] = mapped_column(String(300))
+    image_digest: Mapped[str] = mapped_column(String(71), index=True)
+    source: Mapped[str] = mapped_column(String(32))
+    scanner: Mapped[str] = mapped_column(String(64), default="")
+    scanned_at: Mapped[datetime] = mapped_column(index=True)
+    counts_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    top_findings_json: Mapped[list] = mapped_column(JSON, default=list)
+    recorded_by: Mapped[str] = mapped_column(String(64), default="")
+    received_at: Mapped[datetime] = mapped_column(default=now)
 
 
 class RollbackEvent(Base):

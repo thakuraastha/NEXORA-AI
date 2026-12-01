@@ -74,6 +74,29 @@ def security(vulnerabilities=False):
     elif rows == []:
         st.info("No CI security runs are recorded.")
     st.caption("CVE severity, fixed versions and image digests are available in the actual Trivy JSON artifacts. Unretrieved findings are not shown as zero vulnerabilities.")
+    scan_history()
+
+
+def scan_history():
+    st.subheader("CVE history")
+    if not authorized():
+        st.info("Enter a workspace token to read recorded vulnerability scan summaries.")
+        return
+    scans = evidence("/api/security/scans?limit=200", "security.scans", "Refresh CVE history")
+    if scans == []:
+        st.info("No vulnerability scan summaries are recorded. Builds keep the full Trivy reports and CycloneDX SBOMs as evidence; this history holds only summaries recorded through the API.")
+    if not scans:
+        return
+    severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
+    image = st.selectbox("Scanned image", sorted({s['image'] for s in scans}), key="security.scan_image")
+    rows = [s for s in scans if s['image'] == image]
+    import pandas as pd
+    trend = pd.DataFrame([{"scanned_at": pd.to_datetime(s['scanned_at']), **{k: s['counts'].get(k, 0) for k in severities}} for s in rows])
+    st.line_chart(trend.sort_values("scanned_at").set_index("scanned_at"))
+    st.dataframe([{"scanned_at": s['scanned_at'], "image_digest": s['image_digest'], "source": s['source'],
+                   **{k: s['counts'].get(k, 0) for k in severities},
+                   "top_findings": ", ".join(f['id'] for f in s['top_findings'])} for s in rows], hide_index=True, width="stretch")
+    st.caption(f"{len(scans)} recorded scans shown, newest first. Only the latest 200 scan summaries are kept; counts follow each scan's own severity threshold and unfixed-vulnerability filter.")
 
 
 def integrations(name, title):

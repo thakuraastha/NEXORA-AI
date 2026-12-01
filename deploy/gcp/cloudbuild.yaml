@@ -57,6 +57,18 @@ steps:
         ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/$$name:$COMMIT_SHA || code=$$?
       cat /workspace/.ci-evidence/cloud-$$name-trivy.json || true
       printf '{"step":"scan-built-images","image":"%s","exit_code":%s,"attempts":1}\n' "$$name" "$$code"
+      # CycloneDX SBOM of this exact scanned image, converted from the scan's own report by the same
+      # pinned Trivy (offline; every package is listed by default). A build keeps no files without a
+      # bucket, so the SBOM is written next to the scan report and kept in this build's log.
+      if [ -f /workspace/.ci-evidence/cloud-$$name-trivy.json ]; then
+        docker run --rm -v /workspace/.ci-evidence:/evidence \
+          aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
+          convert --format cyclonedx --output /evidence/cloud-$$name-sbom.cdx.json /evidence/cloud-$$name-trivy.json
+        cat /workspace/.ci-evidence/cloud-$$name-sbom.cdx.json
+      fi
+      # CVE history plug-in point: scripts/ci/trivy_summary.py turns the scan report into the body that
+      # POST /api/security/scans records. Posting it from here needs an operator credential that this
+      # build does not hold, so it is deliberately not wired; add it only with a scoped Secret Manager token.
       test "$$code" = 0
     done
   waitFor: [platform, validation]
