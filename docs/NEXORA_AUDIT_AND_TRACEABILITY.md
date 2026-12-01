@@ -1,0 +1,359 @@
+# NEXORA — Project Audit, Gap Analysis and Requirement Traceability
+
+Audit date: 1 December 2026 (UTC). Code audited: `main` at `c22ffc8` (deployed to the Google Cloud VM, image
+`sha256:1c9370d2…`), plus open PR #13. Live evidence was collected on the deployed system (VM `nexora-vm`,
+c3-standard-8, K3s, asia-south1-b).
+
+Statuses follow the specification:
+
+- **VERIFIED AND PASSING**: executed live or in CI, and the output was checked against the expected behaviour.
+- **VERIFIED AND FAILING**: executed, and the output was wrong.
+- **IMPLEMENTED BUT UNVERIFIED**: code and unit tests exist, but there is no live execution evidence yet.
+- **PARTIALLY IMPLEMENTED**, **NOT IMPLEMENTED**, **BLOCKED** (needs an approval or a resource).
+
+Unit tests with mocks count as automated tests, not as production evidence. Nothing below is estimated.
+
+## 1. Method
+
+1. Three independent read-only code audits checked every requirement against the code paths that actually run, not against the documentation:
+   - CI/CD and DevSecOps;
+   - self-healing, incident memory and observability;
+   - GitOps, progressive delivery, Terraform, chaos, UI and research.
+2. Live failure injection ran on the deployed cluster: `scripts/failure_matrix.py`, `scripts/chaos_lab.py`, `scripts/progressive_delivery.py`, a controlled CI failure, and an Argo CD drift test.
+3. Resource measurements: `kubectl top`, `free`, `df`, `du` and `crictl` on the VM, and the size of the Artifact Registry repository.
+
+## 2. Audit classification of existing features
+
+| Classification | Features |
+|---|---|
+| Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
+| Functional but needs improvement | Self-healing evidence (no Prometheus metrics, no business-check answer, no change history); diagnosis accuracy for functional failures; incident schema (missing SHA, digest, severity, category, duration); canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; chaos lab (no report file, no signal handling, missing fault types); correlation IDs (not end-to-end); security dashboard (AST findings only) |
+| Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
+| Implemented but failing | Live self-healing verification in `nexora-chaos`: missing `services/proxy` permission (fixed in PR #13, re-run pending). Policies page queries the wrong Kyverno CRD and is always empty. Canary script does not record traffic weights |
+| Missing | SBOM; staging environment; blue-green; security-exception expiry; configurable severity thresholds; Artifact Registry cleanup policy; CPU-throttling, invalid-env and latency chaos faults; placeholder-output detection; incident retention policy; metadata filtering; Baselines A–E |
+| Redundant or conflicting | `kubernetes/platform/cloudbuild.yaml` (unreferenced, unpinned); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
+
+## 3. Gap analysis and implementation order
+
+The order follows the specification's priorities: correctness, stability, CI/CD, security, infrastructure, observability, recovery, research, efficiency.
+
+| # | Gap | Why it matters | Plan | Needs your approval? |
+|---|---|---|---|---|
+| G1 | Self-healing could not verify a recovered app (RBAC) | Correct rollbacks were reported as failed | PR #13 (open) | Merge |
+| G2 | Cached images never removed on the node (55 GB) | Disk grew 7 GB in a day | PR #13 (open) | Merge |
+| G3 | Healing evidence has no metrics, business-check answer or change history; wrong-output diagnosed as "readiness probe" | Evidence-grounded RCA is a core requirement | Next PR: Prometheus evidence, business-check result, revision diff, new signatures (functional mismatch, CPU throttling, invalid env, DB connectivity) | Merge |
+| G4 | Incident record lacks severity, category, SHA, digest, deployment version, metrics, recovery duration, lessons learned; no retention; no metadata filter | Spec 11 field list | Migration 0005 plus retention and filter | Merge |
+| G5 | No SBOM; exceptions have no expiry; thresholds hardcoded; Policies page broken; security dashboard has no CVE data | Spec 7 | Trivy CycloneDX SBOM in Cloud Build and CI, `expired_at` enforced in CI, one threshold file, CRD fix, dashboard from stored scan results | Merge |
+| G6 | Chaos lab: no report file, no SIGTERM cleanup, no overlap lock, missing CPU / env / latency / probe / drift faults | Spec 12 protocol and safety | Extend `lab.yaml` modes and `chaos_lab.py` | Merge; disruptive runs are approval-gated |
+| G7 | Canary 20/60 → 10/25/50/100; blue-green; availability and resource analysis; promotion approval; abort → incident | Spec 9 | Extend `canary.yaml`, add a blue-green Rollout, abort alert | Merge |
+| G8 | Artifact Registry has no cleanup policy (11.9 GB and growing) | Spends free-trial credit | Terraform `cleanup_policies`, dry run first | **Yes — Terraform apply** |
+| G9 | Platform deploys on every `main` push with no human gate; no staging | Spec 3.3 and 3.4 approval | Cloud Build trigger approval (free) and namespace-based staging on the same VM | **Yes — infrastructure change** |
+| G10 | Terraform plan not in CI | Spec 10 | Needs a GCP credential in GitHub (Workload Identity Federation, free) | **Yes — new identity pool** |
+| G11 | No NEXORA Helm chart; GitOps cannot sync or roll back through Git | Spec 8 | Chart for the platform, Argo CD manual sync with approval, Git-revision rollback | Merge |
+| G12 | Baselines A–E not run; no median or percentiles | Spec 16 | Repeated trials on the chaos lab; about 2–3 VM hours per baseline | Run time on the VM |
+| G13 | Correlation IDs not end-to-end; logs not JSON | Spec 15 | Accept incoming IDs, frontend sends one, JSON log formatter | Merge |
+| G14 | Platform backend uses `Recreate`, so every deploy has downtime | Spec 3.4 rolling updates | Inherent to SQLite on a ReadWriteOnce volume; documented as a limitation unless the database moves | Design decision |
+| G15 | Stale and duplicate items | Maintainability | Remove `kubernetes/platform/cloudbuild.yaml`, merge the duplicate page | Merge |
+
+## 4. Live evidence log (deployed system)
+
+| When (UTC) | Scenario | Measured result |
+|---|---|---|
+| 30 Nov | Argo CD drift (manual edit of a managed ResourceQuota) | OutOfSync immediately; `NexoraConfigDrift` fired at 351 s; revert Synced in 1 s |
+| 30 Nov (f2e88e2) | Chaos: OOM | Detected 85 s, `increase_memory`, healed 297 s (correct) |
+| 30 Nov (f2e88e2) | Chaos: crash, bad image | Not detected (orphan-run bug); fixed in PR #8; re-run pending after PR #13 |
+| 30 Nov (25b86af) | Duplicate alerts | 1 created, 0 duplicates, 1 refreshed, 1 resolved |
+| 30 Nov (25b86af) | Failed heartbeat | Escalated to an incident in 35 s; cleared 60 s after recovery |
+| 30 Nov (25b86af) | Ollama unavailable (NetworkPolicy) | Detected 45 s; circuit open at 120 s; deterministic diagnosis "confirmed", correct, 0.1 s; cleared 180 s |
+| 30 Nov (25b86af) | Stalled generation | Watchdog did not cancel within 180 s; the worker restart sweep marked the job interrupted. Watchdog path unit-tested only → **VERIFIED AND FAILING (live)** |
+| 30 Nov | Real alert to incident | MTTD 233 s |
+| 30 Nov | Deploy gate | Refused CI-failed SHA `143eb6c`; superseded-build skip observed 4 times |
+| 30 Nov | Terraform | 42 resources imported; second plan "No changes" |
+| 1 Dec 00:00 (c22ffc8) | HTTP 503 | Detected 200 s (`NexoraHealingUnavailable`); plan `rollback` (correct); isolated validation passed; after approval `redeploy_failed` because `functional_health` and `functional_output` were Forbidden (RBAC, G1) |
+| 1 Dec 00:00 (c22ffc8) | Wrong output despite HTTP 200 | Detected 130 s (`NexoraLabAppIncorrect`); plan `rollback` (correct); same RBAC failure; AI diagnosis "readiness probe failures" was **incorrect** (G3) |
+| 1 Dec 00:03–00:23 | Failed CI/CD execution (controlled failing test on a throwaway branch) | CI failed 00:08:38; NEXORA `ci_failed` incident ≤ 302 s after CI finished; fix pushed 00:15:44, CI green 00:21:44, incident cleared ≤ 99 s later (60 s probe granularity); branch deleted |
+| 1 Dec 00:30 | Canary, healthy release | Promoted in 173 s; success rate 1.0, p95 9.5 ms at every analysis |
+| 1 Dec 00:33 | Canary, 30% error release | Aborted in 46 s (success rate 0.686 < 0.99); stable kept serving. Traffic weights not recorded by the script |
+| 30 Nov 20:00 | Nightly backup | `"backup":"verified"` (SQLite and Chroma to GCS, re-downloaded, SQLite restore-tested) |
+| 1 Dec | Image retention (dry run) | 12 unreferenced NEXORA images found; all 12 rollback targets kept |
+
+## 5. Resource utilization and cost
+
+Snapshots (`kubectl top`; single samples, not averages):
+
+| Measure | Before Feature 8 (30 Nov 22:06) | After Feature 8 (1 Dec 00:21) |
+|---|---|---|
+| Node CPU | 288m (3%) | 276m (3%) |
+| Node memory | 11820 Mi (36%) | 12308 Mi (38%) |
+| VM memory used / total | 10734 / 32087 MiB | 11492 / 32087 MiB |
+| Disk used / total | 56729 / 98122 MiB | 63731 / 98122 MiB (cached images, G2) |
+| `monitoring` | 31m, 1439 Mi | 38m, 1416 Mi |
+| `kyverno` | 11m, 453 Mi | 13m, 367 Mi |
+| `argocd` | 7m, 224 Mi | 7m, 237 Mi |
+| `argo-rollouts` | 2m, 25 Mi | 2m, 29 Mi |
+| `nexora` (incl. Ollama) | 8m, 6094 Mi | 8m, 6352 Mi |
+| `nexora-delivery` | 42m, 185 Mi | 45m, 184 Mi |
+| `nexora-chaos` | 2m, 32 Mi | 2m, 33 Mi |
+| `kube-system` | 10m, 210 Mi | 12m, 152 Mi |
+| journald | — | 60.7 MB (cap 500 MB) |
+
+The chaos lab was running during the "before" sample. Memory differences inside a few hundred MiB are within the variation of Ollama's model cache.
+
+**Cost impact:**
+- Features 1–8 added no billable cloud resources. Every controller runs on the existing VM, and Terraform shows no new paid resource.
+- Two items consume free-trial credit and grow with use:
+  - Artifact Registry storage: 11.9 GB, about 0.9 GB per release, no cleanup policy (G8);
+  - the backup bucket (30-day lifecycle rule).
+- Logs ship to Cloud Logging with 30-day retention.
+- A budget alert resource exists in Terraform (`nexora-credit-burn`).
+
+## 6. Requirement traceability matrix
+
+Columns:
+- **Status**: the status from the legend at the top of this document.
+- **Implementation**: source files and API endpoints.
+- **Tests**: automated tests.
+- **Evidence**: observed output, where something was observed.
+
+Expected output is the requirement itself.
+
+### 3.1 Software development
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| SD-1 | AI writes functional app code | IMPLEMENTED BUT UNVERIFIED (this audit) | `backend/services/generator_service.py`, `POST /api/generate` | `test_generator.py`, `test_workflow.py` | Earlier sessions generated apps and ran them; not re-run in this audit |
+| SD-2 | Validate generated code before accepting | IMPLEMENTED BUT UNVERIFIED | `api/projects.py:44-60` (AST, Ruff, Bandit), `artifact_validation.py` (isolated K8s Job: pytest, HTTP, examples) | `test_ast.py`, `test_workflow.py` | Integration-marked runtime tests are never run in CI |
+| SD-3 | Updates and feature modifications | PARTIALLY IMPLEMENTED | `diagnostics.py:73-93`, `repositories.py:411-456` | `test_repository_developer_flow.py` | No "add a feature to an existing project"; repo suggestions only get `compile()` |
+| SD-4 | Version-controlled source | IMPLEMENTED BUT UNVERIFIED | `github_service.py:148-209` (branch, commit, PR on the exact approved hash) | `test_github.py` | — |
+| SD-5 | Generate unit and integration tests | IMPLEMENTED BUT UNVERIFIED | `generator_service.py:85-152` (deterministic tests from acceptance checks) | `test_web_generation.py` | Template-based, not AI-authored |
+| SD-6 | Detect placeholder / hardcoded / incomplete output | NOT IMPLEMENTED | Prompt text only | — | Indirectly caught by the contract checks |
+| SD-7 | Output satisfies the user's requirements | IMPLEMENTED BUT UNVERIFIED | Route scope, static contract, runtime examples | `test_ci_smoke.py` | — |
+
+### 3.2 Continuous integration
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| CI-1 | Trigger on every push and PR | VERIFIED AND PASSING | `.github/workflows/ci.yml` | `test_ci_runs_on_every_commit…` | Throwaway branch push triggered run 46542017054 |
+| CI-2 | Syntax and AST structural analysis | VERIFIED AND PASSING | `scripts/ast_check.py` | `test_ast_gate_still_rejects_dynamic_execution` | Runs on every CI run |
+| CI-3 | Lint and static analysis | VERIFIED AND PASSING | `ruff check .`, Bandit | CI | Bandit blocks HIGH only |
+| CI-4 | Security checks | VERIFIED AND PASSING | Trivy config and image, Gitleaks, Kyverno CLI | `test_cloud_build_and_publish_require_all_security_gates` | — |
+| CI-5 | Reproducible pinned dependencies | VERIFIED AND PASSING | `--require-hashes`; images and actions pinned by digest | `test_ci_audit.py` | — |
+| CI-6 | Unit and integration tests | PARTIALLY IMPLEMENTED | `pytest -m 'not integration'` | — | `test_integration.py`, `test_artifact_runtime.py` never run in a pipeline |
+| CI-7 | Build application and container images | VERIFIED AND PASSING (demo app) / PARTIALLY IMPLEMENTED (platform) | `ci.yml:87-107`, `verify_containers.sh` | `test_ci_smoke.py` | Platform images are built and scanned but not health-tested in CI |
+| CI-8 | Structured test and build reports | PARTIALLY IMPLEMENTED | JUnit, `events.jsonl`, scan JSON as `ci-evidence-*` artifacts | `test_failed_command_is_not_retried…` | No reporter or annotations; 7-day retention |
+| CI-9 | Failed or insecure builds blocked | VERIFIED AND PASSING | `publish` needs all jobs; `github_gate.py` | `test_ci_audit.py` | Gate refused `143eb6c` |
+| CI-10 | Build tied to exact commit SHA | VERIFIED AND PASSING | `github_gate.py`, SHA tags | `test_cloud_ci_gate_rejects_wrong_provenance` | — |
+| CI-11 | Immutable traceable artifacts | PARTIALLY IMPLEMENTED | Artifact Registry digest at push | — | GHCR referenced by tag; the platform image is a Cloud Build rebuild, not the CI bytes |
+
+### 3.3 Continuous delivery
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| CD-1 | Package and build production images | VERIFIED AND PASSING | `deploy/gcp/cloudbuild.yaml` | `test_ci_audit.py` | Deploy of c22ffc8 succeeded |
+| CD-2 | Scan images for vulnerabilities | VERIFIED AND PASSING | Trivy HIGH, CRITICAL, `--ignore-unfixed`, before push | same | Unfixed CVEs never block |
+| CD-3 | Immutable digests | VERIFIED AND PASSING (platform) / PARTIALLY IMPLEMENTED (app) | `deploy_on_vm.sh:10-12`, `verify_rollout.py` | `test_live_digest_and_http_are_both_required` | App delivery uses the SHA tag |
+| CD-4 | SBOM | NOT IMPLEMENTED | — | — | G5 |
+| CD-5 | Publish to the existing registry | VERIFIED AND PASSING | Artifact Registry and GHCR | `test_publish_retries_only_the_registry_read_after_write` | No signing |
+| CD-6 | Generate and validate manifests | VERIFIED AND PASSING | Kyverno CLI with negative fixtures, `trivy config` | `test_admission_policies_cover_every_workload_kind…` | No schema check (kubeconform) |
+| CD-7 | Staging and production configurations | NOT IMPLEMENTED | — | — | G9 |
+| CD-8 | Release approval gate | PARTIALLY IMPLEMENTED | App: `deployments.py:111-189`; platform: none | `test_delivery.py` | G9 |
+| CD-9 | Release history and traceability | PARTIALLY IMPLEMENTED | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history` | `test_delivery.py` | Platform results only in Cloud Build logs |
+
+### 3.4 Continuous deployment and release management
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| DEP-1 | Deploy after required approvals | PARTIALLY IMPLEMENTED | App yes; platform auto on `main` | `test_delivery.py` | G9 |
+| DEP-2 | Deploy immutable digests | VERIFIED AND PASSING (platform) | `deploy_on_vm.sh` | `test_ci_audit.py` | — |
+| DEP-3 | Infrastructure, permission and resource preflight | IMPLEMENTED BUT UNVERIFIED (app) / PARTIALLY IMPLEMENTED (platform) | `preflight_service.py`; VM RUNNING check | `test_failed_preflight_never_starts_release` | — |
+| DEP-4 | Prevent concurrent deployments | VERIFIED AND PASSING | Lease `platform_lease.py` plus flock | `test_live_lease_refuses_before_any_cluster_change` | Lease acquired and released in the c22ffc8 deploy |
+| DEP-5 | Readiness and liveness checks | VERIFIED AND PASSING | `platform.yaml` probes | `test_platform_ops.py` | Frontend has readiness only |
+| DEP-6 | Health and functional correctness after deploy | VERIFIED AND PASSING | `verify_rollout.py` → `/api/selftest` (4 checks) | `test_live_digest_and_http_are_both_required` | Self-test is shallow |
+| DEP-7 | Rolling updates | PARTIALLY IMPLEMENTED | App RollingUpdate; platform backend `Recreate` | — | G14 |
+| DEP-8 | Progressive deployment | VERIFIED AND PASSING (lab app) | Argo Rollouts canary | `test_progressive_delivery_promotes_only_on_healthy_metrics` | Not used for the platform |
+| DEP-9 | Detect unsuccessful deployments | VERIFIED AND PASSING | `deploy_on_vm.sh` `on_exit` | `test_failed_rollout_restores_templates…` | — |
+| DEP-10 | Restore the last verified healthy release | PARTIALLY IMPLEMENTED | Platform restores the *previous* template; lab healing restores the verified revision after PR #13 | `test_rollback_targets_the_last_verified_release…` | The verified-revision annotation was never written live (G1) |
+| DEP-11 | Record deployment outcomes | PARTIALLY IMPLEMENTED | App DB; platform logs | — | G9 |
+
+### 3.5 Operations and SRE
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| OPS-1 | Monitor CPU, memory, storage, network | VERIFIED AND PASSING | node-exporter, cAdvisor, operations dashboard | `test_operations_dashboard_*` | No CPU or network alerts |
+| OPS-2 | Response time and error rate | VERIFIED AND PASSING | `nexora_http_*`, alerts HighLatency and HighErrorRate | `test_monitoring_*` | — |
+| OPS-3 | Collect and analyze application logs | VERIFIED AND PASSING | Fluent Bit → Cloud Logging (30 d); diagnosis reads pod logs | `test_platform_ops.py` | `nexora-chaos` logs not shipped |
+| OPS-4 | Collect Kubernetes events | VERIFIED AND PASSING | Healing evidence and failure-matrix output include events | `test_self_healing.py` | No event watcher feeds correlation |
+| OPS-5 | Meaningful alerts | VERIFIED AND PASSING | `operations-alerts.yaml`, lab rules, Alertmanager global route | `test_platform_ops.py` | — |
+| OPS-6 | Backups and restoration | VERIFIED AND PASSING | `backup.sh`, systemd timer, `scripts/restore_backup.py` | `test_backup_is_copied_off_vm_and_restore_tested` | Chroma restore checked with `tar tzf` only |
+| OPS-7 | Failure detection and diagnosis | VERIFIED AND PASSING (detection) / VERIFIED AND FAILING (functional-failure diagnosis text) | Alerts, watchdog, `rag_service` | `test_self_healing.py`, `test_watchdog.py` | G3 |
+| OPS-8 | Automated recovery and rollback | VERIFIED AND PASSING (OOM; canary abort; platform rollback) / VERIFIED AND FAILING (HTTP 503 and wrong-output verification) | `healing_service.py` | as above | Fix in PR #13 |
+| OPS-9 | Operational and incident history | VERIFIED AND PASSING | `OperationalEvent`, `Incident`, `HealingRun` tables | `test_incident_memory.py` | Schema gaps G4 |
+| OPS-10 | Resource limits and quotas | VERIFIED AND PASSING | Kyverno limits rule; ResourceQuotas | `test_platform_ops.py` | — |
+
+### 4. Functional correctness
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| FC-1 | Business logic and output verified, not just HTTP 200 | VERIFIED AND PASSING | Blackbox body checks (`"total":20`); `NexoraLabAppIncorrect` fired on a wrong answer with HTTP 200 |
+| FC-2 | AI outputs validated against schemas | IMPLEMENTED BUT UNVERIFIED | `DiagnosisResult` Pydantic validation, JSON schema for the model |
+| FC-3 | Detect loops and malformed output | PARTIALLY IMPLEMENTED | Repeat-penalty retry in `llm_service.py`; no watchdog event |
+| FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic) / VERIFIED AND FAILING (model text for wrong output) | G3 |
+| FC-5 | Post-deploy smoke tests and digest match | VERIFIED AND PASSING | `verify_rollout.py` |
+| FC-6 | Roll back healthy-but-wrong deployments | VERIFIED AND FAILING | Correct plan, verification blocked by RBAC; re-run after PR #13 |
+
+### 5. CI/CD stabilization
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| STB-1 | Root-cause audit of intermittent failures | VERIFIED AND PASSING | `docs/CI_CD_ROOT_CAUSE_AUDIT.md` |
+| STB-2 | Concurrency, job dependencies, timeouts | VERIFIED AND PASSING | `ci.yml` concurrency; job and step timeouts |
+| STB-3 | Structured errors and failure artifacts | VERIFIED AND PASSING | `scripts/ci/run.py` |
+| STB-4 | Bounded retries only for transient failures | VERIFIED AND PASSING | GHCR read-after-write retry; `test_publish_retries_only_…` |
+| STB-5 | Automated failure classification | PARTIALLY IMPLEMENTED | Classified as an artifact; not fed to RAG automatically |
+| STB-6 | End-to-end regression | PARTIALLY IMPLEMENTED | Integration suite not run in CI |
+| STB-7 | arm64 and amd64 | VERIFIED AND PASSING (demo app) | Platform amd64 only |
+
+### 6. Feature 1 — self-healing
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F1-1 | Continuous monitoring and detection | VERIFIED AND PASSING | Detection in all live scenarios above |
+| F1-2 | Events and logs collected | VERIFIED AND PASSING | `healing_service.Cluster.evidence` |
+| F1-3 | Prometheus metrics retrieved as evidence | NOT IMPLEMENTED | G3 |
+| F1-4 | Correlate metrics, logs and deploy history | PARTIALLY IMPLEMENTED | Revisions only |
+| F1-5 | Severity classification | PARTIALLY IMPLEMENTED | Alert labels only |
+| F1-6 | RAG over historical incidents | VERIFIED AND PASSING | `incident_service.similar` |
+| F1-7 | Code or configuration patches | PARTIALLY IMPLEMENTED | Bounded template patches; the AI code-fix flow is separate and manual |
+| F1-8 | Isolated validation of fixes | VERIFIED AND PASSING | Clone validation passed in both HTTP runs |
+| F1-9 | Static, security and functional tests on fixes before approval | PARTIALLY IMPLEMENTED | Clone check is Ready-only; Kyverno admission |
+| F1-10 | Human approval before production changes | VERIFIED AND PASSING | Every run waited at `awaiting_approval` |
+| F1-11 | Trigger CI/CD after approval | PARTIALLY IMPLEMENTED | Code fixes become PRs; healing patches the Deployment directly |
+| F1-12 | Verify recovery | VERIFIED AND FAILING (lab RBAC) | PR #13 |
+| F1-13 | Failure categories | See next table | — |
+
+| Category | Detect | Diagnose | Remediate |
+|---|---|---|---|
+| CrashLoopBackOff | yes | generic | rollback |
+| ImagePullBackOff | yes | specific | rollback |
+| HTTP 503 | yes (live) | generic | rollback (live, verification blocked) |
+| Readiness / liveness | default rules | generic | heuristic |
+| OOMKilled | yes (live) | specific | memory ×2 (live, healed) |
+| CPU throttling | default rule only | no | no |
+| Invalid env vars | indirect | missing Secret/ConfigMap only | rollback |
+| Dependency install | CI | specific | manual code fix |
+| Database connectivity | no | generic | no |
+| Configuration errors | yes | specific | rollback |
+| Failed CI/CD | yes (live) | title only | no |
+| Failed releases | yes | no incident | auto rollback |
+
+### 7. Feature 2 — DevSecOps
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F2-1 | AST, Ruff, Bandit, SAST | VERIFIED AND PASSING | CI |
+| F2-2 | Dependency vulnerability scan | PARTIALLY IMPLEMENTED | Image scan only |
+| F2-3 | Trivy image scan | VERIFIED AND PASSING | CI and Cloud Build |
+| F2-4 | Gitleaks | VERIFIED AND PASSING | CI `secrets` job, full history, redacted |
+| F2-5 | Kyverno enforcement (privileged, hostPath, limits, non-root, digests) | VERIFIED AND PASSING | Enforced in 4 namespaces; negative fixtures in CI |
+| F2-6 | SBOM | NOT IMPLEMENTED | G5 |
+| F2-7 | Least-privilege RBAC | VERIFIED AND PASSING | `kubernetes/rbac.yaml`; the lab Role was *too* narrow (G1) |
+| F2-8 | Secret management | VERIFIED AND PASSING | Secret Manager → K8s Secret via stdin |
+| F2-9 | Security report and configurable thresholds | NOT IMPLEMENTED | Hardcoded `HIGH,CRITICAL` |
+| F2-10 | Security dashboard | PARTIALLY IMPLEMENTED | AST findings only; Policies page wrong CRD (VERIFIED AND FAILING) |
+| F2-11 | Exceptions: authorization, justification, expiry | PARTIALLY IMPLEMENTED | Justification yes; no expiry; no CODEOWNERS |
+
+### 8. Feature 3 — GitOps
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F3-1 | Argo CD with GitHub as source of truth | VERIFIED AND PASSING (detection) | `kubernetes/gitops/application.yaml` |
+| F3-2 | Sync status and drift detection | VERIFIED AND PASSING | Drift test above |
+| F3-3 | Helm charts for NEXORA services | NOT IMPLEMENTED | G11 |
+| F3-4 | Environment-specific values | NOT IMPLEMENTED | G9, G11 |
+| F3-5 | Desired vs actual display | PARTIALLY IMPLEMENTED | Names and status only |
+| F3-6 | Controlled reconciliation and Git-based rollback | NOT IMPLEMENTED | G11 |
+| F3-7 | Ownership model documented | VERIFIED AND PASSING | `docs/OBSERVABILITY.md` Ownership table |
+
+### 9. Feature 4 — progressive delivery
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F4-1 | Canary with Prometheus analysis and auto-abort | VERIFIED AND PASSING | Promote 173 s; abort 46 s |
+| F4-2 | 10/25/50/100 stages with observation | PARTIALLY IMPLEMENTED | 20/60/100 |
+| F4-3 | Blue-green | NOT IMPLEMENTED | G7 |
+| F4-4 | Traffic distribution | PARTIALLY IMPLEMENTED | Replica-count split (Traefik disabled); no precise percentage is claimed |
+| F4-5 | Availability and resource metrics in analysis | NOT IMPLEMENTED | Success rate and p95 only |
+| F4-6 | Promotion approval | NOT IMPLEMENTED | Automatic |
+| F4-7 | Integration with recovery | NOT IMPLEMENTED | No abort → incident |
+
+### 10. Feature 5 — Terraform
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F5-1 | Existing infrastructure in Terraform (VM, disk, firewall, SAs, IAM, buckets, IP, trigger) | VERIFIED AND PASSING | 42 imported; second plan "No changes" |
+| F5-2 | fmt and validate in CI | VERIFIED AND PASSING | `ci.yml:64-71` |
+| F5-3 | Plan in CI | BLOCKED | Needs a GCP credential in GitHub (G10) |
+| F5-4 | Secure state, no secrets | VERIFIED AND PASSING | GCS backend, versioning, public-access prevention |
+| F5-5 | No auto-apply, no destroy | VERIFIED AND PASSING | Only manual applies |
+| F5-6 | Recovery procedure documented | PARTIALLY IMPLEMENTED | Comments only |
+
+### 11. Feature 6 — incident memory
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F6-1 | Structured incident record (all spec fields) | PARTIALLY IMPLEMENTED | G4 |
+| F6-2 | Chunking, embeddings, persistent vectors, semantic search | VERIFIED AND PASSING | Chroma, MiniLM; RAG top-1 14/14 (`OBSERVED_RESULTS.md`) |
+| F6-3 | Only verified fixes trusted; failed ones labelled | IMPLEMENTED BUT UNVERIFIED (live) | `incident_service.py:120`; unit-tested |
+| F6-4 | Deduplication | PARTIALLY IMPLEMENTED | Two incidents per failure (alert and healing path) |
+| F6-5 | Metadata filtering, retention, versioning, retrieval evaluation | NOT IMPLEMENTED / PARTIALLY IMPLEMENTED | G4 |
+| F6-6 | Redaction | VERIFIED AND PASSING | `security.redact`; `test_redaction` |
+
+### 12. Feature 7 — chaos lab
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F7-1 | Isolated namespace, limits, quota, cleanup | VERIFIED AND PASSING | `nexora-chaos`; baseline restored after every run except an SSH drop on 1 Dec (restored manually, output `total: 20`) |
+| F7-2 | Fault types | PARTIALLY IMPLEMENTED | crash, bad image, OOM, HTTP 503, wrong output; missing CPU, env, latency, distinct probe faults, drift injector |
+| F7-3 | 13-step protocol | PARTIALLY IMPLEMENTED | No report file; metric baseline not recorded |
+| F7-4 | Emergency termination, overlap lock, approval | NOT IMPLEMENTED | SIGTERM skips cleanup (G6) |
+
+### 13. Feature 8 — observability, watchdog, self-healing operations
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| F8-1 | Watchdog: heartbeats, deadlines, retries, backoff, breakers, escalation | VERIFIED AND PASSING | Heartbeat escalation 35 s; circuit 120 s |
+| F8-2 | Watchdog: stalled generation | VERIFIED AND FAILING (live) | Not cancelled within 180 s |
+| F8-3 | Watchdog: CI failed and CI stuck | VERIFIED AND PASSING (failed) / IMPLEMENTED BUT UNVERIFIED (stuck) | `ci_stuck` has no test |
+| F8-4 | Blackbox HTTP/HTTPS/TLS/TCP/DNS, allowlisted | VERIFIED AND PASSING | 8 Probe objects, 9 series succeeding |
+| F8-5 | Synthetic business tests | VERIFIED AND PASSING | `/api/selftest`, shop quote check |
+| F8-6 | Alertmanager: severity, grouping, dedupe, `send_resolved`, authenticated | VERIFIED AND PASSING | Duplicate-alert scenario |
+| F8-7 | Correlation: watchdog, alerts, CI | VERIFIED AND PASSING | — |
+| F8-8 | Correlation: K8s events, application logs, Argo CD failures | NOT IMPLEMENTED | — |
+| F8-9 | L1 / L2 / L3 recovery | VERIFIED AND PASSING (L1, L2) / PARTIALLY IMPLEMENTED (L3 manual) | — |
+| F8-10 | Deterministic operation without Ollama | VERIFIED AND PASSING | Ollama-unavailable scenario |
+| F8-11 | MTTD / MTTR dashboards | VERIFIED AND PASSING | `reliability.py`, operations dashboard |
+| F8-12 | Same-VM blind spot documented | VERIFIED AND PASSING | `docs/OBSERVABILITY.md` Limits |
+| F8-13 | Overhead measured before and after | VERIFIED AND PASSING | Section 5 |
+
+### 14–17. UI, observability, research, cost
+
+| ID | Requirement | Status | Evidence / limitation |
+|---|---|---|---|
+| UI-1 | 21 dashboard sections on real data | PARTIALLY IMPLEMENTED | 15 of 21 present with real APIs; Build reports, Security, Rollouts, Infrastructure, Chaos and Benchmarks are partial |
+| UI-2 | Uniform pending/running/success/failed/blocked/degraded/recovered states | NOT IMPLEMENTED | Per-page strings |
+| OBS-1 | All spec 15 signals monitored | VERIFIED AND PASSING (metrics and panels) | Alerts missing for CPU, network, RAG latency, success ratios |
+| OBS-2 | Correlation IDs across services | PARTIALLY IMPLEMENTED | G13 |
+| OBS-3 | Bounded logs and retention | VERIFIED AND PASSING | journald 60.7 MB of 500 MB; Prometheus 2 d / 3 GB |
+| OBS-4 | Image and artifact retention | VERIFIED AND FAILING → fix in PR #13 (node) / NOT IMPLEMENTED (registry, G8) | Section 5 |
+| RES-1 | Existing research results preserved | VERIFIED AND PASSING | `docs/OBSERVED_RESULTS.md` unchanged |
+| RES-2 | Baselines A–E with repeated trials, mean / median / SD / percentiles | NOT IMPLEMENTED | G12 |
+| COST-1 | No new paid infrastructure | VERIFIED AND PASSING | Section 5 |
+| COST-2 | Capacity measured before installing components | VERIFIED AND PASSING | Section 5 |
+
+## 7. Known limitations
+
+- **Same-VM blind spot.** All monitoring runs on the VM it watches, so a complete VM outage cannot be reported by this stack.
+- **Platform rollouts cause downtime.** Backend rollouts use `Recreate` because SQLite lives on a ReadWriteOnce volume.
+- **Canary traffic is split by replica count.** There is no traffic router, so no precise percentages are claimed.
+- **Unit-test-only scenarios.** ChromaDB outage and repeated recovery failure are verified only by unit tests, because faking them on the single production backend would break it.
+- **Stalled-generation watchdog path.** Unit-tested, but failing live (F8-2).

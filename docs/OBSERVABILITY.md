@@ -1,6 +1,6 @@
 # NEXORA Feature 8 — Observability, Watchdog and Self-Healing Operations
 
-Status: implemented in PRs #7 and #8 and deployed through the gated pipeline. Live results are recorded below only where they were measured. Pending items are marked **pending**.
+Status: implemented in PRs #7, #8, #9, #11 and #12 and deployed through the gated pipeline. Live results below are measured on the deployed VM. The full audit and traceability matrix is in [NEXORA_AUDIT_AND_TRACEABILITY.md](NEXORA_AUDIT_AND_TRACEABILITY.md).
 
 ## Architecture
 
@@ -81,4 +81,22 @@ Not introduced: Nagios, a second Prometheus, a log database, a service mesh or a
 
 ## Results
 
-**pending** — filled in from the live runs.
+Measured on the deployed system (single trials unless stated). Every line is an observation, not an estimate.
+
+| Mandatory test (spec 9) | Detection | Diagnosis | Recovery | Verdict |
+|---|---|---|---|---|
+| Ollama inference timeout / AI diagnosis unavailable | 45 s; circuit open at 120 s | Deterministic, "confirmed", correct, 0.1 s | Cleared 180 s after the fault was removed | Pass |
+| Stalled AI generation | Not cancelled by the watchdog within 180 s; the worker restart sweep marked it interrupted | — | — | **Fail (live)**; unit-tested path only |
+| FastAPI / ChromaDB failure | Blackbox `NexoraEndpointDown` and `NexoraWatchdogStalled` (FastAPI); ChromaDB check unit-tested | — | — | Not injected live (would take down the single production backend) |
+| CrashLoopBackOff, ImagePullBackOff | Missed in round 1 (orphan-run bug, fixed in PR #8) | — | — | Re-run pending after PR #13 |
+| HTTP 503 | 200 s | "readiness probe failure", probable | Correct rollback planned and validated in isolation; post-deploy check blocked by RBAC | **Fail**; fixed in PR #13, re-run pending |
+| Wrong output despite HTTP 200 | 130 s | "readiness probe failures", probable — **incorrect** | Same as HTTP 503 | **Fail**; RBAC fix in PR #13; diagnosis evidence gap tracked as G3 |
+| Memory exhaustion (OOM) | 85 s | Correct | `increase_memory`, healed at 297 s | Pass |
+| Failed CI/CD execution | ≤ 302 s after CI finished | Title-level only | Cleared ≤ 99 s after CI went green | Pass (detection and clearing) |
+| Failed deployment (canary, 30% errors) | Analysis failed at 0.686 < 0.99 | — | Aborted in 46 s; stable kept serving | Pass |
+| Configuration drift | OutOfSync immediately; alert at 351 s | — | Revert Synced in 1 s | Pass |
+| Duplicate alerts | — | — | 1 created, 0 duplicates, 1 refreshed, 1 resolved | Pass |
+| Repeated recovery failures | Unit-tested (`test_failed_recovery_backs_off_then_escalates_exactly_once`) | — | — | Not injected live |
+| Failed backup heartbeat | Escalated in 35 s | — | Cleared 60 s after recovery | Pass |
+
+MTTD from a real Alertmanager delivery: 233 s. Overhead before and after, and the cost impact, are in section 5 of the audit document.
