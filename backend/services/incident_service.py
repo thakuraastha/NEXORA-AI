@@ -35,8 +35,15 @@ def signature(signal):
     return hashlib.sha256(" ".join(normalized.split()).encode()).hexdigest()
 
 
-@lru_cache
 def store():
+    from rag.retriever import CHROMA_OPEN  # one shared client registry: never opened concurrently
+
+    with CHROMA_OPEN:
+        return open_store()
+
+
+@lru_cache
+def open_store():
     from langchain_chroma import Chroma
 
     from backend.core.config import settings
