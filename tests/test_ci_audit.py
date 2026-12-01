@@ -331,6 +331,8 @@ def test_publish_retries_only_the_registry_read_after_write():
 
     publish = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["publish"]
     script = next(s["run"] for s in publish["steps"] if s.get("name") == "Publish tested main image")
+    checkout = publish["steps"][0]
+    assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["persist-credentials"] is False
     assert script.index('imagetools create') < script.index('inspect_published_image.py')
     assert script.count("docker push") == 2 and script.count("imagetools create") == 1
 
