@@ -43,6 +43,7 @@ CI_DURATION = Gauge("nexora_ci_mean_duration_seconds", "Mean duration of the las
 CI_RUNS = Gauge("nexora_ci_recent_runs", "Last 30 completed CI runs by conclusion", ["conclusion"])
 HEARTBEAT_LATE = Gauge("nexora_heartbeat_overdue", "1 when a heartbeat missed its deadline", ["name"])
 EVENT_WINDOW_SECONDS = 900  # Kubernetes Warning events older than this are history, not a current signal
+PROBE_SETTLED_SECONDS = 120  # a Ready pod whose last probe failure is older than this has recovered
 EVENT_LIMIT = 50  # at most this many Warning-event signals per cycle (the most recent win)
 ARGOCD_LIMIT = 50
 ARGOCD_UNHEALTHY = {"Degraded", "Missing"}
@@ -228,10 +229,26 @@ def check_kubernetes_events(db, cfg, cluster=None, **_):
     moment, recent = now(), []
     namespaces = dict.fromkeys([cfg.kube_namespace, *[n.strip() for n in cfg.healing_namespaces.split(",") if n.strip()]])
     for namespace in namespaces:
+        readiness = None
         for item in k.warning_events(namespace):
             seen = event_time(item)
-            if item.get("type") == "Warning" and seen and (moment - seen).total_seconds() <= EVENT_WINDOW_SECONDS:
-                recent.append((seen, namespace, item))
+            if not (item.get("type") == "Warning" and seen and (moment - seen).total_seconds() <= EVENT_WINDOW_SECONDS):
+                continue
+            involved = item.get("involvedObject") or {}
+            if item.get("reason") == "Unhealthy" and involved.get("kind") == "Pod" and hasattr(k, "pod_readiness"):
+                # A failed probe is history once its pod is gone, or is Ready and has not failed a probe for
+                # PROBE_SETTLED_SECONDS (every deploy's starting pods fail readiness briefly). A pod still
+                # failing keeps producing fresh events and stays a signal.
+                if readiness is None:
+                    try:
+                        readiness = k.pod_readiness(namespace)
+                    except Exception:  # pods unreadable here: keep every probe failure as before
+                        readiness = False
+                name = involved.get("name")
+                settled = (moment - seen).total_seconds() > PROBE_SETTLED_SECONDS
+                if readiness is not False and (name not in readiness or (readiness[name] and settled)):
+                    continue
+            recent.append((seen, namespace, item))
     recent.sort(key=lambda entry: entry[0], reverse=True)
     groups = {}
     for seen, namespace, item in recent:
@@ -289,6 +306,30 @@ def check_argocd(db, cfg, cluster=None, **_):
             findings.append(Finding("argocd_degraded", name, f"Argo CD application {name} health is {evidence['health']}"
                                     + (f": {detail}" if detail else ""), "warning", f"argocd/{name}", evidence, signal=True))
     return findings
+
+
+def check_alert_records(db, cfg, alerts=None, **_):
+    """Resolve recorded Alertmanager alerts that Prometheus no longer has firing or pending.
+
+    Alertmanager's "resolved" notification is lost when the platform is down at that moment (the VM stops
+    nightly), which left alerts recorded as firing for good (live 2 Dec: three from before the nightly stop).
+    An alert counts as still active when Prometheus has one with the same name whose labels all match the
+    recorded ones. When Prometheus cannot be read, nothing is resolved."""
+    if alerts is None:
+        import httpx
+
+        response = httpx.get(cfg.prometheus_url + "/api/v1/alerts", timeout=8)
+        response.raise_for_status()
+        alerts = response.json()["data"]["alerts"]
+    active = [a.get("labels") or {} for a in alerts if a.get("state") in {"firing", "pending"}]
+    for event in db.scalars(select(OperationalEvent).where(OperationalEvent.source == "alertmanager",
+                                                           OperationalEvent.status != "resolved")):
+        recorded = event.labels_json or {}
+        if not any(labels.get("alertname") == event.kind and all(recorded.get(k) == v for k, v in labels.items())
+                   for labels in active):
+            event.status, event.resolved_at = "resolved", now()
+            LOG.info("Alert record %s resolved: %s is no longer active in Prometheus", event.id, event.kind)
+    return []
 
 
 def check_ci(db, cfg, github=None, **_):
@@ -403,6 +444,7 @@ CHECKS = {
     "kubernetes_events": (check_kubernetes_events, 60),
     "argocd": (check_argocd, 120),
     "ci": (check_ci, 300),
+    "alert_records": (check_alert_records, 120),
     "incident_retention": (check_incident_retention, 86400),
 }
 

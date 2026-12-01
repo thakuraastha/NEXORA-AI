@@ -336,6 +336,12 @@ class WatchdogCluster(KubernetesService):
         return self.serialize(self.core.list_namespaced_event(valid_name(namespace), field_selector="type=Warning",
                                                               _request_timeout=10))["items"]
 
+    def pod_readiness(self, namespace):
+        """{pod name: Ready} for the pods that exist in a namespace (list only)."""
+        pods = self.core.list_namespaced_pod(valid_name(namespace), _request_timeout=10).items
+        return {pod.metadata.name: any(c.type == "Ready" and c.status == "True" for c in (pod.status.conditions or []))
+                for pod in pods}
+
     def argocd_applications(self):
         """Argo CD Applications (list only). An empty list when Argo CD is not installed: a cluster without
         the Application CRD (or its namespace) answers 404, which is not a failure of anything."""

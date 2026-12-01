@@ -94,7 +94,11 @@ def alerts_summary(alerts):
 
 application, platform = st.tabs(["Application Metrics", "Platform Health"])
 with application:
-    refresh = st.button("Retrieve live Prometheus metrics")
+    refresh = st.button("Refresh live metrics", icon=":material/refresh:")
+    if refresh:
+        from client import invalidate
+
+        invalidate("monitor.history.all", "monitor.alerts", "monitor.topology", "monitor.selftest", "monitor.workloads")
     record = snapshot(
         "monitor.metrics." + str(active["id"] if active else "all"),
         "/api/monitoring" + ("?project_id=" + str(active["id"]) if active else ""),
@@ -123,16 +127,13 @@ with application:
         for metric, message in result.get("failures", {}).items():
             st.warning(f"{metric}: {message}")
         st.caption(result["note"])
-        history_key = "monitor.history." + str(active["id"] if active else "all")
-        if st.button("Load last 30 minutes"):
-            from client import api
-
-            st.session_state[history_key] = api(
-                "GET", "/api/monitoring/history" + ("?project_id=" + str(active["id"]) if active else "")
-            )
-        history = st.session_state.get(history_key)
-        if history:
-            history_charts(history)
+        st.subheader("Last 30 minutes")
+        history = insights.fetch("monitor.history." + str(active["id"] if active else "all"),
+                                 "/api/monitoring/history" + ("?project_id=" + str(active["id"]) if active else ""))
+        if history["value"]:
+            history_charts(history["value"])
+        else:
+            st.caption("History unavailable: " + (history["error"] or "no response"))
         with st.expander("Raw Prometheus series and sample timestamps"):
             st.json(result["metrics"])
     else:
@@ -150,23 +151,41 @@ with application:
             st.caption("Request traces (by request ID) are in Workspace tools.")
 
     st.subheader("Alerts")
-    if st.button("Read active alerts"):
-        from client import api
-
-        st.session_state["monitor.alerts"] = api("GET", "/api/monitoring/alerts")
-    alerts = st.session_state.get("monitor.alerts")
-    if alerts is not None:
-        if alerts:
-            alerts_summary(alerts)
-        else:
-            st.info("No active alerts returned. This does not verify external notification delivery.")
+    alerts = insights.fetch("monitor.alerts", "/api/monitoring/alerts")
+    if alerts["value"] is None:
+        st.caption("Alerts unavailable: " + (alerts["error"] or "no response"))
+    elif alerts["value"]:
+        alerts_summary(alerts["value"])
+    else:
+        st.success("No alert is firing or pending.")
 with platform:
-    from client import api
     st.caption("Live topology and service availability are separate from project metrics.")
-    if st.button("Retrieve platform topology"):
-        st.session_state["monitor.topology"] = api("GET", "/api/operations/topology")
-    topology = st.session_state.get("monitor.topology")
+    selftest = insights.fetch("monitor.selftest", "/api/selftest", accept=(200, 503))["value"]
+    workloads = insights.fetch("monitor.workloads", "/api/deployments")["value"]
+    cols = st.columns(2)
+    if selftest and "passed" in selftest:
+        checks = selftest.get("checks", [])
+        cols[0].metric("Functional self-test", "Passed" if selftest["passed"] else "Failed",
+                       delta=f"{sum(c.get('passed') is True for c in checks)} of {len(checks)} checks passed",
+                       delta_color="green" if selftest["passed"] else "red", delta_arrow="off")
+    else:
+        cols[0].metric("Functional self-test", "Unavailable")
+    if workloads is not None:
+        healthy = sum(w.get("status") == "healthy" for w in workloads)
+        cols[1].metric("Healthy workloads", f"{healthy}/{len(workloads)}",
+                       delta="All ready" if workloads and healthy == len(workloads) else f"{len(workloads) - healthy} not ready",
+                       delta_color="green" if workloads and healthy == len(workloads) else "orange", delta_arrow="off")
+    else:
+        cols[1].metric("Healthy workloads", "Unavailable")
+    if selftest and selftest.get("checks"):
+        st.dataframe([{"check": c.get("name"), "result": "Passed" if c.get("passed") is True else "Failed",
+                       "duration (ms)": c.get("ms")} for c in selftest["checks"]], hide_index=True, width="stretch")
+    if workloads:
+        st.dataframe([{k: w.get(k) for k in ("name", "namespace", "status", "ready_replicas", "desired_replicas")}
+                      for w in workloads], hide_index=True, width="stretch")
+    topology = insights.fetch("monitor.topology", "/api/operations/topology")["value"]
     if topology:
+        st.subheader("Topology")
         st.caption("Observed at " + topology["observed_at"])
         st.dataframe(topology.get("components", []), hide_index=True)
         st.dataframe(topology.get("workloads", []), hide_index=True)

@@ -23,20 +23,20 @@ def pipelines():
     st.caption("CI builds, tests and scans code. Delivery prepares an exact image for approval. Production rollout is a separate action in Releases.")
     active = project_flow(2)
     import insights
-    verified = insights.fetch("pipelines.verified", "/api/pipelines/verified")["value"]
-    if verified and verified.get("conclusion"):
-        st.subheader("Verified CI on main")
-        status.show(verified["conclusion"], f"{verified['source']} · {verified.get('check') or ''} · commit "
-                    f"{verified['commit_sha'][:12]} · {verified.get('completed_at') or ''}")
-        st.caption(verified.get("message") or "")
-        if verified.get("url"):
-            st.link_button("Open the verifying build", verified["url"])
+    builds = insights.fetch("pipelines.cloud_builds", "/api/pipelines/cloud-builds")["value"]
+    if builds:
+        st.subheader("Cloud Build CI/CD on main")
+        st.caption("Tests, lint, AST, Bandit, Gitleaks, image build and scans, then deploy: one result per main commit.")
+        st.dataframe([{"result": status.label(b["conclusion"]), "commit": b["commit_sha"][:12], "change": b["message"],
+                       "completed": b.get("completed_at"), "build": b.get("url")} for b in builds],
+                     hide_index=True, width="stretch",
+                     column_config={"build": st.column_config.LinkColumn("build", display_text="Open build")})
     rows = evidence("/api/pipelines", "pipelines.list")
     if rows is None:
         return
     st.subheader("GitHub Actions runs")
     if not rows:
-        st.info("No workflow runs returned.")
+        st.info("No executed GitHub Actions runs in the recent history.")
     for row in rows[:20]:
         state = row.get('conclusion') or row['status']
         with st.expander(f"{row['workflow']} · {row['run_id']} · {status.label(state)}", icon=status.icon(state)):

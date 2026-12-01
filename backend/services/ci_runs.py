@@ -46,6 +46,28 @@ def classify(runs, fetch_jobs):
     return result
 
 
+def executed(runs):
+    """Runs that actually ran: never-started (not_run) and skipped runs tested nothing and have no result."""
+    return [r for r in runs if r.get("conclusion") not in {"not_run", "skipped"}]
+
+
+def cloud_builds(request, branch="main", commits=10):
+    """Cloud Build's CI/CD result for each recent commit of ``branch`` it built (newest first). Commits it did
+    not build (documentation-only pushes) and builds still waiting or running are not listed."""
+    results = []
+    for commit in request("GET", "commits", params={"sha": branch, "per_page": commits}):
+        checks = request("GET", f"commits/{commit['sha']}/check-runs", params={"per_page": 100}).get("check_runs", [])
+        for check in checks:
+            if (check.get("app") or {}).get("slug") == CLOUD_BUILD_APP and check.get("status") == "completed" \
+                    and check.get("conclusion") in DECISIVE:
+                results.append({"commit_sha": commit["sha"], "branch": branch, "conclusion": check["conclusion"],
+                                "workflow": "Cloud Build CI/CD", "url": check.get("details_url") or check.get("html_url"),
+                                "completed_at": check.get("completed_at"),
+                                "message": (commit.get("commit") or {}).get("message", "").splitlines()[0][:120]})
+                break
+    return results
+
+
 def verified_ci(request, branch="main", commits=15):
     """The newest decisive CI result on ``branch``: Cloud Build's check run, or an executed NEXORA CI run.
 

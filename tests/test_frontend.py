@@ -51,6 +51,9 @@ class UIBackend:
         # The Dashboard's platform-health tiles read these on load: Prometheus rule state and the self-test
         # (which runs RAG retrieval) are external systems here, so they are mocked like /api/monitoring.
         self.alerts = []
+        # Monitoring loads these on open; Prometheus and the cluster are external here.
+        self.history = {"retrieved_at": "now", "failures": {}, "metrics": {}}
+        self.topology = {"observed_at": "now", "components": [], "workloads": []}
         self.selftest = {"passed": True, "checks": [{"name": "static_analysis", "passed": True, "ms": 1}]}
         self.deployments = [
             {
@@ -143,6 +146,8 @@ class UIBackend:
                 ],
                 "/api/monitoring": self.metrics,
                 "/api/monitoring/alerts": self.alerts,
+                "/api/monitoring/history": self.history,
+                "/api/operations/topology": self.topology,
                 "/api/selftest": self.selftest,
             }
             if path in mocks:
@@ -407,13 +412,14 @@ def test_monitoring_empty_series_and_stale_refresh(ui):
     assert cards["CPU usage"] == "No data"
     assert cards["Memory"] != "No data"
     ui.failures["/api/monitoring"] = 503
-    button(view, "Retrieve live Prometheus metrics").click().run()
+    button(view, "Refresh live metrics").click().run()
     assert not view.exception
-    assert len(view.metric) == 12 + 3  # the twelve cards and the three target comparisons stay on screen
+    # the twelve cards, the three target comparisons and the two platform results stay on screen
+    assert len(view.metric) == 12 + 3 + 2
     assert any("stale" in w.value for w in view.warning)
     assert any("503" in e.value for e in view.error)
     ui.failures.clear()
-    button(view, "Retrieve live Prometheus metrics").click().run()
+    button(view, "Refresh live metrics").click().run()
     clean(view)
     assert not view.warning
 
