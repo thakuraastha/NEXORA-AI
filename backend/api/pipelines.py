@@ -122,14 +122,27 @@ def deliveries(db: Session = Depends(get_db)):
     from fastapi import HTTPException
     from backend.services.delivery_service import candidate, TASK, ENVIRONMENT
 
+    from concurrent.futures import ThreadPoolExecutor
+    from backend.services.ci_runs import SNAPSHOTS
+
     gh = GitHubService()
-    records = gh.request("GET", "deployments", params={"task": TASK, "environment": ENVIRONMENT, "per_page": 20})
+
+    def candidates():
+        """GitHub's view of the recent deliveries, read in parallel (several requests per delivery)."""
+        records = gh.request("GET", "deployments", params={"task": TASK, "environment": ENVIRONMENT, "per_page": 20})
+
+        def one(delivery):
+            try:
+                return candidate(gh, delivery)
+            except HTTPException:
+                return None
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            return [item for item in pool.map(one, records) if item is not None]
+
     result = []
-    for delivery in records:
-        try:
-            item = candidate(gh, delivery)
-        except HTTPException:
-            continue
+    for item in SNAPSHOTS.get(("deliveries", getattr(gh, "repo", None), type(gh).__qualname__), candidates):
+        item = dict(item)
         local = db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == f"delivery:{item['delivery_id']}"))
         item["local_status"] = local.status if local else None
         item["started_at"] = local.started_at.isoformat() if local else None

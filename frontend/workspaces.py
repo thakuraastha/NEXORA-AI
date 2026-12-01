@@ -83,8 +83,25 @@ def security(vulnerabilities=False):
                 st.info("No saved static findings match this filter. This does not establish the absence of image CVEs or secrets.")
             st.caption("Source " + record['project']['content_hash'])
     st.subheader("CI security evidence")
+    import insights
+    builds = insights.fetch("security.cloud_builds", "/api/pipelines/cloud-builds")["value"]
+    if builds:
+        st.caption("Every main build runs Gitleaks (secrets), Bandit (Python security), Ruff, AST rules and Trivy (image "
+                   "CVEs) before it may deploy; a finding above the policy threshold stops the build.")
+        passed = sum(b["conclusion"] == "success" for b in builds)
+        cols = st.columns(2)
+        cols[0].metric("Security gates passed", f"{passed} of {len(builds)} builds",
+                       delta="All clean" if passed == len(builds) else f"{len(builds) - passed} stopped",
+                       delta_color="green" if passed == len(builds) else "red", delta_arrow="off")
+        cols[1].metric("Latest gated build", builds[0]["commit_sha"][:7], delta=status.label(builds[0]["conclusion"]),
+                       delta_color="green" if builds[0]["conclusion"] == "success" else "red", delta_arrow="off")
+        st.dataframe([{"result": status.label(b["conclusion"]), "commit": b["commit_sha"][:12], "change": b["message"],
+                       "completed": b.get("completed_at"), "scan log": b.get("url")} for b in builds],
+                     hide_index=True, width="stretch",
+                     column_config={"scan log": st.column_config.LinkColumn("scan log", display_text="Open build log")})
     rows = cached_get("security.runs", "/api/pipelines")
     if rows:
+        st.markdown("**GitHub Actions security runs**")
         by_id = {r['run_id']: r for r in rows[:30]}
         rid = st.selectbox("Workflow run", list(by_id), format_func=lambda r: f"{r} · {status.label(by_id[r].get('conclusion') or by_id[r]['status'])}")
         st.link_button("Open actual Gitleaks, Bandit and Trivy results / artifacts", by_id[rid]['url'])
@@ -93,7 +110,7 @@ def security(vulnerabilities=False):
         saved = st.session_state.get('security.jobs')
         if saved and saved['run'] == rid and saved['data']:
             st.json(saved['data'])
-    elif rows == []:
+    elif rows == [] and not builds:
         st.info("No CI security runs are recorded.")
     st.page_link("views/21_Vulnerabilities.py", label="Image CVE history and trend")
 
@@ -186,13 +203,17 @@ def gitops():
 
 def logs():
     setup("Logs & alerts")
+    import insights
+    if st.button('Refresh alerts and traces', icon=':material/refresh:'):
+        from client import invalidate
+        invalidate('logs.alerts', 'logs.traces')
     alerts, traces = st.tabs(['Alertmanager alerts', 'Request traces and logs'])
     with alerts:
-        if st.button('Retrieve current alerts'):
-            st.session_state['logs.alerts'] = api('GET', '/api/monitoring/alerts')
-        data = st.session_state.get('logs.alerts')
-        if data is not None:
-            import insights
+        fetched = insights.fetch('logs.alerts', '/api/monitoring/alerts')
+        data = fetched['value']
+        if data is None:
+            st.caption('Alerts unavailable: ' + (fetched['error'] or 'no response'))
+        else:
             real, heartbeats = insights.split_alerts(data)
             if heartbeats:
                 st.caption("Alerting pipeline heartbeat: OK (Prometheus's always-on Watchdog alert is being delivered).")
@@ -204,11 +225,12 @@ def logs():
                 st.info('No active alerts returned. This does not verify external notification delivery.')
     with traces:
         st.caption("Request IDs connect UI actions to backend operations. Evidence may include sensitive operational details.")
-        if st.button('Load recent slow operations'):
-            st.session_state['logs.traces'] = api('GET', '/api/traces')
-        rows = st.session_state.get('logs.traces')
-        if rows is not None:
+        st.markdown('**Slowest recent operations**')
+        rows = insights.fetch('logs.traces', '/api/traces')['value']
+        if rows:
             st.dataframe(rows, hide_index=True)
+        elif rows == []:
+            st.caption('No operations recorded in the recent window.')
         trace = st.text_input('Request ID', max_chars=32)
         import re
         if st.button('Read correlated evidence', disabled=not re.fullmatch('[a-f0-9]{32}', trace)):

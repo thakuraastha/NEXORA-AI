@@ -108,7 +108,7 @@ def test_dashboard_health_tiles_come_from_the_apis(ui, monkeypatch):
     assert "503" in tiles["GitOps sync / health"].delta
     expected_rate = round(len(heals) / in_window, 3)
     assert tiles["Self-healing success (7 days)"].value == f"{int(expected_rate * 1000) / 10:g}%"
-    assert tiles["Self-healing success (7 days)"].delta == f"{len(heals)} healed of {in_window} runs"
+    assert tiles["Self-healing success (7 days)"].delta == f"{len(heals)} healed of {in_window} decided runs"
     assert tiles["Mean time to heal (7 days)"].value == spoken(round(statistics.mean(heals)))
 
 

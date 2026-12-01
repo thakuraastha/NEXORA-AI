@@ -182,7 +182,30 @@ def prune(db, now=None, untrusted_days=None, trusted_days=None):
     return len(stale)
 
 
-def outcome(row):
+def ended(db, ids):
+    """{incident id: "healed" | "cleared"} for incidents whose failure has ended: a linked self-healing run
+    verified the recovery, or every operational event recorded for the incident has resolved (the signal
+    stopped). Neither claims that a fix was validated; that stays the trusted (verified) outcome."""
+    from backend.models.tables import HealingRun, OperationalEvent
+
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    result = {}
+    events = {}
+    for incident_id, status in db.execute(select(OperationalEvent.incident_id, OperationalEvent.status)
+                                          .where(OperationalEvent.incident_id.in_(ids))):
+        events.setdefault(incident_id, []).append(status)
+    for incident_id, statuses in events.items():
+        if statuses and all(status == "resolved" for status in statuses):
+            result[incident_id] = "cleared"
+    for (incident_id,) in db.execute(select(HealingRun.incident_id).where(HealingRun.incident_id.in_(ids),
+                                                                         HealingRun.status == "healed")):
+        result[incident_id] = "healed"
+    return result
+
+
+def outcome(row, end=None):
     if row.deployment_status == "deployed" and row.validation_status == "passed":
         return "resolved: validated fix deployed"
     if row.deployment_status == "rolled_back":
@@ -193,13 +216,17 @@ def outcome(row):
         return "proposed fix failed isolated validation"
     if row.validation_status == "passed":
         return "fix passed isolated validation, not yet deployed"
+    if end == "healed":
+        return "healed: self-healing verified the recovery"
+    if end == "cleared":
+        return "cleared: the failure signal stopped"
     return "unresolved"
 
 
-def summary(row, relevance=None):
+def summary(row, relevance=None, end=None):
     return {"incident_id": row.id, "source": row.source, "summary": row.summary, "root_cause": row.root_cause,
             "fix": (row.fix_json or {}).get("explanation", ""), "fix_file": (row.fix_json or {}).get("file_path", ""),
-            "outcome": outcome(row), "occurrences": row.occurrences, "resolution": row.resolution,
+            "outcome": outcome(row, end), "occurrences": row.occurrences, "resolution": row.resolution,
             "trusted": trusted(row), "application": row.application, "severity": row.severity,
             "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
             "image_digest": row.image_digest, "deployment_version": row.deployment_version,
@@ -217,13 +244,14 @@ def similar(db, signal, k=3, exclude=None, where=None):
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident recall unavailable: %s", type(exc).__name__)
         return []
-    found = []
+    rows = []
     for doc, relevance in hits:
         row = db.get(Incident, doc.metadata.get("incident_id"))
         if row is None or row.id == exclude or relevance < MIN_RELEVANCE:
             continue
-        found.append(summary(row, relevance))
-    return found[:k]
+        rows.append((row, relevance))
+    finished = ended(db, [row.id for row, _ in rows])
+    return [summary(row, relevance, finished.get(row.id)) for row, relevance in rows][:k]
 
 
 def diagnose_with_memory(db, log, diagnose_fn, project_id=None, source="diagnosis", call=lambda fn: fn(), recall=True):

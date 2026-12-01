@@ -27,8 +27,11 @@ cols[2].metric("Self-healing MTTR", duration(figures.get("healing_mttr_seconds")
                help="Mean detection-to-verified-heal time of healed runs.")
 rate = figures.get("healing_success_rate")
 cols[3].metric("Healing success", insights.percent(rate),
-               delta=None if rate is None else f"{figures.get('healed')} of {figures.get('healing_runs')} runs healed",
-               delta_color="gray", delta_arrow="off", help="Share of self-healing runs verified healed, truncated.")
+               delta=None if rate is None else f"{figures.get('healed')} of {figures.get('healing_runs')} decided runs healed",
+               delta_color="gray", delta_arrow="off",
+               help="Healed runs out of runs that reached a decision (healed, failed, rejected, needs a person), "
+                    "truncated. Not counted: " + (", ".join(f"{n} {k.replace('_', ' ')}" for k, n in
+                                                           (figures.get("healing_not_decided") or {}).items()) or "none") + ".")
 escalations = figures.get("escalations")
 cols[4].metric("Escalations", "no data yet" if escalations is None else escalations,
                delta="automatic recovery exhausted" if escalations else None, delta_color="red", delta_arrow="off")

@@ -52,9 +52,14 @@ def test_ci_and_cloud_build_generate_cyclonedx_sbom_with_the_pinned_trivy():
     assert script.index("image --format json") < script.index("convert --format cyclonedx") < script.index('test "$$code" = 0')
     assert "--output /evidence/cloud-$$name-sbom.cdx.json /evidence/cloud-$$name-trivy.json" in script
     assert "cat /workspace/.ci-evidence/cloud-$$name-sbom.cdx.json" in script
-    # No bucket, no new paid service, and no live posting credential.
+    # No bucket, no new paid service, and no posting credential in the build: the reports travel with the
+    # release and the VM, which already holds the operator credential, records them after the release verified.
     assert "gs://" not in cloud_text and "artifacts" not in yaml.safe_load(cloud_text)
-    assert "/api/security/scans" in script and "curl" not in script
+    assert "curl" not in script and "ADMIN_TOKEN" not in cloud_text
+    deploy_step = next(s for s in yaml.safe_load(cloud_text)["steps"] if s["id"] == "deploy")["args"][-1]
+    assert "cloud-*-trivy.json" in deploy_step
+    vm = (ROOT / "deploy" / "gcp" / "deploy_on_vm.sh").read_text()
+    assert "scripts/ci/record_scans.py" in vm and "| base64 -d |" in vm, "the token reaches the recorder on stdin"
 
 
 def test_scan_summary_is_authenticated_validated_and_size_bounded(client, monkeypatch):

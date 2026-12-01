@@ -260,6 +260,17 @@ kubectl -n nexora rollout status deployment/nexora-frontend --timeout=10m
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-backend "$PLATFORM_IMAGE" api
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-frontend "$PLATFORM_IMAGE" ui
 kubectl -n nexora get deployments -o wide
+# CVE history: record this build's Trivy scans of the exact deployed digests. The operator token goes to the
+# recorder on stdin, never on a command line. Best effort: a recording problem never fails the release.
+scans=()
+[ -f "$SRC/.ci-evidence/cloud-platform-trivy.json" ] && scans+=("$PLATFORM_IMAGE=$SRC/.ci-evidence/cloud-platform-trivy.json")
+[ -f "$SRC/.ci-evidence/cloud-validation-trivy.json" ] && scans+=("$VALIDATION_IMAGE=$SRC/.ci-evidence/cloud-validation-trivy.json")
+if [ "${#scans[@]}" -gt 0 ]; then
+  api="http://$(kubectl -n nexora get svc nexora-backend -o jsonpath='{.spec.clusterIP}'):8000"
+  kubectl -n nexora get secret nexora-settings -o jsonpath='{.data.ADMIN_TOKEN}' | base64 -d |
+    python3 "$SRC/scripts/ci/record_scans.py" --api "$api" "${scans[@]}" ||
+    echo 'CVE history not recorded; the verified release is unaffected' >&2
+fi
 # Bounded image retention, only after the release verified: drop cached NEXORA images that no workload
 # references any more. Rollback targets (old ReplicaSets) stay; a cleanup problem never fails the release.
 python3 "$SRC/deploy/gcp/prune_images.py" "$PLATFORM_IMAGE" "$VALIDATION_IMAGE" ||

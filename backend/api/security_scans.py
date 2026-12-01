@@ -1,9 +1,8 @@
 """CVE history API: bounded summaries of image vulnerability scans, per image digest.
 
 The body is a summary, never a raw scanner report: scripts/ci/trivy_summary.py turns a Trivy JSON
-report into it. Nothing posts summaries automatically yet. CI and Cloud Build hold no NEXORA operator
-credential, so the post (after the scan in deploy/gcp/cloudbuild.yaml, scan-built-images step) is
-left out until a scoped token exists; an operator can record a summary with this endpoint meanwhile.
+report into it. Every Cloud Build deploy records its scans: the build's Trivy reports travel with the
+release and deploy/gcp/deploy_on_vm.sh posts them (scripts/ci/record_scans.py) under the deployed digests.
 """
 from datetime import datetime, timedelta, timezone
 from typing import Literal

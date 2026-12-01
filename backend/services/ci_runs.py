@@ -113,6 +113,12 @@ class Snapshot:
         with self.lock:
             self.values.clear()
 
+    def forget(self, kind):
+        """Drop every value of one kind (the first element of its key), e.g. after an action changed it."""
+        with self.lock:
+            for key in [k for k in self.values if k[0] == kind]:
+                del self.values[key]
+
     def get(self, key, compute):
         import time
 

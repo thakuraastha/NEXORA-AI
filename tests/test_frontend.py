@@ -298,17 +298,24 @@ def test_token_survives_real_page_navigation(ui):
     clean(view)
 
 
-def test_ast_default_is_valid_and_findings_stay_visible(ui):
+def test_pasted_snippet_is_analyzed_with_the_click_and_results_are_readable(ui):
     view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
+    box = next(item for item in view.text_area if item.label == "Python source")
+    assert box.value == "" and box.placeholder.startswith("Paste Python code here")
+    button(view, "Analyze without execution").click().run()
+    assert any("Paste some Python code" in w.value for w in view.warning)
+    # A paste arrives with the click (form), not only after the box loses focus.
+    next(item for item in view.text_area if item.label == "Python source").input('def greet():\n    return "Hi"\n')
     button(view, "Analyze without execution").click().run()
     assert not view.exception
-    assert any('"valid": true' in item.value for item in view.json)
-    next(item for item in view.text_area if item.label == "Python source").input("def broken(").run()
-    assert any("source changed" in w.value for w in view.warning)
+    shown = {m.label: m.value for m in view.metric}
+    assert shown["Syntax and AST rules"] == "Passed" and shown["Ruff"] == "No findings"
+    next(item for item in view.text_area if item.label == "Python source").input("import os\neval('1')\n")
     button(view, "Analyze without execution").click().run()
-    assert not view.exception
-    assert any('"valid": false' in item.value for item in view.json)
+    shown = {m.label: m.value for m in view.metric}
+    assert shown["Syntax and AST rules"].endswith("blocking") and shown["Ruff"] == "1 finding(s)"
+    assert any("2-line snippet" in c.value for c in view.caption)
 
 
 def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui):
@@ -393,8 +400,7 @@ def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
     # Browsing mode: no workspace project is active, so nothing can be released.
     assert button(view, "Deploy and verify; recover on failure").disabled
     field(view, "Workspace token").input(TOKEN).run()
-    button(view, "Read pod status").click().run()
-    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
+    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe), "pod status loads with the page"
     field(view, "Exact tested image").input("latest").run()
     assert button(view, "Deploy and verify; recover on failure").disabled
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
@@ -480,9 +486,8 @@ def test_rollback_authorization_reason_and_confirmation_are_all_required(ui):
 def test_unavailable_backend_never_creates_invalid_json_viewer(ui):
     ui.deployments.append({**ui.deployments[0], "name": "project-2-preview"})
     view = page("5_Kubernetes.py")
-    button(view, "Read pod status").click().run()
     ui.offline = True
-    button(view, "Load deployment history").click().run()
+    button(view, "Refresh deployment history").click().run()
     assert not view.exception
     assert any("Cannot reach" in e.value for e in view.error)
     assert any("stale" in w.value for w in view.warning)
@@ -792,7 +797,7 @@ def test_github_account_can_be_linked_from_the_github_page(ui, monkeypatch, tmp_
     assert any("Connected as @octo" in item.value for item in view.success)
     view.run()
     assert any("github.com/octo" in item.value for item in view.markdown)
-    button(view, "Load my repositories").click().run()
+    button(view, "Refresh my repositories").click().run()
     clean(view)
     assert next(item for item in view.selectbox if item.label == "Your repositories").value == "octo/private-app"
 

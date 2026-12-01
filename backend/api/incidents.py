@@ -34,7 +34,9 @@ def incidents(q: str | None = Query(default=None, max_length=30000), limit: int 
     query = select(Incident).order_by(Incident.updated_at.desc())
     if category:
         query = query.where(Incident.category == category)
-    rows = [incident_service.summary(row) for row in db.scalars(query.limit(limit * (3 if trusted is not None else 1)))]
+    found = list(db.scalars(query.limit(limit * (3 if trusted is not None else 1))))
+    finished = incident_service.ended(db, [row.id for row in found])
+    rows = [incident_service.summary(row, end=finished.get(row.id)) for row in found]
     return [r for r in rows if trusted is None or r["trusted"] is trusted][:limit]
 
 
@@ -43,7 +45,8 @@ def incident(incident_id: int, db: Session = Depends(get_db)):
     row = db.get(Incident, incident_id)
     if row is None:
         raise HTTPException(404, "Incident not found")
-    return {**incident_service.summary(row), "signal": row.signal, "fix_json": row.fix_json,
+    return {**incident_service.summary(row, end=incident_service.ended(db, [row.id]).get(row.id)),
+            "signal": row.signal, "fix_json": row.fix_json,
             "validation_status": row.validation_status, "deployment_status": row.deployment_status,
             "project_id": row.project_id, "diagnosis_id": row.diagnosis_id}
 
