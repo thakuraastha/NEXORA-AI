@@ -229,3 +229,21 @@ def test_security_pages_have_distinct_jobs(ui):  # noqa: F811 (pytest fixture)
     # With no recorded summaries the CVE trend is hidden; the page says where the scan evidence lives.
     assert "CVE history" not in headers
     assert any("Sign in to read recorded vulnerability scan summaries" in c.value for c in view.caption)
+
+
+def test_recorded_research_results_ship_in_the_platform_image():
+    """2 Dec: the Benchmarks results file was excluded by .dockerignore (docs/*), so the live endpoint answered
+    not_recorded. The image must carry it, and the endpoint must serve it."""
+    import json
+    from fnmatch import fnmatch
+
+    ignore = [line.strip() for line in (ROOT / ".dockerignore").read_text().splitlines() if line.strip() and not line.startswith("#")]
+    path = "docs/research/results.json"
+    excluded = False
+    for rule in ignore:  # Docker semantics: the last matching rule wins; "!" re-includes.
+        negate, pattern = rule.startswith("!"), rule.lstrip("!")
+        if fnmatch(path, pattern) or fnmatch(path, pattern.rstrip("/") + "/*") or path.startswith(pattern.rstrip("/") + "/"):
+            excluded = not negate
+    assert not excluded, ".dockerignore drops docs/research/results.json from the image"
+    data = json.loads((ROOT / path).read_text())
+    assert data["reports"] and {r["baseline"] for r in data["reports"]} >= {"B", "C", "D", "E"}
