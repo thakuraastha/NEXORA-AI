@@ -8,11 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
-from backend.core.security import admin, healing_webhook
-from backend.models.tables import Heartbeat, OperationalEvent
+from backend.core.security import admin, healing_webhook, redact
+from backend.models.tables import HealingRun, Heartbeat, Incident, OperationalEvent
 from backend.services import alert_service, watchdog
 from backend.services.reliability import aware, reliability
 from backend.services.selftest import selftest
+from backend.services.watchdog_kinds import SIGNAL_KINDS
 
 router = APIRouter(tags=["Observability"])
 
@@ -55,14 +56,36 @@ def heartbeat(name: str, body: HeartbeatBody, db: Session = Depends(get_db)):
     return {"name": name, "status": body.status}
 
 
+def excerpt(text, lines=20, limit=3000):
+    return redact("\n".join(str(text or "").splitlines()[-lines:]))[-limit:]
+
+
+def collected_evidence(db, group):
+    """What was already collected for the group's incident - nothing is fetched and nothing new is stored:
+    the self-healing run's Kubernetes events and application log excerpt, else the incident record's."""
+    run = db.get(HealingRun, group["healing_run_id"]) if group["healing_run_id"] else None
+    stored = (run.evidence_json or {}) if run else {}
+    if stored.get("events") or stored.get("logs"):
+        return {"from": f"healing_run/{run.id}", "events": (stored.get("events") or [])[-10:],
+                "logs": [{"pod": item.get("pod"), "previous": bool(item.get("previous")), "excerpt": excerpt(item.get("text"))}
+                         for item in (stored.get("logs") or [])[-3:]],
+                "diagnosis": str((stored.get("diagnosis") or {}).get("summary") or "")[:500]}
+    incident = db.get(Incident, group["incident_id"]) if group["incident_id"] else None
+    if incident is not None:
+        return {"from": f"incident/{incident.id}", "events": (incident.events_json or [])[-10:],
+                "logs": [{"pod": None, "previous": False, "excerpt": excerpt(incident.signal)}] if incident.signal else [],
+                "diagnosis": (incident.summary or "")[:500]}
+    return None
+
+
 @router.get("/api/operations/overview", dependencies=[Depends(admin)])
 def overview(db: Session = Depends(get_db)):
     open_events = list(db.scalars(select(OperationalEvent).where(OperationalEvent.status != "resolved")
                                   .order_by(OperationalEvent.last_seen.desc()).limit(200)))
-    incidents = {}
+    groups = {}
     for event in open_events:
-        group = incidents.setdefault(event.correlation_key, {"correlation_key": event.correlation_key, "incident_id": None,
-                                                             "healing_run_id": None, "severity": "info", "signals": []})
+        group = groups.setdefault(event.correlation_key, {"correlation_key": event.correlation_key, "incident_id": None,
+                                                          "healing_run_id": None, "severity": "info", "signals": []})
         group["incident_id"] = group["incident_id"] or event.incident_id
         group["healing_run_id"] = group["healing_run_id"] or event.healing_run_id
         if event.severity == "critical" or group["severity"] == "info":
@@ -70,12 +93,21 @@ def overview(db: Session = Depends(get_db)):
         group["signals"].append({"id": event.id, "source": event.source, "kind": event.kind, "status": event.status,
                                  "summary": event.summary[:300], "occurrences": event.occurrences, "attempts": event.attempts,
                                  "recovery_log": (event.recovery_log or [])[-3:],
-                                 "first_seen": aware(event.first_seen).isoformat()})
+                                 "first_seen": aware(event.first_seen).isoformat(),
+                                 "correlation_only": event.kind in SIGNAL_KINDS})
+    # A group made only of correlation signals (Kubernetes Warning events, Argo CD status) with nothing open
+    # to join is context, not an incident: it is listed apart and does not count as an open incident group.
+    incidents, unattached = [], []
+    for group in groups.values():
+        anchored = group["incident_id"] or group["healing_run_id"] or not all(s["correlation_only"] for s in group["signals"])
+        if anchored:
+            group["evidence"] = collected_evidence(db, group)
+        (incidents if anchored else unattached).append(group)
     recent = list(db.scalars(select(OperationalEvent).where(OperationalEvent.status == "resolved")
                              .order_by(OperationalEvent.resolved_at.desc()).limit(20)))
     beats = [{"name": b.name, "status": b.status, "age_seconds": round((datetime.now(timezone.utc) - aware(b.last_seen)).total_seconds()),
               "deadline_seconds": b.deadline_seconds, "detail": b.detail} for b in db.scalars(select(Heartbeat))]
-    return {"incidents": list(incidents.values()), "heartbeats": beats, "reliability": reliability(db),
+    return {"incidents": incidents, "unattached_signals": unattached, "heartbeats": beats, "reliability": reliability(db),
             "recently_resolved": [{"id": e.id, "kind": e.kind, "correlation_key": e.correlation_key,
                                    "resolved_at": aware(e.resolved_at).isoformat() if e.resolved_at else None,
                                    "recovery_log": (e.recovery_log or [])[-2:]} for e in recent]}

@@ -4,6 +4,8 @@ Each check returns findings; every finding is deduplicated into one OperationalE
 grouped by correlation_key. A finding with a Level 1 recovery (deterministic, safe, idempotent) is
 retried with exponential backoff, at most MAX_ATTEMPTS times; after that - or when no safe action
 exists - it escalates to incident memory (and, for a managed Deployment, to self-healing).
+Correlation signals (Kubernetes Warning events, Argo CD sync/health) are recorded the same way but never
+escalate: they only join the incident or self-healing run already open for their correlation group.
 
 Ownership boundaries prevent conflicting controllers:
 * Kubernetes probes restart containers; the watchdog never deletes or restarts platform pods.
@@ -16,14 +18,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
+import re
 import threading
 import time
 
 from prometheus_client import Counter, Gauge
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from backend.core.config import settings
 from backend.models.tables import GenerationJob, Heartbeat, OperationalEvent
+from backend.services.alert_service import open_peer
 from backend.services.watchdog_kinds import KINDS
 
 LOG = logging.getLogger("nexora.watchdog")
@@ -38,6 +42,11 @@ CI_RATIO = Gauge("nexora_ci_success_ratio", "Share of the last 30 completed CI r
 CI_DURATION = Gauge("nexora_ci_mean_duration_seconds", "Mean duration of the last 30 completed CI runs")
 CI_RUNS = Gauge("nexora_ci_recent_runs", "Last 30 completed CI runs by conclusion", ["conclusion"])
 HEARTBEAT_LATE = Gauge("nexora_heartbeat_overdue", "1 when a heartbeat missed its deadline", ["name"])
+EVENT_WINDOW_SECONDS = 900  # Kubernetes Warning events older than this are history, not a current signal
+EVENT_LIMIT = 50  # at most this many Warning-event signals per cycle (the most recent win)
+ARGOCD_LIMIT = 50
+ARGOCD_UNHEALTHY = {"Degraded", "Missing"}
+REPLICASET_SUFFIX = re.compile(r"-[a-z0-9]{8,10}$")
 
 
 def now():
@@ -58,6 +67,7 @@ class Finding:
     evidence: dict = field(default_factory=dict)
     recover: object = None  # Level 1 action: callable returning a short result string, or None
     escalate_to_healing: tuple | None = None  # (namespace, deployment) for Level 2/3 self-healing
+    signal: bool = False  # correlation context only: joins an open group, never recovers or escalates
 
 
 # ----------------------------------------------------------------------------- checks
@@ -179,6 +189,108 @@ def check_kubernetes(db, cfg, cluster=None, **_):
     return findings
 
 
+def event_time(item):
+    """When a Kubernetes event last happened (series, legacy lastTimestamp, events.k8s.io eventTime, creation)."""
+    from backend.services.alert_service import parse_time
+
+    for value in ((item.get("series") or {}).get("lastObservedTime"), item.get("lastTimestamp"), item.get("eventTime"),
+                  (item.get("metadata") or {}).get("creationTimestamp")):
+        try:
+            parsed = parse_time(str(value)) if value else None
+        except ValueError:
+            continue
+        if parsed:
+            return aware(parsed)
+    return None
+
+
+def event_correlation(namespace, involved):
+    """namespace/<owning Deployment> for a Pod or ReplicaSet of a Deployment, with the hash suffixes stripped
+    exactly as alert correlation strips them - so a Warning event lands in the same group as an alert, a
+    watchdog finding or a self-healing run about that workload. Any other object: namespace/<its name>."""
+    from backend.services.alert_service import correlation_key
+
+    kind, name = involved.get("kind") or "", involved.get("name") or "unknown"
+    if kind == "Pod":
+        return correlation_key({"namespace": namespace, "pod": name})
+    if kind == "ReplicaSet":
+        return correlation_key({"namespace": namespace, "deployment": REPLICASET_SUFFIX.sub("", name)})
+    return f"{namespace}/{name}"
+
+
+def check_kubernetes_events(db, cfg, cluster=None, **_):
+    """Recent Warning events in the managed namespaces (platform + self-healing), as correlation signals.
+    Repeats - the same reason on the same kind of object of one workload, across pod replacements - collapse
+    into one signal; only the EVENT_LIMIT most recent from the last EVENT_WINDOW_SECONDS are kept."""
+    from backend.services.kubernetes_service import WatchdogCluster
+
+    k = cluster or WatchdogCluster()
+    moment, recent = now(), []
+    namespaces = dict.fromkeys([cfg.kube_namespace, *[n.strip() for n in cfg.healing_namespaces.split(",") if n.strip()]])
+    for namespace in namespaces:
+        for item in k.warning_events(namespace):
+            seen = event_time(item)
+            if item.get("type") == "Warning" and seen and (moment - seen).total_seconds() <= EVENT_WINDOW_SECONDS:
+                recent.append((seen, namespace, item))
+    recent.sort(key=lambda entry: entry[0], reverse=True)
+    groups = {}
+    for seen, namespace, item in recent:
+        involved = item.get("involvedObject") or {}
+        kind, reason = involved.get("kind") or "Object", item.get("reason") or "Unknown"
+        correlation = event_correlation(namespace, involved)
+        key = f"{correlation}/{kind}/{reason}"
+        if key not in groups:
+            if len(groups) >= EVENT_LIMIT:
+                continue
+            groups[key] = {"correlation": correlation, "namespace": namespace, "kind": kind, "reason": reason,
+                           "objects": [], "count": 0, "last_seen": seen.isoformat(),
+                           "message": (item.get("message") or "")[:300]}
+        group = groups[key]
+        group["count"] += int((item.get("series") or {}).get("count") or item.get("count") or 1)
+        name = involved.get("name") or "unknown"
+        if name not in group["objects"] and len(group["objects"]) < 5:
+            group["objects"].append(name)
+    findings = []
+    for key, group in groups.items():
+        target = f"{group['kind'].lower()}/{group['objects'][0]}"
+        more = f" (+{len(group['objects']) - 1} more)" if len(group["objects"]) > 1 else ""
+        evidence = {k: v for k, v in group.items() if k != "correlation"}
+        findings.append(Finding("kubernetes_warning", key, f"Kubernetes Warning {group['reason']} on {target}{more}: "
+                                f"{group['message']}"[:300], "warning", group["correlation"], evidence, signal=True))
+    return findings
+
+
+def check_argocd(db, cfg, cluster=None, **_):
+    """Argo CD Applications out of sync with Git, or Degraded/Missing, as correlation signals on argocd/<app>.
+    Argo CD owns drift and its repair; this only reads. No Argo CD in the cluster (CRD absent): no signal."""
+    from backend.services.kubernetes_service import WatchdogCluster
+
+    k = cluster or WatchdogCluster()
+    findings = []
+    for app in (k.argocd_applications() or [])[:ARGOCD_LIMIT]:
+        name = (app.get("metadata") or {}).get("name")
+        if not name:
+            continue
+        status = app.get("status") or {}
+        sync, health = status.get("sync") or {}, status.get("health") or {}
+        evidence = {
+            "sync_status": sync.get("status", "Unknown"), "health": health.get("status", "Unknown"),
+            "revision": str(sync.get("revision") or "")[:64],
+            "resources": [{"kind": r.get("kind"), "namespace": r.get("namespace", ""), "name": r.get("name"),
+                           "status": r.get("status"), "health": (r.get("health") or {}).get("status")}
+                          for r in status.get("resources") or []
+                          if r.get("status") == "OutOfSync" or (r.get("health") or {}).get("status") in ARGOCD_UNHEALTHY][:10],
+            "conditions": [str(c.get("message") or "")[:300] for c in status.get("conditions") or []][:5]}
+        if evidence["sync_status"] == "OutOfSync":
+            findings.append(Finding("argocd_out_of_sync", name, f"Argo CD application {name} is OutOfSync with Git",
+                                    "warning", f"argocd/{name}", evidence, signal=True))
+        if evidence["health"] in ARGOCD_UNHEALTHY:
+            detail = (health.get("message") or "")[:200]
+            findings.append(Finding("argocd_degraded", name, f"Argo CD application {name} health is {evidence['health']}"
+                                    + (f": {detail}" if detail else ""), "warning", f"argocd/{name}", evidence, signal=True))
+    return findings
+
+
 def check_ci(db, cfg, github=None, **_):
     """GitHub Actions runs queued or running far past their usual duration (stuck CI)."""
     if github is None:
@@ -283,6 +395,8 @@ CHECKS = {
     "vector_store": (check_vector_store, 120),
     "selftest": (check_selftest, 300),
     "kubernetes": (check_kubernetes, 60),
+    "kubernetes_events": (check_kubernetes_events, 60),
+    "argocd": (check_argocd, 120),
     "ci": (check_ci, 300),
     "incident_retention": (check_incident_retention, 86400),
 }
@@ -314,6 +428,10 @@ def record(db, finding):
 def act(db, event, finding, escalate):
     """Level 1 recovery with exponential backoff and an attempt budget, otherwise escalation."""
     moment = now()
+    if finding.signal:
+        join(db, event)
+        db.flush()
+        return
     if event.status == "escalated":
         return
     if finding.recover and event.attempts < MAX_ATTEMPTS:
@@ -338,15 +456,19 @@ def act(db, event, finding, escalate):
     db.flush()
 
 
+def join(db, event):
+    """A correlation signal takes the incident / self-healing run that is open for its group right now, and
+    drops it once that group has closed; it never opens either itself. Re-evaluated every cycle."""
+    peer = open_peer(db, event)
+    event.incident_id, event.healing_run_id = (peer.incident_id, peer.healing_run_id) if peer else (None, None)
+
+
 def escalate(db, event, finding):
     """Open (or join) the incident for this correlation group; hand managed Deployments to self-healing."""
     from backend.services import incident_service
     from backend.services.rag_service import deterministic_diagnosis
 
-    peer = db.scalar(select(OperationalEvent).where(OperationalEvent.correlation_key == event.correlation_key,
-                                                    or_(OperationalEvent.incident_id.is_not(None),
-                                                        OperationalEvent.healing_run_id.is_not(None)),
-                                                    OperationalEvent.status != "resolved", OperationalEvent.id != event.id))
+    peer = open_peer(db, event)
     if peer is not None:  # correlated: one incident, no duplicate diagnosis
         event.incident_id, event.healing_run_id = peer.incident_id, peer.healing_run_id
     if finding.escalate_to_healing and event.healing_run_id is None:

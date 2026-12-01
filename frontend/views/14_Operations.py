@@ -49,6 +49,20 @@ for group in incidents:
                     f"{signal['attempts']} recovery attempt(s)): {signal['summary']}")
             for attempt in signal.get("recovery_log", []):
                 st.caption(f"  L{attempt['level']} attempt {attempt['attempt']}: {attempt['outcome']} - {attempt['result']}")
+        evidence = group.get("evidence") or {}
+        if evidence.get("events") or evidence.get("logs"):
+            st.caption(f"Collected evidence ({evidence['from']})")
+            for event in evidence.get("events", []):
+                st.text(f"event {event.get('type')} {event.get('reason')} {event.get('object')}: {event.get('message')}")
+            for log in evidence.get("logs", []):
+                st.code(log["excerpt"], language="text")
+
+unattached = data.get("unattached_signals", [])
+if unattached:
+    st.caption("Signals with no open incident to join (Kubernetes Warning events, Argo CD status):")
+    for group in unattached:
+        for signal in group["signals"]:
+            st.caption(f"{group['correlation_key']} · {signal['kind']} (x{signal['occurrences']}): {signal['summary']}")
 
 st.subheader("Heartbeats")
 beats = data.get("heartbeats", [])
