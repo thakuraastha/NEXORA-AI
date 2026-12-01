@@ -1,6 +1,7 @@
 """Evidence-grounded self-healing diagnosis: metrics, the business check's answer and the rollout change are
 measured facts in the evidence, and specific signatures turn them into confirmed causes."""
 import copy
+import re
 
 import pytest
 
@@ -132,7 +133,41 @@ def test_prometheus_evidence_reports_values_absence_and_outage_honestly(monkeypa
     assert values["cpu_throttled_ratio"] == "unavailable"
     # Every query is scoped to the workload, never cluster-wide.
     assert all('namespace="nexora-chaos"' in q for q in queries)
-    assert all("chaos\\-shop" in q or 'deployment="chaos-shop"' in q for q in queries)
+    assert all('pod=~"chaos-shop-' in q or 'deployment="chaos-shop"' in q for q in queries)
+    # Each query must parse in PromQL: found live on 1 Dec, re.escape wrote "chaos\\-shop" and Prometheus
+    # answered HTTP 400 "unknown escape sequence" for every query, so every metric read "unavailable".
+    for q in queries:
+        for literal in re.findall(r'"((?:[^"\\]|\\.)*)"', q):
+            promql_string(literal)
+
+
+PROMQL_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                  "\\": "\\", '"': '"', "'": "'"}
+
+
+def promql_string(literal):
+    """Decode a double-quoted PromQL string body as Prometheus does (Go escapes); unknown escapes are errors."""
+    out, i = [], 0
+    while i < len(literal):
+        if literal[i] == "\\":
+            assert literal[i + 1] in PROMQL_ESCAPES, f"PromQL rejects the escape \\{literal[i + 1]} in {literal!r}"
+            out.append(PROMQL_ESCAPES[literal[i + 1]])
+            i += 2
+        else:
+            out.append(literal[i])
+            i += 1
+    return "".join(out)
+
+
+@pytest.mark.parametrize("name, own, other", [
+    ("chaos-shop", "chaos-shop-575d78cd6b-kf8gt", "chaos-shopper-575d78cd6b-kf8gt"),
+    ("web.v2", "web.v2-6d4b48c488-q9n5r", "webxv2-6d4b48c488-q9n5r"),
+])
+def test_pod_pattern_is_a_valid_promql_string_and_matches_only_the_workloads_pods(name, own, other):
+    from backend.services import healing_service
+
+    pattern = re.compile(promql_string(healing_service.pod_pattern(name)))
+    assert pattern.fullmatch(own) and not pattern.fullmatch(other)
 
 
 class Proxy:

@@ -134,3 +134,9 @@ def test_client_waits_long_enough_for_an_approval_and_a_rollout():
 
     lab.kubectl = slow
     assert lab.healthy(180) is False
+
+
+def test_metrics_count_only_measured_values_not_the_presence_of_the_metrics_line():
+    assert load("chaos_lab").measured({"a": "unavailable", "b": None}) == 0
+    assert load("chaos_lab").measured({"a": 0.97, "b": 0, "c": "unavailable", "d": True}) == 2
+    assert load("chaos_lab").measured(None) == 0

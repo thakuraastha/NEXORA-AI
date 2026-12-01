@@ -307,11 +307,20 @@ CPU_THROTTLED = 0.25
 MEMORY_NEAR_LIMIT = 0.9
 
 
+def pod_pattern(name):
+    """The PromQL string body of a regex matching the Deployment's pods (<name>-<template hash>-<suffix>).
+
+    Kubernetes names hold only [a-z0-9.-], so "." is the only regex metacharacter, and inside a PromQL string
+    its backslash must itself be escaped. re.escape alone is wrong here: it writes "\\-", which PromQL rejects
+    as an unknown escape sequence (HTTP 400), so every query failed."""
+    return re.escape(name).replace("\\-", "-").replace("\\", "\\\\") + "-[a-z0-9]+-[a-z0-9]+"
+
+
 def prometheus_evidence(namespace, name):
     """{metric: value | None (no series) | "unavailable" (query failed)} for one workload."""
     import httpx
 
-    values, pods = {}, re.escape(name) + "-[a-z0-9]+-[a-z0-9]+"
+    values, pods = {}, pod_pattern(name)
     try:
         client = httpx.Client(timeout=5)
     except Exception:
