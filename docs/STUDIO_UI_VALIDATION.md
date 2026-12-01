@@ -47,7 +47,7 @@ The sidebar has exactly nine primary entries: Dashboard, Development, CI/CD, Inf
 
 Source hash approval, scope approval, optional additions, dead-code review, exact GitHub diff/PR approval, runtime acceptance checks, release image verification, operation Leases, rollback and healing approval remain in the existing services. The assistant component is shared by its dedicated page and the original Code review tab. Its model narrative is emoji-free at presentation time; source, user messages and cited evidence remain unchanged. The global model instruction requests professional emoji-free explanations without modifying original code or quoted evidence.
 
-Cache entries are keyed by the workspace token fingerprint. Changing or clearing a token cannot reuse another identity's cached response. Existing server authorization remains authoritative. The four new Studio GET routes require an operator on the backend; they expose no mutation API or credential values. Read-only RBAC permits only get/list of Argo Rollouts in nexora-delivery and Kyverno cluster policies. It does not permit create, patch, promote, sync or policy changes.
+Cache entries are keyed by the workspace token fingerprint. Changing or clearing a token cannot reuse another identity's cached response. Existing server authorization remains authoritative. The four new Studio GET routes require an operator on the backend; they expose no mutation API or credential values. Read-only RBAC permits only get/list of Argo Rollouts in nexora-delivery and Kyverno ValidatingPolicy resources. It does not permit create, patch, promote, sync or policy changes.
 
 ## Honest integration states
 
@@ -78,3 +78,12 @@ Publish through the existing reviewed GitHub workflow, retain all scans and test
 ## Limits
 
 HTTP 200 alone does not demonstrate feature correctness. A successful UI smoke test cannot establish universal application-generation correctness, zero future vulnerabilities, permanent cloud availability or a measured two-second generation latency. Unsupported integrations are visible with their actual state rather than completed-looking placeholder actions. No claim of perfect or complete production verification is made until evidence below is populated.
+
+
+## Live verification follow-up
+
+The deployed UI and both backend/frontend workloads were observed on the same immutable image. Nineteen positive backend GET checks returned HTTP 200, including the functional self-test, GitHub, models, Prometheus, runbooks, configuration, Terraform and rollouts. Anonymous access to audit/configuration returned HTTP 401. Browser checks confirmed the new Dashboard and nine-entry navigation, retained project selection, source and runtime evidence, disabled browsing-mode approvals/inference, and embedded dead-code review. No production application approval was manufactured during verification.
+
+Live validation found the Policies endpoint reading the legacy clusterpolicies resource while this project enforces a CEL ValidatingPolicy (policies.kyverno.io/v1). The endpoint and read-only role now target the actual manifest API and include kind/api-version evidence; a regression compares the API read to that checked-in manifest. This changes observation only, not admission policy content or enforcement.
+
+The earlier registry-read retry now has a strict error guard: only the exact post-publication single-line image-not-found response is retried, at most three reads with 2/4-second delays and 30-second read timeouts. Authentication, TLS, ambiguous errors and persistent absence remain failures. Tests/scans/pushes/deployment are not retried.
