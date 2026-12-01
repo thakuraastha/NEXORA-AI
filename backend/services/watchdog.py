@@ -204,7 +204,7 @@ def check_ci(db, cfg, github=None, **_):
         if run.get("conclusion") not in {"success", "neutral"} and age < 86400:
             findings.append(Finding("ci_failed", f"branch/{branch}", f"Latest CI run on {branch} {run.get('conclusion')}: "
                                     f"{run.get('display_title', '')[:120]}", "warning", f"ci/{branch}",
-                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", "")[:7]}))
+                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", "")}))
     for run in runs:
         if run.get("status") not in {"queued", "in_progress", "waiting"}:
             continue
@@ -265,6 +265,16 @@ def check_selftest(db, cfg, run_selftest=None, **_):
                     "nexora/backend", result)]
 
 
+def check_incident_retention(db, cfg, **_):
+    """Daily housekeeping, not a failure check: apply incident-memory retention (never produces findings)."""
+    from backend.services import incident_service
+
+    removed = incident_service.prune(db)
+    if removed:
+        LOG.info("Incident retention removed %s records", removed)
+    return []
+
+
 CHECKS = {
     "generation_jobs": (check_generation_jobs, 30),
     "worker": (check_worker, 30),
@@ -274,6 +284,7 @@ CHECKS = {
     "selftest": (check_selftest, 300),
     "kubernetes": (check_kubernetes, 60),
     "ci": (check_ci, 300),
+    "incident_retention": (check_incident_retention, 86400),
 }
 
 
@@ -341,6 +352,11 @@ def escalate(db, event, finding):
         log = finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
         diagnosis = deterministic_diagnosis(log, reason="watchdog escalation")
         incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="watchdog")
+        sha = str(finding.evidence.get("sha") or "")
+        incident_service.enrich(db, incident, application=event.correlation_key,
+                                severity=finding.severity if finding.severity in incident_service.SEVERITIES else "warning",
+                                category=finding.check, confidence=diagnosis.get("confidence", ""),
+                                commit_sha=sha if len(sha) == 40 else None)
         event.incident_id = incident.id
     if finding.escalate_to_healing:
         from backend.services import healing_service

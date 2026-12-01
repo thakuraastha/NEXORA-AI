@@ -87,6 +87,18 @@ class Incident(Base):
     deployment_status: Mapped[str] = mapped_column(default="not_deployed")
     resolution: Mapped[str] = mapped_column(Text, default="")
     occurrences: Mapped[int] = mapped_column(default=1)
+    # Structured record (migration 0005): what failed, where, how bad, what evidence, how it ended.
+    application: Mapped[str] = mapped_column(String(200), default="")
+    severity: Mapped[str] = mapped_column(String(16), default="unknown")
+    category: Mapped[str] = mapped_column(String(64), default="unknown", index=True)
+    confidence: Mapped[str] = mapped_column(String(32), default="")
+    commit_sha: Mapped[str | None] = mapped_column(String(40))
+    image_digest: Mapped[str | None] = mapped_column(String(300))
+    deployment_version: Mapped[str | None] = mapped_column(String(64))
+    metrics_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    events_json: Mapped[list] = mapped_column(JSON, default=list)
+    recovery_seconds: Mapped[float | None] = mapped_column()
+    lessons_learned: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
 

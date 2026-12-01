@@ -22,12 +22,20 @@ class IncidentOutcome(BaseModel):
 
 @router.get("/api/incidents")
 def incidents(q: str | None = Query(default=None, max_length=30000), limit: int = Query(default=50, ge=1, le=200),
-              db: Session = Depends(get_db)):
-    """Latest incidents, or - with q (a failure log) - the most similar past incidents."""
+              category: str | None = Query(default=None, max_length=64, pattern=r"^[a-z0-9_:-]+$"),
+              trusted: bool | None = None, db: Session = Depends(get_db)):
+    """Latest incidents, or - with q (a failure log) - the most similar past incidents. category and
+    trusted filter both forms (metadata filtering on the vector index for similarity search)."""
     if q:
-        return incident_service.similar(db, retrieval_query(redact(q)), k=min(limit, 10))
-    rows = db.scalars(select(Incident).order_by(Incident.updated_at.desc()).limit(limit))
-    return [incident_service.summary(row) for row in rows]
+        where = {k: v for k, v in {"category": category, "trusted": trusted}.items() if v is not None}
+        if len(where) > 1:
+            where = {"$and": [{k: v} for k, v in where.items()]}
+        return incident_service.similar(db, retrieval_query(redact(q)), k=min(limit, 10), where=where or None)
+    query = select(Incident).order_by(Incident.updated_at.desc())
+    if category:
+        query = query.where(Incident.category == category)
+    rows = [incident_service.summary(row) for row in db.scalars(query.limit(limit * (3 if trusted is not None else 1)))]
+    return [r for r in rows if trusted is None or r["trusted"] is trusted][:limit]
 
 
 @router.get("/api/incidents/{incident_id}")
