@@ -174,6 +174,7 @@ class GitHubService:
                 "scripts/container_smoke.py",
                 "scripts/ci/run.py",
                 "scripts/ci/security_control.py",
+                "scripts/ci/inspect_published_image.py",
                 "scripts/ci/verify_containers.sh",
                 "requirements-ci.lock",
                 "scripts/release.py",

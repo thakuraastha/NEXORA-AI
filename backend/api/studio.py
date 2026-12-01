@@ -46,7 +46,7 @@ def integration(name: str):
         # Do not mistake Prometheus or a filename for a functioning Nagios server.
         return {"status": "Not configured", "detail": "No Nagios integration is configured in this backend. Prometheus and Blackbox checks remain available in Monitoring."}
     resources = {"rollouts": ("argoproj.io", "v1alpha1", "nexora-delivery", "rollouts"),
-                 "policies": ("kyverno.io", "v1", None, "clusterpolicies")}
+                 "policies": ("policies.kyverno.io", "v1", None, "validatingpolicies")}
     if name not in resources:
         raise HTTPException(404, "Unknown integration")
     try:
@@ -59,7 +59,7 @@ def integration(name: str):
             result = api.list_namespaced_custom_object(group, version, namespace, plural, _request_timeout=8)
         else:
             result = api.list_cluster_custom_object(group, version, plural, _request_timeout=8)
-        items = [{"name": r.get("metadata", {}).get("name"), "namespace": r.get("metadata", {}).get("namespace"),
+        items = [{"kind": r.get("kind"), "api_version": r.get("apiVersion"), "name": r.get("metadata", {}).get("name"), "namespace": r.get("metadata", {}).get("namespace"),
                   "generation": r.get("metadata", {}).get("generation"), "spec": r.get("spec", {}),
                   "status": r.get("status", {})} for r in result.get("items", [])]
         return {"status": "Connected", "items": items, "observed_at": datetime.now(timezone.utc).isoformat(),

@@ -213,6 +213,9 @@ jobs:
       contents: read
       packages: write
     steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
       with:
         name: tested-images
@@ -231,14 +234,7 @@ jobs:
         docker push "$IMAGE-amd64"
         docker push "$IMAGE-arm64"
         docker buildx imagetools create -t "$IMAGE" "$IMAGE-amd64" "$IMAGE-arm64"
-        # Verified transient (run 46537189724): GHCR answered "not found" for a manifest list it had just
-        # accepted. Only this read is retried (bounded, backing off); pushes and every gate run once.
-        for wait in 5 10 20 0; do
-          docker buildx imagetools inspect "$IMAGE" && break
-          [ "$wait" = 0 ] && exit 1
-          echo "Registry has not served $IMAGE yet; checking again in ${wait}s"
-          sleep "$wait"
-        done
+        python scripts/ci/run.py --name published-manifest --timeout 120 -- python scripts/ci/inspect_published_image.py "$IMAGE"
     timeout-minutes: 10
 'on':
   # Every commit on every branch is built and tested. A pull request's commits are already

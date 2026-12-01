@@ -55,7 +55,7 @@ def test_studio_rbac_can_only_read_rollout_and_policy_evidence():
     assert len(roles) == 2
     for role in roles:
         assert role['rules'][0]['verbs'] == ['get', 'list']
-        assert set(role['rules'][0]['resources']) <= {'rollouts', 'clusterpolicies'}
+        assert set(role['rules'][0]['resources']) <= {'rollouts', 'validatingpolicies'}
 
 
 def test_generation_supervision_uses_recorded_time_and_the_actual_deadline(monkeypatch):
@@ -73,3 +73,22 @@ def test_generation_supervision_uses_recorded_time_and_the_actual_deadline(monke
     assert value['elapsed_seconds'] >= 50
     monkeypatch.setattr(cfg, 'watchdog_enabled', False)
     assert job_supervision(job)['watchdog']['state'] == 'Disabled'
+
+
+def test_policy_evidence_matches_the_actual_admission_manifest(client, monkeypatch):
+    from pathlib import Path
+    import yaml
+    root = Path(__file__).resolve().parents[1]
+    policy = yaml.safe_load((root / 'kubernetes/security/kyverno-policies.yaml').read_text())
+    assert policy['kind'] == 'ValidatingPolicy'
+    calls = []
+    def listing(*args, **kwargs):
+        calls.append(args)
+        return {'items': [policy]}
+    monkeypatch.setattr('backend.services.kubernetes_service.KubernetesService', lambda: SimpleNamespace(api_client=None))
+    monkeypatch.setattr('kubernetes.client.CustomObjectsApi', lambda _: SimpleNamespace(list_cluster_custom_object=listing))
+    value = client.get('/api/studio/integrations/policies', headers=HEADERS).json()
+    assert calls == [(*policy['apiVersion'].split('/'), 'validatingpolicies')]
+    assert value['items'][0]['name'] == policy['metadata']['name']
+    assert value['items'][0]['kind'] == 'ValidatingPolicy'
+    assert value['items'][0]['spec']['validationActions'] == ['Deny']
