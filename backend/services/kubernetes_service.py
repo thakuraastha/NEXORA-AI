@@ -5,6 +5,7 @@ from backend.core.telemetry import operation
 
 
 LEASE_NAME = "nexora-operation-lock"
+ARGOCD_NAMESPACE = "argocd"  # where Argo CD keeps Applications; nexora-gitops-reader grants list there
 
 
 def valid_name(name):
@@ -314,6 +315,24 @@ class WatchdogCluster(KubernetesService):
         self.coordination.delete_namespaced_lease(
             LEASE_NAME, self.namespace, _request_timeout=10,
             body={"preconditions": {"uid": lease["metadata"]["uid"], "resourceVersion": lease["metadata"]["resourceVersion"]}})
+
+    def warning_events(self, namespace):
+        """Warning events in a namespace (list only; the server filters on type)."""
+        return self.serialize(self.core.list_namespaced_event(valid_name(namespace), field_selector="type=Warning",
+                                                              _request_timeout=10))["items"]
+
+    def argocd_applications(self):
+        """Argo CD Applications (list only). An empty list when Argo CD is not installed: a cluster without
+        the Application CRD (or its namespace) answers 404, which is not a failure of anything."""
+        from kubernetes import client
+
+        try:
+            return client.CustomObjectsApi(self.api_client).list_namespaced_custom_object(
+                "argoproj.io", "v1alpha1", ARGOCD_NAMESPACE, "applications", _request_timeout=10).get("items", [])
+        except Exception as exc:
+            if getattr(exc, "status", None) == 404:
+                return []
+            raise
 
     def stuck_deployments(self, namespace):
         stuck = []

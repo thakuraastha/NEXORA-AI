@@ -15,6 +15,7 @@ import re
 from sqlalchemy import or_, select
 
 from backend.models.tables import OperationalEvent
+from backend.services.watchdog_kinds import SIGNAL_KINDS
 
 IGNORED = {"Watchdog", "InfoInhibitor"}  # Alertmanager's dead-man's switch and inhibition helper
 POD_SUFFIX = re.compile(r"-[a-z0-9]{8,10}-[a-z0-9]{5}$|-[a-z0-9]{5}$")
@@ -46,6 +47,18 @@ def correlation_key(labels):
         if labels.get(field):
             return f"{namespace}/{labels[field]}"
     return f"{namespace}/{labels.get('alertname', 'unknown')}"
+
+
+def open_peer(db, event):
+    """An unresolved event of the same correlation group that already has an incident or self-healing run.
+    Correlation signals (Kubernetes Warning events, Argo CD status) only borrow a group's incident, so they
+    never count as its anchor: a signal outliving its incident must not pull a new failure into the old one."""
+    return db.scalar(select(OperationalEvent).where(OperationalEvent.correlation_key == event.correlation_key,
+                                                    or_(OperationalEvent.incident_id.is_not(None),
+                                                        OperationalEvent.healing_run_id.is_not(None)),
+                                                    OperationalEvent.kind.not_in(SIGNAL_KINDS),
+                                                    OperationalEvent.status != "resolved", OperationalEvent.id != event.id)
+                     .order_by(OperationalEvent.id))
 
 
 def ingest(db, alerts):
@@ -80,10 +93,7 @@ def ingest(db, alerts):
         db.add(event)
         db.flush()
         report["created"].append(event.id)
-        peer = db.scalar(select(OperationalEvent).where(OperationalEvent.correlation_key == event.correlation_key,
-                                                        or_(OperationalEvent.incident_id.is_not(None),
-                                                            OperationalEvent.healing_run_id.is_not(None)),
-                                                        OperationalEvent.status != "resolved", OperationalEvent.id != event.id))
+        peer = open_peer(db, event)
         if peer is not None:
             event.incident_id, event.healing_run_id = peer.incident_id, peer.healing_run_id
             continue

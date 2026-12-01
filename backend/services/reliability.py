@@ -5,6 +5,7 @@ from prometheus_client import Gauge
 from sqlalchemy import select
 
 from backend.models.tables import HealingRun, OperationalEvent
+from backend.services.watchdog_kinds import SIGNAL_KINDS
 
 GAUGES = {
     "mttd_seconds": Gauge("nexora_mttd_seconds", "Mean time to detect (alert start to NEXORA receipt), 7 days"),
@@ -37,7 +38,9 @@ def reliability(db, days=7):
         "window_days": days,
         "events": len(events), "open_events": sum(e.status != "resolved" for e in events),
         "mttd_seconds": mean_seconds([(aware(e.started_at), aware(e.first_seen)) for e in alert_events]),
-        "mttr_seconds": mean_seconds([(aware(e.started_at), aware(e.resolved_at)) for e in events if e.resolved_at]),
+        # Correlation signals resolve by ageing out of their window, not by recovery: not part of MTTR.
+        "mttr_seconds": mean_seconds([(aware(e.started_at), aware(e.resolved_at)) for e in events
+                                      if e.resolved_at and e.kind not in SIGNAL_KINDS]),
         "healing_runs": len(runs), "healed": len(healed),
         "healing_success_rate": round(len(healed) / len(runs), 3) if runs else None,
         "healing_mttr_seconds": mean_seconds([(aware(r.detected_at), aware(r.resolved_at)) for r in healed]),
