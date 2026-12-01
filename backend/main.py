@@ -29,6 +29,9 @@ from backend.api import (
 @asynccontextmanager
 async def lifespan(app):
     from backend.core.database import get_db
+    from backend.core.telemetry import json_server_logs
+
+    json_server_logs()
 
     if get_db not in app.dependency_overrides:
         initialize()

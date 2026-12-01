@@ -9,7 +9,8 @@ from client import setup, api, project_flow, authorized, need_admin
 setup("AST code review")
 project = project_flow(1)
 if not project:
-    st.info("Create an app first. Its files will appear here automatically.")
+    if st.session_state.get("admin_token", "").strip():  # signed-out visitors already got the sign-in hint
+        st.info("Create an app first. Its files will appear here automatically.")
     st.stop()
 pid = project["id"]
 record = api("GET", f"/api/projects/{pid}/review")

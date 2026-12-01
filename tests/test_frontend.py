@@ -685,8 +685,9 @@ def test_dead_code_management_review_and_proposal_flow(ui, monkeypatch):
 
     monkeypatch.setattr("backend.api.deadcode.schedule", synchronous_scan)
     view = page("3_AST_Review.py")
-    # Browsing mode shows no workspace projects and points to workspace access.
-    assert any("Create an app first" in info.value for info in view.info)
+    # Browsing mode shows no workspace projects and says to sign in (projects are private to a workspace).
+    assert any("Sign in to see your projects" in info.value for info in view.info)
+    assert not any("Create an app first" in info.value for info in view.info)
     assert any("Browsing mode" in item.value for item in view.caption)
     assert not view.tabs
     field(view, "Workspace token").input("test-secret").run()
@@ -891,7 +892,7 @@ def test_cached_response_is_never_reused_for_another_token(ui):
 
 
 def test_new_studio_endpoints_keep_operator_auth_and_do_not_expose_secrets(client):
-    for path in ["configuration", "knowledge", "integrations/terraform", "integrations/nagios"]:
+    for path in ["configuration", "knowledge", "integrations/terraform"]:
         assert client.get("/api/studio/" + path).status_code == 401
         response = client.get("/api/studio/" + path, headers={"Authorization": "Bearer test-secret"})
         assert response.status_code == 200
@@ -1048,9 +1049,12 @@ def test_chaos_and_benchmarks_show_not_measured_instead_of_numbers(ui, monkeypat
     assert any("Not measured yet" in item.value for item in view.caption)
     view = page("26_Benchmarks.py")
     clean(view)
-    assert any(item.value.startswith("Not measured yet") for item in view.info)
-    assert badges(view) == [":gray-badge[:material/schedule: Pending] `not_run` ablation experiment"]
-    assert not view.dataframe
+    # Recorded chaos and baseline results are shown as measured; the unrun ablation is one caption, not a table.
+    comparison = view.dataframe[0].value
+    assert list(comparison["baseline"]) == ["B", "C", "D", "E", "A"]
+    assert comparison.set_index("baseline").loc["B", "recovered"] == 0 and comparison.set_index("baseline").loc["A", "experiments"] == 0
+    assert any("No controller ablation run is recorded" in item.value for item in view.caption)
+    assert not any(item.value.startswith("Not measured yet") for item in view.info)
 
 
 def test_account_page_registers_a_developer_shows_the_token_once_and_manages_tokens(ui, monkeypatch):
@@ -1075,3 +1079,27 @@ def test_account_page_registers_a_developer_shows_the_token_once_and_manages_tok
     # The developer's own token list holds exactly its first token; the owner's projects are not visible to it.
     assert [r["name"] for r in ui.client.get("/api/auth/tokens", headers={"Authorization": "Bearer " + token}).json()] == ["first token"]
     assert ui.client.get("/api/projects", headers={"Authorization": "Bearer " + token}).json() == []
+
+
+
+def test_workspace_accounts_see_only_their_pages(ui, monkeypatch):
+    """Registered developers get no menu entries for platform pages that would only answer 403."""
+    from navigation import GROUPS, WORKSPACE_PAGES, visible
+
+    from backend.core.config import settings
+    from backend.services import accounts
+
+    monkeypatch.setattr(settings(), "registration_open", True)
+    monkeypatch.setattr(settings(), "registration_per_hour", 50)
+    accounts._register_times.clear()
+    token = ui.client.post("/api/auth/register", json={"username": "menu-dev"}).json()["token"]
+    assert ui.client.get("/api/access", headers={"Authorization": "Bearer " + token}).json()["platform"] is False
+    assert ui.client.get("/api/access", headers={"Authorization": "Bearer test-secret"}).json()["platform"] is True
+    names = [name for _, pages in GROUPS.values() for name, _, _ in pages]
+    assert WORKSPACE_PAGES <= set(names)
+    assert all(visible(n, True) for n in names), "the platform owner keeps every page"
+    hidden = {n for n in names if not visible(n, False)}
+    assert {"28_Audit", "9_Workspace_Operations", "13_Self_Healing", "5_Kubernetes", "24_Chaos"} <= hidden
+    view = page("30_Account.py", token=token)
+    clean(view)
+    assert view.session_state["workspace.access"]["platform"] is False

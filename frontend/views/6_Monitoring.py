@@ -26,7 +26,7 @@ if active:
             st.warning(error)
     else:
         st.info("Verify the deployed version to connect this project's release to cluster monitoring.")
-application, platform, checks = st.tabs(["Application Metrics", "Platform Health", "Nagios Checks"])
+application, platform = st.tabs(["Application Metrics", "Platform Health"])
 with application:
     refresh = st.button("Retrieve live Prometheus metrics")
     record = snapshot(
@@ -107,13 +107,11 @@ with application:
             st.caption(
                 f"Initial targets: API P95 ≤ {targets['api_p95_seconds']}s · generation P95 ≤ {targets['generation_p95_seconds']}s · server error ratio ≤ {targets['error_rate']:.0%}"
             )
-            for label, key in [("Explore correlated logs", "logs_url"), ("Explore traces", "traces_url")]:
-                if targets.get(key):
-                    st.link_button(label, targets[key])
-            if not targets.get("logs_url") or not targets.get("traces_url"):
-                st.caption(
-                    "Log/trace datasource links require workspace configuration. Request traces are available in Workspace tools."
-                )
+            if targets.get("logs_url"):
+                st.link_button("Explore logs (Cloud Logging)", targets["logs_url"])
+            else:
+                st.caption("The log explorer link is not configured on this backend.")
+            st.caption("Request traces (by request ID) are in Workspace tools.")
 
     if st.button("Read active alerts"):
         from client import api
@@ -126,7 +124,7 @@ with application:
         else:
             st.info("No active alerts returned. This does not verify external notification delivery.")
 with platform:
-    from client import api, authorized
+    from client import api
     st.caption("Live topology and service availability are separate from project metrics.")
     if st.button("Retrieve platform topology"):
         st.session_state["monitor.topology"] = api("GET", "/api/operations/topology")
@@ -137,13 +135,5 @@ with platform:
         st.dataframe(topology.get("workloads", []), hide_index=True)
         if topology.get("cluster_error"):
             st.warning(topology["cluster_error"])
-with checks:
-    from client import authorized, cached_get
-    if authorized("operator"):
-        nagios = cached_get("nagios.status", "/api/studio/integrations/nagios")
-        if nagios:
-            st.info(nagios["status"] + ": " + nagios["detail"])
-    else:
-        st.info("Operator access is required to inspect integration configuration.")
     st.caption("Blackbox availability and functional checks are recorded in Prometheus. Inspect actual alerts in Logs & alerts.")
     st.page_link("views/23_Logs.py", label="Inspect alerts and correlated logs")

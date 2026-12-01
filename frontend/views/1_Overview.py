@@ -1,6 +1,6 @@
 import html
 import streamlit as st
-from client import setup, api, snapshot, snapshot_note, valid_name, authorized, need_admin, activate_project
+from client import setup, api, snapshot, snapshot_note, valid_name, authorized, need_admin, activate_project, signed_out_hint
 
 setup("Overview")
 projects = api("GET", "/api/projects")
@@ -48,7 +48,8 @@ if projects is not None:
                 hide_index=True,
             )
     else:
-        st.info("No projects yet. Create a project or use the AI Generator.")
+        if not signed_out_hint():
+            st.info("No projects yet. Create a project or use the AI Generator.")
 with st.expander("Start a blank project", expanded=False):
     with st.form("overview.create"):
         name = st.text_input("Project name", "my-api", key="overview.name", max_chars=62)

@@ -42,9 +42,6 @@ def integration(name: str):
         paths = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "deploy/terraform").glob("*.tf"))
         return {"status": "Configured" if paths else "Not configured", "files": paths, "configuration": [{"path": path, "source": (ROOT / path).read_text()[:60000]} for path in paths],
                 "detail": "No Terraform plan/apply API is configured. Existing infrastructure uses reviewed deployment scripts."}
-    if name == "nagios":
-        # Do not mistake Prometheus or a filename for a functioning Nagios server.
-        return {"status": "Not configured", "detail": "No Nagios integration is configured in this backend. Prometheus and Blackbox checks remain available in Monitoring."}
     # The deployed admission policy is a Kyverno ValidatingPolicy (policies.kyverno.io/v1), not a legacy
     # ClusterPolicy: reading clusterpolicies always returned an empty "Connected" list.
     resources = {"rollouts": ("argoproj.io", "v1alpha1", "nexora-delivery", "rollouts"),

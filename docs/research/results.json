@@ -1,0 +1,865 @@
+{
+ "title": "NEXORA recorded chaos and research results",
+ "recorded_on": "2026-12-01",
+ "source": "Reports written by scripts/chaos_lab.py on the deployed system (/var/lib/nexora/experiments on nexora-vm), copied unchanged except for removing environment details.",
+ "environment": "Single GCP VM nexora-vm (c3-standard-8, asia-south1-b), K3s, chaos-shop in nexora-chaos; Ollama qwen2.5-coder:7b; every recovery includes the human approval step, given by the script as soon as a run waits for it.",
+ "baselines": {
+  "A": "Manual DevOps recovery: not measured (needs a human operator; not simulated)",
+  "B": "Kubernetes only: NEXORA self-healing off",
+  "C": "AI diagnosis without RAG",
+  "D": "AI with RAG, without the later evidence features",
+  "E": "Complete NEXORA"
+ },
+ "caveats": [
+  "B, C and D have one round per fault (n = 3): indicative only, not statistically significant.",
+  "E reports come from different code versions during the day; see each report's start time and docs/NEXORA_AUDIT_AND_TRACEABILITY.md for what changed.",
+  "Detection time is dominated by the alert rules' for: windows; recovery time by the fixed protocol (validation, approval, observation)."
+ ],
+ "reports": [
+  {
+   "report": "chaos-0b02f1e.json",
+   "started_at": "2026-12-01T12:21:15.283555+00:00",
+   "finished_at": "2026-12-01T12:44:06.341600+00:00",
+   "baseline": "E",
+   "faults": [
+    "slow-response",
+    "oom"
+   ],
+   "rounds": 2,
+   "summary": {
+    "experiments": 4,
+    "detected": 4,
+    "diagnosis_named_cause": 2,
+    "remediation_correct": 4,
+    "metrics_in_evidence": 4,
+    "validated_in_isolation": 4,
+    "recovered": 4,
+    "cleanup_verified": 4,
+    "time_to_detect_s": {
+     "n": 4,
+     "mean": 119.5,
+     "median": 121.0,
+     "stdev": 33.8,
+     "p90": 151,
+     "min": 85,
+     "max": 151
+    },
+    "time_to_recover_s": {
+     "n": 4,
+     "mean": 340,
+     "median": 341.0,
+     "stdev": 72.9,
+     "p90": 406,
+     "min": 272,
+     "max": 406
+    },
+    "second_round_recalled_memory": 2
+   },
+   "results": [
+    {
+     "fault": "slow-response",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 146,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 400,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": false,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 96,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 282,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "slow-response",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 151,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 406,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": false,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 85,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 272,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-3c0756a.json",
+   "started_at": "2026-12-01T13:16:41.203369+00:00",
+   "finished_at": "2026-12-01T13:29:40.234333+00:00",
+   "baseline": "E",
+   "faults": [
+    "slow-response"
+   ],
+   "rounds": 2,
+   "summary": {
+    "experiments": 2,
+    "detected": 2,
+    "diagnosis_named_cause": 2,
+    "remediation_correct": 2,
+    "metrics_in_evidence": 2,
+    "validated_in_isolation": 2,
+    "recovered": 2,
+    "cleanup_verified": 2,
+    "time_to_detect_s": {
+     "n": 2,
+     "mean": 141,
+     "median": 141.0,
+     "stdev": 14.1,
+     "p90": 151,
+     "min": 131,
+     "max": 151
+    },
+    "time_to_recover_s": {
+     "n": 2,
+     "mean": 389,
+     "median": 389.0,
+     "stdev": 31.1,
+     "p90": 411,
+     "min": 367,
+     "max": 411
+    },
+    "second_round_recalled_memory": 1
+   },
+   "results": [
+    {
+     "fault": "slow-response",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 151,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 411,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "measurement",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "slow-response",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 131,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 367,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "measurement",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-85233a5.json",
+   "started_at": "2026-12-01T07:35:43.940677+00:00",
+   "finished_at": "2026-12-01T09:19:41.240406+00:00",
+   "baseline": "E",
+   "faults": [
+    "oom",
+    "crash-after-rollout",
+    "bad-image",
+    "bad-env",
+    "cpu-throttle",
+    "slow-response"
+   ],
+   "rounds": 3,
+   "summary": {
+    "experiments": 18,
+    "detected": 18,
+    "diagnosis_named_cause": 15,
+    "remediation_correct": 18,
+    "validated_in_isolation": 18,
+    "recovered": 18,
+    "cleanup_verified": 18,
+    "time_to_detect_s": {
+     "n": 18,
+     "mean": 134.1,
+     "median": 132.5,
+     "stdev": 40.7,
+     "p90": 186,
+     "min": 85,
+     "max": 191
+    },
+    "time_to_recover_s": {
+     "n": 18,
+     "mean": 342.2,
+     "median": 339.5,
+     "stdev": 38.2,
+     "p90": 384,
+     "min": 287,
+     "max": 387
+    },
+    "second_round_recalled_memory": 12
+   },
+   "results": [
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 105,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 312,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 181,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 387,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-image",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 85,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 307,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-env",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 105,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 307,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "cpu-throttle",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 186,
+     "remediation": "increase_cpu",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 372,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "slow-response",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 150,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 377,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": false,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 85,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 287,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 156,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 357,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-image",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 95,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 322,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-env",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 186,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 387,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "cpu-throttle",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 186,
+     "remediation": "increase_cpu",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 373,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "slow-response",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 151,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 381,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": false,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 85,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 292,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 115,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 322,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-image",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 90,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 307,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-env",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 111,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 302,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "cpu-throttle",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 191,
+     "remediation": "increase_cpu",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 383,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "slow-response",
+     "round": 3,
+     "detected": true,
+     "time_to_detect_s": 151,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 384,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": false,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-baseline-B.json",
+   "started_at": "2026-12-01T15:56:37.009492+00:00",
+   "finished_at": "2026-12-01T16:11:53.964270+00:00",
+   "baseline": "B",
+   "faults": [
+    "oom",
+    "crash-after-rollout",
+    "bad-image"
+   ],
+   "rounds": 1,
+   "summary": {
+    "experiments": 3,
+    "detected": 1,
+    "diagnosis_named_cause": 0,
+    "remediation_correct": 0,
+    "metrics_in_evidence": 0,
+    "validated_in_isolation": 0,
+    "recovered": 0,
+    "no_outage_observed": 0,
+    "cleanup_verified": 3,
+    "time_to_detect_s": {
+     "n": 1,
+     "mean": 79,
+     "median": 79,
+     "stdev": 0.0,
+     "p90": 79,
+     "min": 79,
+     "max": 79
+    },
+    "time_to_recover_s": null,
+    "second_round_recalled_memory": 0
+   },
+   "results": [
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 79,
+     "recovered": false,
+     "time_to_recover_s": null,
+     "cleanup_verified": true,
+     "fault_manifested": true,
+     "nexora_acted": false
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 1,
+     "detected": false,
+     "recovered": false,
+     "time_to_recover_s": null,
+     "cleanup_verified": true,
+     "fault_manifested": true,
+     "nexora_acted": false
+    },
+    {
+     "fault": "bad-image",
+     "round": 1,
+     "detected": false,
+     "recovered": false,
+     "time_to_recover_s": null,
+     "cleanup_verified": true,
+     "fault_manifested": true,
+     "nexora_acted": false
+    }
+   ]
+  },
+  {
+   "report": "chaos-baseline-C.json",
+   "started_at": "2026-12-01T15:42:25.641277+00:00",
+   "finished_at": "2026-12-01T15:56:36.144927+00:00",
+   "baseline": "C",
+   "faults": [
+    "oom",
+    "crash-after-rollout",
+    "bad-image"
+   ],
+   "rounds": 1,
+   "summary": {
+    "experiments": 3,
+    "detected": 3,
+    "diagnosis_named_cause": 3,
+    "remediation_correct": 3,
+    "metrics_in_evidence": 0,
+    "validated_in_isolation": 3,
+    "recovered": 3,
+    "no_outage_observed": 0,
+    "cleanup_verified": 3,
+    "time_to_detect_s": {
+     "n": 3,
+     "mean": 102.7,
+     "median": 96,
+     "stdev": 11.5,
+     "p90": 116,
+     "min": 96,
+     "max": 116
+    },
+    "time_to_recover_s": {
+     "n": 3,
+     "mean": 278.7,
+     "median": 277,
+     "stdev": 7.6,
+     "p90": 287,
+     "min": 272,
+     "max": 287
+    },
+    "second_round_recalled_memory": 0
+   },
+   "results": [
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 96,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 272,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 116,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 287,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-image",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 96,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 277,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-baseline-D.json",
+   "started_at": "2026-12-01T15:27:15.009719+00:00",
+   "finished_at": "2026-12-01T15:42:24.782691+00:00",
+   "baseline": "D",
+   "faults": [
+    "oom",
+    "crash-after-rollout",
+    "bad-image"
+   ],
+   "rounds": 1,
+   "summary": {
+    "experiments": 3,
+    "detected": 3,
+    "diagnosis_named_cause": 3,
+    "remediation_correct": 3,
+    "metrics_in_evidence": 0,
+    "validated_in_isolation": 3,
+    "recovered": 3,
+    "no_outage_observed": 0,
+    "cleanup_verified": 3,
+    "time_to_detect_s": {
+     "n": 3,
+     "mean": 102.7,
+     "median": 101,
+     "stdev": 2.9,
+     "p90": 106,
+     "min": 101,
+     "max": 106
+    },
+    "time_to_recover_s": {
+     "n": 3,
+     "mean": 299,
+     "median": 298,
+     "stdev": 2.6,
+     "p90": 302,
+     "min": 297,
+     "max": 302
+    },
+    "second_round_recalled_memory": 0
+   },
+   "results": [
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 106,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 298,
+     "diagnosis_confidence": "probable",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "crash-after-rollout",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 101,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 297,
+     "diagnosis_confidence": "probable",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "bad-image",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 101,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 302,
+     "diagnosis_confidence": "probable",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-f791561.json",
+   "started_at": "2026-12-01T11:10:24.731251+00:00",
+   "finished_at": "2026-12-01T11:33:26.306050+00:00",
+   "baseline": "E",
+   "faults": [
+    "cpu-throttle",
+    "oom"
+   ],
+   "rounds": 2,
+   "summary": {
+    "experiments": 4,
+    "detected": 4,
+    "diagnosis_named_cause": 4,
+    "remediation_correct": 4,
+    "metrics_in_evidence": 4,
+    "validated_in_isolation": 4,
+    "recovered": 4,
+    "cleanup_verified": 4,
+    "time_to_detect_s": {
+     "n": 4,
+     "mean": 139.5,
+     "median": 146.0,
+     "stdev": 52.4,
+     "p90": 186,
+     "min": 80,
+     "max": 186
+    },
+    "time_to_recover_s": {
+     "n": 4,
+     "mean": 341.2,
+     "median": 340.0,
+     "stdev": 50.8,
+     "p90": 398,
+     "min": 287,
+     "max": 398
+    },
+    "second_round_recalled_memory": 2
+   },
+   "results": [
+    {
+     "fault": "cpu-throttle",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 186,
+     "remediation": "increase_cpu",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 398,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 80,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 287,
+     "diagnosis_confidence": "probable",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "cpu-throttle",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 181,
+     "remediation": "increase_cpu",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 368,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "oom",
+     "round": 2,
+     "detected": true,
+     "time_to_detect_s": 111,
+     "remediation": "increase_memory",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 312,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  },
+  {
+   "report": "chaos-newfaults.json",
+   "started_at": "2026-12-01T14:48:46.495243+00:00",
+   "finished_at": "2026-12-01T15:01:49.824054+00:00",
+   "baseline": "E",
+   "faults": [
+    "probe-failure",
+    "config-drift"
+   ],
+   "rounds": 1,
+   "summary": {
+    "experiments": 2,
+    "detected": 2,
+    "diagnosis_named_cause": 2,
+    "remediation_correct": 2,
+    "metrics_in_evidence": 2,
+    "validated_in_isolation": 2,
+    "recovered": 2,
+    "cleanup_verified": 2,
+    "time_to_detect_s": {
+     "n": 2,
+     "mean": 171,
+     "median": 171.0,
+     "stdev": 28.3,
+     "p90": 191,
+     "min": 151,
+     "max": 191
+    },
+    "time_to_recover_s": {
+     "n": 2,
+     "mean": 391.5,
+     "median": 391.5,
+     "stdev": 75.7,
+     "p90": 445,
+     "min": 338,
+     "max": 445
+    },
+    "second_round_recalled_memory": 0
+   },
+   "results": [
+    {
+     "fault": "probe-failure",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 191,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 445,
+     "diagnosis_confidence": "probable",
+     "diagnosis_headline_source": "model",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    },
+    {
+     "fault": "config-drift",
+     "round": 1,
+     "detected": true,
+     "time_to_detect_s": 151,
+     "remediation": "rollback",
+     "remediation_correct": true,
+     "recovered": true,
+     "time_to_recover_s": 338,
+     "diagnosis_confidence": "confirmed",
+     "diagnosis_headline_source": "measurement",
+     "diagnosis_names_cause": true,
+     "cleanup_verified": true
+    }
+   ]
+  }
+ ]
+}
