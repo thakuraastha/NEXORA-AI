@@ -2,20 +2,20 @@
 # Not applied by deploy/gcp/deploy_on_vm.sh: an operator applies it deliberately, and production is
 # still deployed only by Cloud Build from kubernetes/platform/platform.yaml.
 # - Manual sync only: no syncPolicy.automated, so Argo CD reports drift and waits for an operator.
-# - The nexora-staging project admits only the nexora-staging namespace (plus creating that
+# - The nexora-platform-staging project admits only the nexora-platform-staging namespace (plus creating that
 #   Namespace), so even a mistaken parameter cannot make Argo CD write into production (nexora).
 # - Git-based rollback: scripts/gitops_rollback.py pins spec.source.targetRevision to a reviewed
 #   commit SHA and requests one sync of that revision.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: nexora-staging
+  name: nexora-platform-staging
   namespace: argocd
 spec:
   description: NEXORA staging - chart-managed platform services, manual sync only
   sourceRepos: [https://github.com/thakuraastha/NEXORA-AI.git]
   destinations:
-  - {server: https://kubernetes.default.svc, namespace: nexora-staging}
+  - {server: https://kubernetes.default.svc, namespace: nexora-platform-staging}
   clusterResourceWhitelist:
   - {group: '', kind: Namespace}
   namespaceResourceWhitelist:
@@ -31,7 +31,7 @@ metadata:
   name: nexora-platform-chart
   namespace: argocd
 spec:
-  project: nexora-staging
+  project: nexora-platform-staging
   source:
     repoURL: https://github.com/thakuraastha/NEXORA-AI.git
     targetRevision: main
@@ -41,6 +41,6 @@ spec:
       valueFiles: [values-staging.yaml]
   destination:
     server: https://kubernetes.default.svc
-    namespace: nexora-staging
+    namespace: nexora-platform-staging
   # Deliberately empty: no automated sync, prune or self-heal. Sync is an operator action.
   syncPolicy: {}

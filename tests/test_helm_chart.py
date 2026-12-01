@@ -94,7 +94,7 @@ def test_image_is_a_digest_value_and_production_values_match_platform_manifest()
 
 def test_staging_is_smaller_and_isolated_from_production():
     production, staging = load("values.yaml"), merged(load("values.yaml"), load("values-staging.yaml"))
-    assert staging["namespace"]["name"] == "nexora-staging" and staging["namespace"]["create"] is True
+    assert staging["namespace"]["name"] == "nexora-platform-staging" and staging["namespace"]["create"] is True
     assert staging["backend"]["serviceAccount"]["name"] != "nexora-deployer"
     assert staging["serviceMonitor"]["enabled"] is False
     assert quantity(staging["backend"]["storage"]) < quantity(production["backend"]["storage"])
@@ -114,9 +114,9 @@ def test_chart_application_is_manual_sync_and_confined_to_staging():
     for value_file in app["spec"]["source"]["helm"]["valueFiles"]:
         assert (CHART / value_file).exists()
     assert app["spec"]["source"]["helm"]["valueFiles"] == ["values-staging.yaml"]
-    assert app["spec"]["destination"]["namespace"] == "nexora-staging" == load("values-staging.yaml")["namespace"]["name"]
+    assert app["spec"]["destination"]["namespace"] == "nexora-platform-staging" == load("values-staging.yaml")["namespace"]["name"]
     assert app["spec"]["project"] == project["metadata"]["name"]
-    assert [d["namespace"] for d in project["spec"]["destinations"]] == ["nexora-staging"]
+    assert [d["namespace"] for d in project["spec"]["destinations"]] == ["nexora-platform-staging"]
     assert project["spec"]["clusterResourceWhitelist"] == [{"group": "", "kind": "Namespace"}]
     # The detection-only Application does not pick the chart up, and the production path is unchanged.
     detection = next(d for d in yaml.safe_load_all((ROOT / "kubernetes/gitops/application.yaml").read_text()) if d)
@@ -148,12 +148,12 @@ def test_rendered_staging_chart_stays_in_staging():
     result, rendered = render("-f", str(CHART / "values-staging.yaml"))
     assert result.returncode == 0, result.stderr
     objects = keyed(rendered)
-    assert objects[("Namespace", "nexora-staging")]["metadata"]["labels"] == {"pod-security.kubernetes.io/enforce": "restricted"}
-    assert all(d["metadata"].get("namespace") == "nexora-staging" for d in rendered if d["kind"] != "Namespace")
+    assert objects[("Namespace", "nexora-platform-staging")]["metadata"]["labels"] == {"pod-security.kubernetes.io/enforce": "restricted"}
+    assert all(d["metadata"].get("namespace") == "nexora-platform-staging" for d in rendered if d["kind"] != "Namespace")
     assert ("ServiceMonitor", "nexora-backend") not in objects
     backend = objects[("Deployment", "nexora-backend")]["spec"]
     assert backend["strategy"] == {"type": "Recreate"}
-    assert backend["template"]["spec"]["serviceAccountName"] == "nexora-staging-backend"
+    assert backend["template"]["spec"]["serviceAccountName"] == "nexora-platform-staging-backend"
 
 
 @needs_helm
