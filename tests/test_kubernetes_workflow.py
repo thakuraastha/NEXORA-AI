@@ -22,14 +22,14 @@ def test_review_recomputes_stale_evidence_for_current_hash(client):
             )
         )
         db.commit()
-    first = client.get(f"/api/projects/{pid}/review").json()
+    first = client.get(f"/api/projects/{pid}/review", headers={"Authorization": "Bearer test-secret"}).json()
     assert all(row["content_hash"] == first["project"]["content_hash"] for row in first["reviews"])
     assert "STALE WRONG FINDING" not in json.dumps(first["reviews"])
     with contextmanager(app.dependency_overrides[get_db])() as db:
         p = db.get(Project, pid)
         p.files = {"app/main.py": "def broken("}
         db.commit()
-    second = client.get(f"/api/projects/{pid}/review").json()
+    second = client.get(f"/api/projects/{pid}/review", headers={"Authorization": "Bearer test-secret"}).json()
     assert second["reviews"][0]["report"]["valid"] is False
     assert second["project"]["content_hash"] != first["project"]["content_hash"]
 

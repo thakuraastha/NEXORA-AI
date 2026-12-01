@@ -13,6 +13,14 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite:///{ROOT / 'data/nexora.db'}"
     admin_token: str = ""
     access_users_json: str = "{}"
+    # Self-service developer accounts (multi-tenant Phase 1). Registration is open by the owner's choice; the
+    # guards below bound what anonymous sign-ups can cost on the single VM.
+    registration_open: bool = True
+    registration_max_users: int = 25
+    registration_per_hour: int = 5
+    token_default_days: int = 90
+    token_max_days: int = 365
+    github_oauth_client_id: str = ""
     api_latency_target_seconds: float = 0.5
     generation_target_seconds: float = 120
     metrics_pushgateway_url: str = ""

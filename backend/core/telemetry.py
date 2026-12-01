@@ -151,19 +151,41 @@ def instrument(app):
         token = request_id.set(identifier)
         start = time.monotonic()
         status = 500
+        principal_token = scope_token = None
         try:
             from backend.core.security import workspace_write
             from backend.core.database import get_db
 
             from backend.core.config import settings
 
+            if request.url.path.startswith("/api/"):
+                # Who is calling and which workspace they act in; tenant queries are limited to it.
+                from backend.core.security import resolve_principal
+                from backend.core.tenancy import NO_WORKSPACE, current, scope
+
+                header = request.headers.get("authorization", "")
+                requested = request.headers.get("x-nexora-workspace", "")
+                provider = request.app.dependency_overrides.get(get_db, get_db)
+                sessions = provider()
+                db = next(sessions)
+                try:
+                    principal = resolve_principal(db, header, int(requested) if requested.isdigit() else None)
+                finally:
+                    sessions.close()
+                principal_token = current.set(principal)
+                scope_token = scope.set(principal.workspace_id if principal else NO_WORKSPACE)
+                if principal is not None:
+                    request.state.actor, request.state.role = principal.actor, principal.role
+                    request.state.workspace_id = principal.workspace_id
             if settings().access_users_json != "{}" and request.url.path.startswith("/api/"):
                 from backend.core.security import identity
 
                 actor, role = identity(request.headers.get("authorization", ""))
                 request.state.actor, request.state.role = actor, role
             # The Alertmanager webhook authenticates with its own detection-only token in the route.
-            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path not in {"/api/healing/alerts", "/api/alerts"}:
+            from backend.core.security import PUBLIC_WRITES
+
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.url.path not in PUBLIC_WRITES:
                 workspace_write(request, request.headers.get("authorization", ""))
             response = await call_next(request)
             status = response.status_code
@@ -219,6 +241,12 @@ def instrument(app):
                         except Exception:
                             log.exception("Audit storage failed")
             request_id.reset(token)
+            from backend.core.tenancy import current, scope
+
+            if scope_token is not None:
+                scope.reset(scope_token)
+            if principal_token is not None:
+                current.reset(principal_token)
 
     @app.get("/metrics", include_in_schema=False)
     def metrics():

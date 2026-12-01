@@ -3,9 +3,13 @@ def test_projects(client):
     result = client.post("/api/projects", json={"project_name": "task-manager"}, headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 201
     pid = result.json()["id"]
-    assert client.get(f"/api/projects/{pid}").json()["name"] == "task-manager"
-    assert len(client.get("/api/projects").json()) == 1
-    assert client.get("/api/projects/999").status_code == 404
+    auth = {"Authorization": "Bearer test-secret"}
+    assert client.get(f"/api/projects/{pid}", headers=auth).json()["name"] == "task-manager"
+    assert len(client.get("/api/projects", headers=auth).json()) == 1
+    assert client.get("/api/projects/999", headers=auth).status_code == 404
+    # Anonymous callers see no workspace data.
+    assert client.get("/api/projects").json() == []
+    assert client.get(f"/api/projects/{pid}").status_code == 404
     assert client.post("/api/projects", json={"project_name": "../escape"}, headers={"Authorization": "Bearer test-secret"}).status_code == 422
     assert client.post(f"/api/projects/{pid}/approve", json={"content_hash": "x"}).status_code == 401
 
@@ -72,7 +76,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
     endpoint = f"/api/fixes/{did}/apply"
     assert client.post(endpoint, json={"content_hash": "stale"}, headers=auth).status_code == 409
     assert client.post(endpoint, json={"content_hash": proposal["content_hash"]}, headers=auth).status_code == 200
-    current = client.get(f"/api/projects/{pid}").json()
+    current = client.get(f"/api/projects/{pid}", headers=auth).json()
     assert current["files"][path] == "# Reviewed fix\n"
     assert current["approved_hash"] == ""
     assert client.post(endpoint, json={"content_hash": proposal["content_hash"]}, headers=auth).status_code == 409
@@ -85,4 +89,4 @@ def test_project_edit_delete_authorization(client):
     auth = {"Authorization": "Bearer test-secret"}
     assert client.patch(endpoint, json={"description": "updated"}, headers=auth).json()["description"] == "updated"
     assert client.delete(endpoint, headers=auth).status_code == 204
-    assert client.get(endpoint).status_code == 404
+    assert client.get(endpoint, headers=auth).status_code == 404

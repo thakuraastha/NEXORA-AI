@@ -29,7 +29,12 @@ def test_every_write_operation_requires_workspace_authentication(client):
     webhooks = {"/api/healing/alerts", "/api/alerts"}
     webhook = [row for row in checked if row[2] in webhooks]
     assert len(webhook) == 2 and all(row[0] in {401, 503} for row in webhook)
-    assert [row for row in checked if row[0] != 401 and row[2] not in webhooks] == []
+    # Self-registration is the one intentional anonymous write; an empty body is rejected by validation.
+    registration = {"/api/auth/register"}
+    register = [row for row in checked if row[2] in registration]
+    assert register == [(422, "post", "/api/auth/register")]
+    allowed = webhooks | registration
+    assert [row for row in checked if row[0] != 401 and row[2] not in allowed] == []
 
 
 class FakeCoordination:
@@ -173,7 +178,8 @@ def test_pipeline_sync_recovers_from_a_concurrent_insert(client, monkeypatch):
     raced = {"done": False}
 
     def racing_commit(self):
-        if not raced["done"]:
+        # Race the sync's own insert, not unrelated commits made earlier in the request (e.g. principal lookup).
+        if not raced["done"] and any(isinstance(item, PipelineRun) for item in self.new):
             raced["done"] = True
             self.rollback()
             # A concurrent request records the same GitHub run first.

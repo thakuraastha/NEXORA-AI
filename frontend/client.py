@@ -74,6 +74,9 @@ def api(method, path, **kwargs):
         return None
     headers = {"Authorization": "Bearer " + token} if token else {}
     headers["X-Request-ID"] = action_id()
+    if st.session_state.get("workspace.id"):
+        # The Account page's workspace switcher; the backend accepts it only for workspaces the caller belongs to.
+        headers["X-NEXORA-Workspace"] = str(int(st.session_state["workspace.id"]))
     timeout = kwargs.pop("timeout", 300 if method != "GET" else 30)
     try:
         with st.spinner("Loading workspace data..."):
@@ -180,6 +183,12 @@ def setup(title):
 
 
 def workspace_access():
+    # The Account page signs in, registers and signs out by handing the token over here: the sidebar widget owns
+    # the "admin_token" key, so it may only be changed before the widget is drawn in a run.
+    pending = st.session_state.pop("account.pending_token", None)
+    if pending is not None:
+        st.session_state["admin_token"] = pending
+        st.session_state.pop("workspace.access", None)
     with st.expander("Workspace Access", expanded=False):
         st.text_input(
             "Workspace token",

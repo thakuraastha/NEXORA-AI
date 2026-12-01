@@ -163,8 +163,15 @@ def connection_token(db, row):
 
 
 def visible(row, actor, role):
-    """Connections are private to their creator; operators and legacy unowned rows stay visible."""
-    return not row.created_by or row.created_by == actor or role == "operator"
+    """Connections are private to their creator. Platform operators, and only they, also see legacy unowned rows
+    (those use the platform's own credential). Workspace accounts never reach another user's credential."""
+    from backend.core.tenancy import current
+
+    principal = current.get()
+    platform = principal is None or principal.platform
+    if row.created_by == actor and actor:
+        return True
+    return platform and (not row.created_by or role == "operator")
 
 
 def connection(db, identifier, actor=None, role=None):
@@ -180,13 +187,28 @@ def service(db, identifier):
 
 
 def project_service(db, project_id):
+    """The GitHub client for a project's linked repository. A workspace account must link its own repository:
+    NEXORA never falls back to the platform owner's GitHub credential for it."""
+    from backend.core.tenancy import current
+
     binding = db.get(ProjectGitHubBinding, project_id)
+    principal = current.get()
+    if principal is not None and not principal.platform:
+        if not binding:
+            raise HTTPException(409, "Connect your GitHub account and link a repository to this project first")
+        connection(db, binding.connection_id, principal.actor, principal.role)
+        return service(db, binding.connection_id)
     return service(db, binding.connection_id) if binding else GitHubService()
 
 
 def project_repository(db, project_id):
+    from backend.core.tenancy import current
+
     binding = db.get(ProjectGitHubBinding, project_id)
-    return connection(db, binding.connection_id).repository if binding else settings().github_repository
+    if binding:
+        return connection(db, binding.connection_id).repository
+    principal = current.get()
+    return settings().github_repository if principal is None or principal.platform else ""
 
 
 def public_connection(row):

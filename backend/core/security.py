@@ -7,7 +7,51 @@ from fastapi import Header, HTTPException, Request
 from backend.core.config import settings
 
 
+# What a workspace principal (a registered developer, not the platform) may change. Everything else stays with
+# the platform owner until workspaces get their own namespaces (Phase 2): the shared release target, backups,
+# audit, self-healing, research settings, platform pipelines and GitOps.
+WORKSPACE_API = ("/api/auth/", "/api/access", "/api/projects", "/api/generate", "/api/generation-jobs",
+                 "/api/generation-plans", "/api/generation-capabilities", "/api/models", "/api/analyze",
+                 "/api/github/account", "/api/repositories/")
+PUBLIC_WRITES = {"/api/healing/alerts", "/api/alerts", "/api/auth/register"}
+
+
+def credential(authorization):
+    return hashlib.sha256((authorization or "").encode()).hexdigest()
+
+
+def resolve_principal(db, authorization, requested_workspace=None):
+    """The Principal behind an Authorization header, or None. Configured users and ADMIN_TOKEN keep their exact
+    previous meaning (platform identities in the owner workspace); ``nxr_`` tokens are personal tokens."""
+    from backend.core.tenancy import OWNER_WORKSPACE, Principal
+
+    cfg = settings()
+    cred = credential(authorization)
+    for name, info in json.loads(cfg.access_users_json).items():
+        token = info.get("token", "")
+        if token and hmac.compare_digest(authorization.encode(), ("Bearer " + token).encode()):
+            role = info.get("role", "viewer")
+            return Principal(actor=name, role=role, workspace_id=OWNER_WORKSPACE,
+                             workspace_role="admin" if role == "operator" else role, platform=True, credential=cred)
+    if cfg.admin_token and hmac.compare_digest(authorization.encode(), ("Bearer " + cfg.admin_token).encode()):
+        from backend.services import accounts
+
+        owner = accounts.ensure_owner(db) if db is not None else None
+        return Principal(actor=accounts.OWNER, role="operator", workspace_id=OWNER_WORKSPACE, workspace_role="admin",
+                         platform=True, user_id=owner.id if owner else None, credential=cred)
+    if db is not None and authorization.startswith("Bearer nxr_"):
+        from backend.services import accounts
+
+        return accounts.resolve(db, authorization.removeprefix("Bearer "), requested_workspace, cred)
+    return None
+
+
 def identity(authorization):
+    from backend.core.tenancy import current
+
+    principal = current.get()
+    if principal is not None and principal.credential == credential(authorization):
+        return principal.actor, principal.role
     cfg = settings()
     users = json.loads(cfg.access_users_json)
     for name, info in users.items():
@@ -20,7 +64,16 @@ def identity(authorization):
 
 
 def admin(request: Request, authorization: str = Header(default="")):
+    from backend.core.tenancy import current
+
     actor, role = identity(authorization)
+    principal = current.get()
+    if principal is not None and principal.credential == credential(authorization) and not principal.platform:
+        if not request.url.path.startswith(WORKSPACE_API):
+            raise HTTPException(403, "Platform owner access required; workspace accounts manage their own projects, "
+                                     "tokens and GitHub connection")
+        if principal.token_scope == "read" and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            raise HTTPException(403, "This token is read-only")
     required = (
         "operator"
         if any(part in request.url.path for part in ["/deployments/", "/deliveries/", "/backups", "/audit", "/healing/", "/research/"])

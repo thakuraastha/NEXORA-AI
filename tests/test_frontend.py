@@ -214,8 +214,15 @@ def ui(client, monkeypatch):
     return backend
 
 
-def page(name):
-    return AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run().switch_page("views/" + name).run()
+TOKEN = "test-secret"
+
+
+def page(name, token=""):
+    """Open a page; with a token the visitor is signed in before the page first reads workspace data."""
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30)
+    if token:
+        view.session_state["admin_token"] = token
+    return view.run().switch_page("views/" + name).run()
 
 
 def button(view, label):
@@ -292,7 +299,7 @@ def test_ast_default_is_valid_and_findings_stay_visible(ui):
 
 
 def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui):
-    view = page("1_Overview.py")
+    view = page("1_Overview.py", TOKEN)
     initial = len(view.metric)
     field(view, "Updated description").input("Unsaved project two").run()
     assert len(view.metric) == initial
@@ -352,28 +359,33 @@ def test_generation_and_invalid_inputs(ui):
 def test_ci_details_and_authorization(ui):
     view = page("4_CI_CD.py")
     assert button(view, "Dispatch CI on the default branch").disabled
+    # Browsing mode shows no workspace projects, so there is no project release evidence to load.
+    assert not any(item.label == "Load / refresh project release evidence" for item in view.button)
+    assert any("Browsing mode" in item.value for item in view.caption)
+    button(view, "Read actual job results").click().run()
+    assert any("jobs" in json.loads(item.value) for item in view.json)
+    field(view, "Workspace token").input(TOKEN).run()
+    assert not button(view, "Dispatch CI on the default branch").disabled
     button(view, "Load / refresh project release evidence").click().run()
     stages = [item.value for item in view.markdown]
     assert any(text.startswith("CI · ") for text in stages) and not any(text.startswith("Ci · ") for text in stages)
-    button(view, "Read actual job results").click().run()
+    # Job results read earlier stay visible once the run matches the active project's commit.
     assert any("jobs" in json.loads(item.value) for item in view.json)
-    field(view, "Workspace token").input("test-secret").run()
-    assert any("jobs" in json.loads(item.value) for item in view.json)
-    assert not button(view, "Dispatch CI on the default branch").disabled
     clean(view)
 
 
 def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
     ui.deployments.append({**ui.deployments[0], "name": "project-2-preview"})
     view = page("5_Kubernetes.py")
+    # Browsing mode: no workspace project is active, so nothing can be released.
+    assert button(view, "Deploy and verify; recover on failure").disabled
+    field(view, "Workspace token").input(TOKEN).run()
     button(view, "Read pod status").click().run()
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
     field(view, "Exact tested image").input("latest").run()
     assert button(view, "Deploy and verify; recover on failure").disabled
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
     assert view.warning
-    field(view, "Workspace token").input("test-secret").run()
-    assert button(view, "Deploy and verify; recover on failure").disabled
     field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
     assert not button(view, "Deploy and verify; recover on failure").disabled
     clean(view)
@@ -400,7 +412,9 @@ def test_monitoring_empty_series_and_stale_refresh(ui):
 def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     view = page("7_AI_Diagnostics.py")
     assert button(view, "Retrieve runbooks and diagnose").disabled
-    assert button(view, "Suggest fix for this file").disabled
+    # Browsing mode shows no workspace projects, so no file patch can be requested.
+    assert not any(item.label == "Suggest fix for this file" for item in view.button)
+    assert any("Generate a project before requesting a file patch" in item.value for item in view.info)
     field(view, "Workspace token").input("test-secret").run()
     view.text_area[0].input("Actual failure").run()
     button(view, "Retrieve runbooks and diagnose").click().run()
@@ -409,8 +423,11 @@ def test_diagnosis_and_patch_cannot_follow_a_different_selection(ui):
     button(view, "Suggest fix for this file").click().run()
     clean(view)
     assert view.code[-1].language == "diff"
+    # Signing out hides the workspace project, so the patch cannot be approved.
     field(view, "Workspace token").input("").run()
-    assert button(view, "Approve patch and stage in project").disabled
+    assert not any(b.label == "Approve patch and stage in project" for b in view.button)
+    field(view, "Workspace token").input("test-secret").run()
+    assert not button(view, "Approve patch and stage in project").disabled
     view.selectbox[0].select(1).run()
     assert not any(b.label == "Approve patch and stage in project" for b in view.button)
     assert any("project, file or source changed" in x.value for x in view.info)
@@ -426,7 +443,8 @@ def test_reviewed_patch_stages_only_in_project(ui):
     button(view, "Approve patch and stage in project").click().run()
     clean(view)
     assert any("Patch staged" in s.value for s in view.success)
-    assert "# Reviewed patch" in ui.client.get("/api/projects/2").json()["files"]["app/main.py"]
+    saved = ui.client.get("/api/projects/2", headers={"Authorization": "Bearer test-secret"}).json()
+    assert "# Reviewed patch" in saved["files"]["app/main.py"]
     assert not any("/release" in path or "/rollback" in path for _, path, _ in ui.calls)
 
 
@@ -491,8 +509,8 @@ def test_publish_respects_approval_reserved_branches_and_duplicate_clicks(ui, mo
         "backend.services.artifact_validation.validate_runtime",
         lambda files: {"status": "passed", "executor": "kubernetes", "detail": "test double"},
     )
-    p = ui.client.get("/api/projects/2").json()
     auth = {"Authorization": "Bearer test-secret"}
+    p = ui.client.get("/api/projects/2", headers=auth).json()
     ui.client.post("/api/projects/2/approve", json={"content_hash": p["content_hash"]}, headers=auth)
     ui.client.post("/api/projects/2/validate", json={"content_hash": p["content_hash"], "approved": True}, headers=auth)
     view = page("3_AST_Review.py")
@@ -545,13 +563,25 @@ def test_landing_page_does_not_claim_another_backend_is_nexora(ui, monkeypatch):
 
 
 @pytest.mark.parametrize("kind", ["release", "rollback"])
-def test_operation_failure_remains_visible_after_history_refresh(ui, kind):
+def test_operation_failure_remains_visible_after_history_refresh(ui, kind, monkeypatch):
     view = page("5_Kubernetes.py" if kind == "release" else "8_Rollback_History.py")
-    field(view, "Workspace token").input("incorrect-test-token").run()
     if kind == "release":
+        # An incorrect token sees no workspace project, so a release cannot even be submitted.
+        field(view, "Workspace token").input("incorrect-test-token").run()
         field(view, "Exact tested image").input("ghcr.io/test/repo:" + "a" * 40).run()
+        assert button(view, "Deploy and verify; recover on failure").disabled
+        # A token that stops being valid between reading the project and submitting is refused by the backend.
+        field(view, "Workspace token").input("test-secret").run()
+
+        def revoked(method, url, **kwargs):
+            if method == "POST":
+                kwargs["headers"] = {**kwargs.get("headers", {}), "Authorization": "Bearer incorrect-test-token"}
+            return ui.request(method, url, **kwargs)
+
+        monkeypatch.setattr(httpx, "request", revoked)
         button(view, "Deploy and verify; recover on failure").click().run()
     else:
+        field(view, "Workspace token").input("incorrect-test-token").run()
         field(view, "Reason").input("Investigating a test failure").run()
         view.checkbox[0].check().run()
         button(view, "Request manual rollback").click().run()
@@ -561,8 +591,9 @@ def test_operation_failure_remains_visible_after_history_refresh(ui, kind):
     view.run()
     assert any("valid admin token" in e.value for e in view.error)
     # Rejected authentication must never create a deployment or rollback event.
-    assert ui.client.get("/api/deployment-history").json() == []
-    assert ui.client.get("/api/rollback-history").json() == []
+    auth = {"Authorization": "Bearer test-secret"}
+    assert ui.client.get("/api/deployment-history", headers=auth).json() == []
+    assert ui.client.get("/api/rollback-history", headers=auth).json() == []
 
 
 def test_delivery_approval_is_exact_and_requires_token(ui):
@@ -578,11 +609,14 @@ def test_delivery_approval_is_exact_and_requires_token(ui):
         for ident, char in [(7, "a"), (8, "b")]
     ]
     view = page("4_CI_CD.py")
-    button(view, "Load / refresh project release evidence").click().run()
+    # Browsing mode: approval stays locked even after the exact-image confirmation is ticked.
     assert button(view, "Approve and deploy locally").disabled
     view.checkbox[0].check().run()
     assert button(view, "Approve and deploy locally").disabled
     field(view, "Workspace token").input("test-secret").run()
+    button(view, "Load / refresh project release evidence").click().run()
+    assert button(view, "Approve and deploy locally").disabled
+    view.checkbox[0].check().run()
     assert not button(view, "Approve and deploy locally").disabled
     assert next(item for item in view.selectbox if item.label == "Tested delivery request").options == [
         "7 · aaaaaaaaaaaa"
@@ -602,9 +636,8 @@ def test_delivery_failure_remains_visible_after_refresh(ui):
         }
     ]
     ui.failures["/api/deliveries/7/approve"] = 409
-    view = page("4_CI_CD.py")
+    view = page("4_CI_CD.py", TOKEN)
     button(view, "Load / refresh project release evidence").click().run()
-    field(view, "Workspace token").input("test-secret").run()
     view.checkbox[0].check().run()
     button(view, "Approve and deploy locally").click().run()
     assert any("Last delivery request failed" in error.value for error in view.error)
@@ -625,7 +658,7 @@ def test_generator_submits_selected_model(ui):
 
 def test_generator_without_models_preserves_saved_source(ui):
     ui.models.update({"connected": False, "models": []})
-    view = page("2_AI_Generator.py")
+    view = page("2_AI_Generator.py", TOKEN)
     button(view, "Review app scope").click().run()
     assert any("Choose an installed" in error.value for error in view.error)
     assert not any(path == "/api/generation-jobs" and method == "POST" for method, path, _ in ui.calls)
@@ -652,7 +685,10 @@ def test_dead_code_management_review_and_proposal_flow(ui, monkeypatch):
 
     monkeypatch.setattr("backend.api.deadcode.schedule", synchronous_scan)
     view = page("3_AST_Review.py")
-    assert any("Connect your workspace" in info.value for info in view.info)
+    # Browsing mode shows no workspace projects and points to workspace access.
+    assert any("Create an app first" in info.value for info in view.info)
+    assert any("Browsing mode" in item.value for item in view.caption)
+    assert not view.tabs
     field(view, "Workspace token").input("test-secret").run()
     next(item for item in view.selectbox if item.label == "Source").select("Saved generated project").run()
     button(view, "Start static scan").click().run()
@@ -678,7 +714,11 @@ def test_dead_code_management_review_and_proposal_flow(ui, monkeypatch):
 def test_embedded_dead_code_empty_state_does_not_hide_github_tab(ui):
     view = page("3_AST_Review.py")
     clean(view)
-    assert any("GitHub credentials stay on the backend" in item.value for item in view.info)
+    # A tokenless visitor sees no workspace project, so no review tabs at all.
+    assert not view.tabs
+    view = page("3_AST_Review.py", TOKEN)
+    clean(view)
+    assert [tab.label for tab in view.tabs][-2:] == ["Dead-code review", "GitHub changes"]
 
 
 def test_developer_scope_editor_avoids_model_planning(ui, monkeypatch):
@@ -780,7 +820,7 @@ def test_github_page_understands_and_stages_multi_file_changes(ui, monkeypatch):
 
 
 def test_review_files_activates_the_selected_project_before_switching(ui):
-    view = page("1_Overview.py")
+    view = page("1_Overview.py", TOKEN)
     target = next(item for item in view.button if item.label == "Review files →" and item.key.endswith(".2"))
     target.click().run()
     clean(view)
@@ -883,7 +923,9 @@ def test_operator_evidence_pages_use_real_backend_contracts(ui, name):
 
 def test_developer_assistant_keeps_inference_locked_in_browsing_mode(ui):
     view = page('15_Assistant.py')
-    assert view.chat_input[0].disabled
+    # Browsing mode shows no workspace project, so inference is not reachable at all.
+    assert not view.chat_input
+    assert any("Browsing mode" in item.value for item in view.caption)
     field(view, "Workspace token").input("test-secret").run()
     assert not view.chat_input[0].disabled
     clean(view)
@@ -942,7 +984,7 @@ def test_pipelines_and_releases_use_the_shared_status_badges(ui):
     assert any(label.endswith("· Failed (failure)") for label in labels)
     assert any(label.endswith("· Running (in_progress)") for label in labels)
     assert ":red-badge[:material/error: Failed] `failure`" in badges(view)
-    view = page("4_CI_CD.py")
+    view = page("4_CI_CD.py", TOKEN)
     button(view, "Load / refresh project release evidence").click().run()
     clean(view)
     assert any(item.label.endswith("· Failed (failure)") for item in view.expander)
@@ -1009,3 +1051,27 @@ def test_chaos_and_benchmarks_show_not_measured_instead_of_numbers(ui, monkeypat
     assert any(item.value.startswith("Not measured yet") for item in view.info)
     assert badges(view) == [":gray-badge[:material/schedule: Pending] `not_run` ablation experiment"]
     assert not view.dataframe
+
+
+def test_account_page_registers_a_developer_shows_the_token_once_and_manages_tokens(ui, monkeypatch):
+    from backend.core.config import settings
+    from backend.services import accounts
+
+    monkeypatch.setattr(settings(), "registration_open", True)
+    monkeypatch.setattr(settings(), "registration_per_hour", 50)
+    accounts._register_times.clear()
+    view = page("30_Account.py")
+    clean(view)
+    assert [t.label for t in view.tabs][:2] == ["Sign in with a token", "Create a developer account"]
+    field(view, "Username").input("ui-dev")  # inside a form: submitted together with the button
+    next(b for b in view.button if b.label == "Create account").click().run()
+    clean(view)
+    token = view.session_state["admin_token"]
+    assert token.startswith("nxr_") and any(token in c.value for c in view.code), "shown once on the page"
+    metrics = {m.label: m.value for m in view.metric}
+    assert metrics["Account"] == "ui-dev" and metrics["Workspace role"] == "admin" and metrics["Platform owner"] == "no"
+    view.run()
+    assert not any(token in c.value for c in view.code), "the token is not shown again"
+    # The developer's own token list holds exactly its first token; the owner's projects are not visible to it.
+    assert [r["name"] for r in ui.client.get("/api/auth/tokens", headers={"Authorization": "Bearer " + token}).json()] == ["first token"]
+    assert ui.client.get("/api/projects", headers={"Authorization": "Bearer " + token}).json() == []

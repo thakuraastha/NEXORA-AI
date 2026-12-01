@@ -24,7 +24,8 @@ GROUPS = {
         ("27_Models", "AI models", "Models")]),
     "Administration": ("settings", [
         ("9_Workspace_Operations", "Workspace tools", "Workspace_Operations"),
-        ("28_Audit", "Audit logs", "Audit"), ("29_Configuration", "Configuration", "Configuration")]),
+        ("28_Audit", "Audit logs", "Audit"), ("29_Configuration", "Configuration", "Configuration"),
+        ("30_Account", "Account", "Account")]),
 }
 
 
