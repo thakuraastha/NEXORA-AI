@@ -149,6 +149,12 @@ def stamp(value):
     return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def measured(metrics):
+    """How many Prometheus metrics in the evidence hold a value. The metrics line is always present, so its
+    presence proves nothing: on 1 Dec every query had failed ("unavailable") while the report said True."""
+    return sum(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (metrics or {}).values())
+
+
 def find_run(started, detect_timeout):
     deadline = time.time() + detect_timeout
     while time.time() < deadline:
@@ -187,7 +193,7 @@ def experiment(kind, baseline, approve, detect_timeout):
                   diagnosis_confidence=diagnosis.get("confidence"),
                   diagnosis_names_cause=any(k in text for k in keywords),
                   evidence_collected={"events": len(evidence.get("events") or []), "logs": len(evidence.get("logs") or []),
-                                      "metrics": bool(evidence.get("metrics")), "business_check": bool(evidence.get("business_check"))},
+                                      "metrics_measured": measured(evidence.get("metrics")), "business_check": bool(evidence.get("business_check"))},
                   recalled_incidents=len(diagnosis.get("similar_incidents", [])),
                   remediation=planned, remediation_expected=kind_expected, remediation_correct=planned == kind_expected,
                   validation=(detail.get("validation") or {}).get("reason"))
@@ -221,6 +227,7 @@ def summarize(results, approve):
         "detected": len(detected),
         "diagnosis_named_cause": sum(bool(r.get("diagnosis_names_cause")) for r in detected),
         "remediation_correct": sum(bool(r.get("remediation_correct")) for r in detected),
+        "metrics_in_evidence": sum((r.get("evidence_collected") or {}).get("metrics_measured", 0) > 0 for r in detected),
         "validated_in_isolation": sum(r.get("status_after_validation") == "awaiting_approval" for r in detected),
         "recovered": sum(bool(r.get("recovered")) for r in results),
         "cleanup_verified": sum(bool(r.get("cleanup_verified")) for r in results),
