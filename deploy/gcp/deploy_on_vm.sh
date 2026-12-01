@@ -190,6 +190,7 @@ helm upgrade --install argo-rollouts argo/argo-rollouts --namespace argo-rollout
   --version "$(cat "$SRC/kubernetes/delivery/ARGO_ROLLOUTS_CHART_VERSION")" -f "$SRC/kubernetes/delivery/argo-rollouts-values.yaml" \
   --atomic --wait --timeout 10m >/dev/null
 sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/delivery/canary.yaml" | kubectl apply -f -
+sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/delivery/bluegreen.yaml" | kubectl apply -f -
 kubectl apply -f "$SRC/kubernetes/platform/studio-reader.yaml"
 
 echo "== GitOps drift detection (Argo CD chart $(cat "$SRC/kubernetes/gitops/ARGO_CD_CHART_VERSION"))"

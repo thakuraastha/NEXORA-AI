@@ -1,8 +1,18 @@
-# Intelligent progressive delivery (Argo Rollouts + Prometheus). A new version receives 20 % of the
-# traffic, then 60 %, and is promoted only while Prometheus shows its success rate >= 99 % and p95
-# latency < 300 ms; otherwise the rollout aborts automatically and every request returns to the stable
-# version. Traffic is split by replica count (5 replicas: 1 canary pod = 20 %), so no service mesh
-# is needed. VALIDATION_IMAGE is replaced at deploy time by the validation image digest.
+# Intelligent progressive delivery (Argo Rollouts + Prometheus). A new version moves through canary
+# steps of 10 %, 25 %, 50 % and 100 %, with an observation pause and a Prometheus analysis after each step
+# (success rate >= 99 %, p95 latency < 300 ms, every new replica ready, memory working set < 90 % of its
+# limit). Before the last step the rollout stops at an indefinite pause, so a human must promote it
+# (scripts/progressive_delivery.py --promote canary-shop). A failed analysis aborts automatically and every
+# request returns to the stable version; the abort raises NexoraRolloutAborted (operations-alerts.yaml),
+# which Alertmanager sends to NEXORA as an incident. Blue-green for a second app is in bluegreen.yaml.
+#
+# There is no traffic router: traffic is split by replica count, so a weight is only a share of pods.
+# Argo Rollouts gives the canary ceil(weight x replicas / 100) pods. 8 replicas is the smallest count at
+# which every step is a distinct pod share within 5 percentage points of its weight: 10 % -> 1 pod
+# (12.5 %), 25 % -> 2 (25 %), 50 % -> 4 (50 %), 100 % -> 8. With 4 replicas 10 % and 25 % are the same
+# single pod; with 5 they become 20 / 40 / 60 %; with 7, 14 / 29 / 57 %. kube-proxy balances per
+# connection, so even the achievable shares are approximate.
+# VALIDATION_IMAGE is replaced at deploy time by the validation image digest.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -32,7 +42,8 @@ apiVersion: v1
 kind: ResourceQuota
 metadata: {name: delivery-budget, namespace: nexora-delivery}
 spec:
-  hard: {requests.cpu: '1500m', requests.memory: 1536Mi, limits.memory: 3Gi, pods: '14'}
+  # 8 canary replicas + 2 surge + traffic, and the blue-green pair (2 active + 2 preview + traffic).
+  hard: {requests.cpu: '1500m', requests.memory: 1536Mi, limits.memory: 3Gi, pods: '20'}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -76,16 +87,20 @@ data:
     def metrics():
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
   traffic.py: |
-    """Steady synthetic traffic (about 20 requests/s) so every canary step has data to judge."""
+    """Steady synthetic traffic (up to about 20 requests/s per target) so every step has data to judge.
+    TARGETS is a space-separated URL list (blue-green sends to both its active and preview Services)."""
+    import os
     import time
     import urllib.error
     import urllib.request
 
+    TARGETS = os.environ.get("TARGETS", "http://canary-shop:8000/").split()
     while True:
-        try:
-            urllib.request.urlopen("http://canary-shop:8000/", timeout=2).read()
-        except (urllib.error.URLError, OSError):
-            pass
+        for target in TARGETS:
+            try:
+                urllib.request.urlopen(target, timeout=2).read()
+            except (urllib.error.URLError, OSError):
+                pass
         time.sleep(0.05)
 ---
 apiVersion: v1
@@ -98,15 +113,18 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata: {name: canary-health, namespace: nexora-delivery}
+# Judges only the new version's pods (their pod-template hash), so it serves both the canary steps and
+# the blue-green pre-promotion analysis. initialDelay lets fresh pods serve before the first measurement.
 spec:
   args:
   - name: canary-hash
   metrics:
   - name: success-rate
-    interval: 20s
+    initialDelay: 15s
+    interval: 15s
     count: 3
     failureLimit: 0
-    # No traffic yet (NaN) is inconclusive rather than a pass.
+    # No traffic yet (empty or NaN) fails the measurement rather than passing it.
     successCondition: len(result) > 0 && result[0] >= 0.99
     provider:
       prometheus:
@@ -115,7 +133,8 @@ spec:
           sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}", code!~"5.."}[1m]))
           / sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m]))
   - name: p95-latency
-    interval: 20s
+    initialDelay: 15s
+    interval: 15s
     count: 3
     failureLimit: 0
     successCondition: len(result) > 0 && result[0] < 0.3
@@ -124,25 +143,70 @@ spec:
         address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
         query: |
           histogram_quantile(0.95, sum by (le) (rate(canary_http_request_duration_seconds_bucket{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])))
+  # Availability: ready / desired replicas of the new ReplicaSet (kube-state-metrics). One failed
+  # measurement is tolerated: kube-state-metrics is scraped every 30 s and can trail a scale-up.
+  - name: availability
+    initialDelay: 15s
+    interval: 15s
+    count: 3
+    failureLimit: 1
+    successCondition: len(result) > 0 && result[0] >= 1
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          sum(kube_replicaset_status_ready_replicas{namespace="nexora-delivery", replicaset=~".+-{{args.canary-hash}}"})
+          / sum(kube_replicaset_spec_replicas{namespace="nexora-delivery", replicaset=~".+-{{args.canary-hash}}"})
+  # Resource: the new version's worst pod memory working set as a share of its memory limit, so a leak
+  # or bloat stops the rollout before the OOM kill does.
+  - name: memory-vs-limit
+    initialDelay: 15s
+    interval: 15s
+    count: 3
+    failureLimit: 0
+    successCondition: len(result) > 0 && result[0] < 0.9
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          max(
+            sum by (pod) (container_memory_working_set_bytes{namespace="nexora-delivery", container="app", pod=~".+-{{args.canary-hash}}-[a-z0-9]{5}"})
+            / sum by (pod) (kube_pod_container_resource_limits{namespace="nexora-delivery", container="app", resource="memory", pod=~".+-{{args.canary-hash}}-[a-z0-9]{5}"})
+          )
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata: {name: canary-shop, namespace: nexora-delivery}
 spec:
-  replicas: 5
+  # 8 replicas: the smallest count at which 10/25/50/100 % are distinct pod shares (see the header).
+  replicas: 8
   revisionHistoryLimit: 4
   selector:
     matchLabels: {app: canary-shop}
   strategy:
     canary:
+      # Each step shifts pods, observes for 20 s, then analyses (about 50 s). A healthy release reaches
+      # the approval gate in about 4 minutes, so the whole driver run takes about 10.
       steps:
-      - setWeight: 20
-      - pause: {duration: 40s}
+      - setWeight: 10   # 1 of 8 pods (12.5 %)
+      - pause: {duration: 20s}
       - analysis:
           templates: [{templateName: canary-health}]
           args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
-      - setWeight: 60
-      - pause: {duration: 40s}
+      - setWeight: 25   # 2 of 8 pods (25 %)
+      - pause: {duration: 20s}
+      - analysis:
+          templates: [{templateName: canary-health}]
+          args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
+      - setWeight: 50   # 4 of 8 pods (50 %)
+      - pause: {duration: 20s}
+      - analysis:
+          templates: [{templateName: canary-health}]
+          args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
+      # Promotion approval: an indefinite pause; only a human promote continues to 100 %.
+      - pause: {}
+      - setWeight: 100  # 8 of 8 pods
+      - pause: {duration: 20s}
       - analysis:
           templates: [{templateName: canary-health}]
           args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]

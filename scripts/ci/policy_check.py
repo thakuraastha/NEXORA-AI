@@ -16,7 +16,8 @@ CLI = "ghcr.io/kyverno/kyverno-cli:v1.19.2@sha256:322ec5044d600930cb3af0e56dc331
 POLICIES = ROOT / "kubernetes/security/kyverno-policies.yaml"
 # Manifests that create workloads in the policed namespaces. PLATFORM_IMAGE is replaced at deploy time
 # by the exact pushed digest, so a digest-shaped placeholder stands in for it here.
-MANIFESTS = ["kubernetes/platform/platform.yaml", "kubernetes/platform/ollama.yaml", "kubernetes/chaos/lab.yaml", "kubernetes/delivery/canary.yaml"]
+MANIFESTS = ["kubernetes/platform/platform.yaml", "kubernetes/platform/ollama.yaml", "kubernetes/chaos/lab.yaml", "kubernetes/delivery/canary.yaml",
+             "kubernetes/delivery/bluegreen.yaml"]
 PLACEHOLDER = "registry.invalid/nexora/platform@sha256:" + "0" * 64
 
 

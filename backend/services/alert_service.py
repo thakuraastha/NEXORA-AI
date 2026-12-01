@@ -36,9 +36,10 @@ def parse_time(value):
 def correlation_key(labels):
     """The affected workload. `service`, `instance` and `job` on kube-state-metrics or exporter alerts name
     the scrape target that reported the problem, not the workload, so the pod outranks them (live finding:
-    a chaos-shop crash was filed under nexora-monitoring-kube-state-metrics)."""
+    a chaos-shop crash was filed under nexora-monitoring-kube-state-metrics). `rollout` is an Argo Rollouts
+    workload (NexoraRolloutAborted); its pods strip to the same key, so an abort and a pod alert share one."""
     namespace = labels.get("namespace", "cluster")
-    for field in ("deployment", "statefulset", "daemonset", "job_name"):
+    for field in ("deployment", "statefulset", "daemonset", "rollout", "job_name"):
         if labels.get(field):
             return f"{namespace}/{labels[field]}"
     if labels.get("pod"):
