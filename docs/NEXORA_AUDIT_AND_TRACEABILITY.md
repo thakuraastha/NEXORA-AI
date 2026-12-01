@@ -1,7 +1,8 @@
 # NEXORA — Project Audit, Gap Analysis and Requirement Traceability
 
-Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16 and the
-18-experiment chaos run after PRs #17–#20. Code audited: `main` at `c22ffc8`, then `35b8342`, then `85233a5`. Live evidence was collected on the deployed system (VM
+Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16, the
+18-experiment chaos run after PRs #17–#20, and the evening releases #21–#39 with their live checks. Code audited:
+`main` at `c22ffc8`, then `35b8342`, `85233a5` and finally `1b044cf`. Live evidence was collected on the deployed system (VM
 `nexora-vm`, c3-standard-8, K3s, asia-south1-b).
 
 Statuses follow the specification:
@@ -29,8 +30,8 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
-| Implemented but failing | The watchdog reports each platform deploy as a vector-store outage (`Recreate` restart). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23), duplicate incidents (PR #24), slow-response headline (PR #26), leftover-pod verification and revert overwrite (PR #19) |
-| Missing | SBOM; staging environment; blue-green; placeholder-output detection; distinct probe-failure and drift chaos faults; Baselines A–D (only complete NEXORA has repeated trials) |
+| Implemented but failing | Rollout abort alert (phase `Abort` not matched; fix PR #41). Probe-404 cause dropped when older than the newest 12 events (fix PR #40). Argo CD `nexora-cluster-config` OutOfSync on 10 resources (unexplained). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: metric evidence (#23), duplicate incidents (#24), slow-response headline (#26), deploy-time vector-store alarm (#28), leftover-pod verification and revert overwrite (#19) |
+| Missing | Baseline A (needs a human operator); repeated trials for baselines B–D; automatic posting of scan summaries to the CVE history; multi-tenant accounts and workspaces (requested 1 Dec, not started) |
 | Redundant or conflicting | ~~`kubernetes/platform/cloudbuild.yaml`~~ (removed 1 Dec; the trigger uses `deploy/gcp/cloudbuild.yaml`); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
 ## 3. Gap analysis and implementation order
@@ -43,17 +44,17 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | G2 | Cached images never removed on the node (55 GB) | Disk grew 7 GB in a day | **Done**: PR #13; the deploy removed 12 unreferenced images, and disk fell from 63,731 to 55,558 MiB | — |
 | G3 | Healing evidence had no metrics, business-check answer or change history | Evidence-grounded RCA | **Done**: business check and change history (PR #15); metrics (PR #23, verified live 1 Dec 11:10: 5 of 5 values in 4 of 4 runs). Stricter confirmed grade (PR #19). Slow-response signature in PR #24 | Merge #24 |
 | G4 | Incident record lacked the spec 11 fields, retention and metadata filtering | Spec 11 field list | **Done**: PR #20 merged and deployed; 17 of 17 self-healing records in the chaos run carry category, severity, commit or digest, recovery time and lessons | — |
-| G5 | No SBOM; exceptions have no expiry; thresholds hardcoded; Policies page broken; security dashboard has no CVE data | Spec 7 | Trivy CycloneDX SBOM in Cloud Build and CI, `expired_at` enforced in CI, one threshold file, CRD fix, dashboard from stored scan results | Merge |
+| G5 | No SBOM; exceptions had no expiry; thresholds hardcoded; no CVE data | Spec 7 | **Done**: exceptions with expiry and one thresholds file (PR #17); CycloneDX SBOM from the pinned Trivy in CI and Cloud Build (PR #33, `bomFormat: CycloneDX` seen in build `a5f0407c`); CVE history table, API and Vulnerabilities page (PR #33, #34). Builds do not post to the history yet (needs a scoped token) | Token for automatic posting |
 | G6 | Chaos lab: no report file, no SIGTERM cleanup, no overlap lock, missing CPU / env / latency / probe / drift faults | Spec 12 protocol and safety | **Done** except probe and drift faults: PR #19 merged; 6 fault types × 3 rounds ran live with a JSON report | Probe and drift faults: merge |
-| G7 | Canary 20/60 → 10/25/50/100; blue-green; availability and resource analysis; promotion approval; abort → incident | Spec 9 | Extend `canary.yaml`, add a blue-green Rollout, abort alert | Merge |
+| G7 | Canary 20/60 → 10/25/50/100; blue-green; availability and resource analysis; promotion approval; abort → incident | Spec 9 | **Implemented** (PR #39): steps 10/25/50/100 on 8 replicas, approval pause before 100, availability and memory analyses, blue-green Rollout, `NexoraRolloutAborted` → incident. Live run: section 4b | — |
 | G8 | Artifact Registry had no cleanup policy (11.9 GB and growing) | Spends free-trial credit | **Done**: Terraform applied 1 Dec (keep newest 10 per image, delete older after 7 days). The dry run showed 0 deletions today; trimming starts 5 Dec | Approved and applied |
-| G9 | Platform deployed on every `main` push with no human gate; no staging | Spec 3.3 and 3.4 approval | **Approval done**: the trigger requires approval (applied 1 Dec; builds `35b8342` and `ae589c1` observed PENDING). Staging is still missing | Approved and applied |
+| G9 | Platform deployed on every `main` push with no human gate; no staging | Spec 3.3 and 3.4 approval | **Done**: platform builds need approval (1 Dec). Staging for user applications (PR #38): `nexora-staging` namespace live with quota, LimitRange and no-egress policy; production releases refused unless the same digest passed staging. First staging release needs the `ghcr-pull` secret and a bootstrap | Secret for first use |
 | G10 | Terraform plan not in CI | Spec 10 | **Done**: keyless WIF, read-only identity. The CI plan passes and reports 1 in-place update (VM log-rotation metadata) | Approved and applied |
-| G11 | No NEXORA Helm chart; GitOps cannot sync or roll back through Git | Spec 8 | Chart for the platform, Argo CD manual sync with approval, Git-revision rollback | Merge |
-| G12 | Baselines A–E not run; no median or percentiles | Spec 16 | Complete NEXORA: 18 experiments with mean, median, standard deviation and p90 (section 4a). Baselines A–D still not run; about 2–3 VM hours each | Run time on the VM |
-| G13 | Correlation IDs not end-to-end; logs not JSON | Spec 15 | Accept incoming IDs, frontend sends one, JSON log formatter | Merge |
+| G11 | No NEXORA Helm chart; GitOps cannot sync or roll back through Git | Spec 8 | **Implemented, not switched over** (PR #35): `charts/nexora` renders identically to `platform.yaml` (test), staging values, a manual-sync Argo CD Application confined to `nexora-platform-staging`, and `scripts/gitops_rollback.py` (dry run by default). Production still deploys through `deploy_on_vm.sh`; the Application has not been synced live | Decide the switch-over |
+| G12 | Baselines A–E not run; no median or percentiles | Spec 16 | **Partly done**: E with 18 runs (section 4a); B, C, D one round each on 3 faults (section 4c); A not measured (needs a human). Repeated trials for B–D still needed (about 2–3 VM hours each) | Run time on the VM |
+| G13 | Correlation IDs not end-to-end; logs not JSON | Spec 15 | **Done** (PR #30): verified live 1 Dec 15:29, an incoming `X-Request-ID` is echoed with a valid `traceparent`, and backend logs are JSON lines. Uvicorn access logs are not JSON | — |
 | G14 | Platform backend uses `Recreate`, so every deploy has downtime | Spec 3.4 rolling updates | Inherent to SQLite on a ReadWriteOnce volume; documented as a limitation unless the database moves | Design decision |
-| G15 | Stale and duplicate items | Maintainability | Remove `kubernetes/platform/cloudbuild.yaml`, merge the duplicate page | Merge |
+| G15 | Stale and duplicate items | Maintainability | **Done**: `kubernetes/platform/cloudbuild.yaml` removed (PR #29); Security scans and Vulnerabilities pages now have distinct jobs (PR #34) | — |
 
 ## 4. Live evidence log (deployed system)
 
@@ -97,6 +98,15 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | 1 Dec 13:15 (3c0756a) | Deploy of #26 (build `fedb3acf`, approved) | Success; digest verified, self-test passed. Image cleanup removed 1 (763 MB) |
 | 1 Dec 13:16–13:29 (3c0756a) | Live check of PR #26: slow responses, 2 rounds | 2 of 2 healed (rollback, correct). **Headline is the measured cause in 2 of 2**: "The application responds too slowly: … no answer within the time limit", `headline_source` = measurement, graded confirmed; the model's "repeated restarts" kept as "AI's reading". Detect 151 / 131 s, recover 411 / 367 s |
 | 1 Dec 13:15 | Side finding | The watchdog's vector-store check recorded a critical `vector_store_unavailable` incident during the 11:09 deploy and again during the 13:15 deploy (`occurrences` 2): the backend restart (`Recreate`) is reported as an outage |
+| 1 Dec 14:13 (0ce26ac) | Deploy of #28 (Chroma opened one at a time) | No `vector_store_unavailable` event after the backend restart (previous deploys raised one each) |
+| 1 Dec 14:40 | Terraform apply (approved): kubelet log rotation | 1 in-place change to the VM startup metadata, 0 added, 0 destroyed; active from the next VM boot |
+| 1 Dec 14:46 (c26a0be) | Deploy of #29–#33 (build `a5f0407c`) | Success; Cloud Build log contains the CycloneDX SBOM (`bomFormat: CycloneDX`) |
+| 1 Dec 14:48–15:01 (c26a0be) | New chaos faults (PR #31), 1 round | **probe-failure**: detected 191 s (`NexoraHealingUnavailable`), rollback (correct), healed 445 s; headline missed the cause (the 404 probe events were older than the newest 12 events read; fix PR #40). **config-drift**: detected 151 s (`NexoraLabAppIncorrect`), rollback, healed 338 s, headline the measured cause, confirmed. Both cleanups verified |
+| 1 Dec 15:25 (1b044cf) | Deploy of #34–#39 (build `027e2bfc`) | Success; `nexora-staging` namespace, quota, LimitRange and no-egress policy created; blue-green Rollout and Services created; migration head `0008_release_environment` |
+| 1 Dec 15:29 | Correlation IDs and JSON logs (PR #30) | Incoming `X-Request-ID: live-check-0001` echoed with a valid `traceparent`; backend log lines are JSON |
+| 1 Dec 15:29 | Correlation signals (PR #32) | 5 Kubernetes Warning signals and 1 Argo CD OutOfSync signal recorded. **Open finding:** `nexora-cluster-config` is OutOfSync on 10 resources (monitoring ConfigMaps, log-shipper DaemonSet, alert rules, validation namespace objects, two NetworkPolicies, the Kyverno policy) while Healthy; not yet explained |
+| 1 Dec 15:27–15:38 | Progressive delivery (PR #39), section 4b | Canary held at the approval gate, promoted on approval, 30%-error release aborted at 1/8 pods with stable serving; blue-green preview held, active switched only on approval, bad release aborted with active untouched. **Abort alert never fired** (phase is `Abort`, rule matched `Degraded`); fix PR #41 |
+| 1 Dec 15:27–16:12 | Research baselines D, C, B (PR #36), section 4c | One round each of OOM, crash after rollout, bad image; baseline restored to E afterwards |
 
 ## 4a. Chaos experiments: 18 runs on complete NEXORA
 
@@ -128,6 +138,53 @@ Findings, failures included:
 - **Slow responses were never diagnosed** because the timeout reached the evidence as `MaxRetryError` (PR #24). The report's old `metrics: true` only meant the metrics line existed; PR #23 counts measured values instead.
 - **Memory recall did not separate the rounds.** Each run recalled 3 earlier incidents, round 1 included, because the store already held incidents from earlier days. This run does not measure a learning effect.
 - **Detection time is mostly the alert rules' `for:` windows**, not NEXORA's code: 30 s for CrashLoopBackOff and ImagePullBackOff, 2 m for unavailable replicas and for CPU throttling (over a 2 m rate). Add Prometheus scrape and evaluation intervals and the Alertmanager group wait.
+
+## 4b. Progressive delivery (live, 1 Dec 15:27–15:38 UTC, main 1b044cf)
+
+`scripts/progressive_delivery.py --mode all`. Traffic is split by pod count (no traffic router): 10/25/50/100
+are 1/8, 2/8, 4/8 and 8/8 pods.
+
+| Check | Canary | Blue-green |
+|---|---|---|
+| Good release waits for human approval | Held at the gate (50 %) for 215 s until promoted | Preview held after pre-promotion analysis until promoted |
+| Promotion on approval | Healthy 71 s after approval | Active switched 5 s after approval |
+| 30 %-error release | Aborted by `success-rate` analysis at 1/8 pods; stable kept serving | Aborted by pre-promotion analysis; active Service untouched |
+| Abort → `NexoraRolloutAborted` → incident | **Failed**: alert never fired | **Failed**: alert never fired |
+
+Cause of the failure: `rollout_info` reported phases Progressing, Paused, **Abort** and Completed; the rule
+selected only `Degraded`. Fix in PR #41, live re-run pending.
+
+## 4c. Research baselines (live, 1 Dec 15:27–16:12 UTC, main 1b044cf, 1 round per fault)
+
+Same chaos lab, same faults (OOM, crash after rollout, bad image), switched at runtime with
+`PUT /api/research/baseline` (PR #36). Baseline E figures are the same three faults from section 4a (3 rounds
+each, main 85233a5, earlier the same day), so code version and time differ. **n = 3 per baseline (n = 9 for E):
+indicative only, not statistically significant.**
+
+| Baseline | Detected | Correct plan | Recovered | Detect mean / median (s) | Recover mean / median (s) | Headline names the cause |
+|---|---|---|---|---|---|---|
+| A — manual recovery | not measured: needs a human operator; not simulated | | | | | |
+| B — Kubernetes only | 1 of 3 healing runs recorded (OOM at 79 s); NEXORA acted 0 times | n/a | **0 of 3** within 300 s (fault observed in all 3) | — | — | n/a |
+| C — AI, no RAG | 3 of 3 | 3 of 3 | 3 of 3 | 102.7 / 96 | 278.7 / 277 | **3 of 3** (all graded confirmed) |
+| D — AI + RAG | 3 of 3 | 3 of 3 | 3 of 3 | 102.7 / 101 | 299.0 / 298 | 1 of 3 (OOM and bad image headlined "CrashLoopBackOff"; graded probable) |
+| E — complete NEXORA | 9 of 9 | 9 of 9 | 9 of 9 | 110.8 / 95 | 321.4 / 312 | see section 4a |
+
+Observations, not conclusions:
+
+- **Without NEXORA (B) nothing recovered**: Kubernetes restarts alone did not fix any of the three faults within
+  300 s. In B only the OOM run was recorded as detected: alerts from the previous unrepaired fault were still
+  open, so later alerts refreshed them instead of opening runs. B detection is therefore not comparable.
+- **Recovery time is dominated by the fixed protocol** (alert `for:` windows, isolated validation, approval,
+  30 s observation), so C, D and E differ by tens of seconds, within the variation seen in section 4a.
+- **D's headlines were worse than C's.** D recalled 3 past incidents per run, whose headlines said "repeated
+  restarts"; C recalled none. Plausible but unproven explanation: recalled history biased the model. Needs
+  repeated trials before any claim.
+- E ran before PR #26 (measured-cause headline) and with metrics missing (fixed in PR #23), so E's diagnosis
+  row is not comparable to C and D either.
+
+Reproduce: `scripts/chaos_lab.py --baseline {B,C,D,E} --faults oom,crash-after-rollout,bad-image --confirm`
+(`--approve` for C/D/E, `--recovery-window 300` for B), on the VM with `NEXORA_API` and an operator
+`NEXORA_TOKEN`. Reports: `/var/lib/nexora/experiments/chaos-baseline-{B,C,D}.json`.
 
 ## 5. Resource utilization and cost
 
@@ -204,10 +261,10 @@ Expected output is the requirement itself.
 | CD-1 | Package and build production images | VERIFIED AND PASSING | `deploy/gcp/cloudbuild.yaml` | `test_ci_audit.py` | Deploy of c22ffc8 succeeded |
 | CD-2 | Scan images for vulnerabilities | VERIFIED AND PASSING | Trivy HIGH, CRITICAL, `--ignore-unfixed`, before push | same | Unfixed CVEs never block |
 | CD-3 | Immutable digests | VERIFIED AND PASSING (platform) / PARTIALLY IMPLEMENTED (app) | `deploy_on_vm.sh:10-12`, `verify_rollout.py` | `test_live_digest_and_http_are_both_required` | App delivery uses the SHA tag |
-| CD-4 | SBOM | NOT IMPLEMENTED | — | — | G5 |
+| CD-4 | SBOM | VERIFIED AND PASSING (Cloud Build) | Trivy `convert --format cyclonedx` in `ci.yml` and `deploy/gcp/cloudbuild.yaml` | `test_scan_history.py` | CycloneDX output in build `a5f0407c`; builds keep it in the log, no bucket |
 | CD-5 | Publish to the existing registry | VERIFIED AND PASSING | Artifact Registry and GHCR | `test_publish_retries_only_the_registry_read_after_write` | No signing |
 | CD-6 | Generate and validate manifests | VERIFIED AND PASSING | Kyverno CLI with negative fixtures, `trivy config` | `test_admission_policies_cover_every_workload_kind…` | No schema check (kubeconform) |
-| CD-7 | Staging and production configurations | NOT IMPLEMENTED | — | — | G9 |
+| CD-7 | Staging and production configurations | IMPLEMENTED BUT UNVERIFIED (release path) / VERIFIED AND PASSING (namespace) | `backend/services/environments.py`, `kubernetes/staging.yaml` | `test_staging_environment.py` | Namespace, quota and policy live; no staging release run yet |
 | CD-8 | Release approval gate | VERIFIED AND PASSING | App: `deployments.py:111-189`; platform: Cloud Build trigger `approval_config` | `test_registry_retention_and_release_approval_are_declared` | Builds observed PENDING until approved |
 | CD-9 | Release history and traceability | PARTIALLY IMPLEMENTED | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history` | `test_delivery.py` | Platform results only in Cloud Build logs |
 
@@ -234,7 +291,7 @@ Expected output is the requirement itself.
 | OPS-1 | Monitor CPU, memory, storage, network | VERIFIED AND PASSING | node-exporter, cAdvisor, operations dashboard | `test_operations_dashboard_*` | No CPU or network alerts |
 | OPS-2 | Response time and error rate | VERIFIED AND PASSING | `nexora_http_*`, alerts HighLatency and HighErrorRate | `test_monitoring_*` | — |
 | OPS-3 | Collect and analyze application logs | VERIFIED AND PASSING | Fluent Bit → Cloud Logging (30 d); diagnosis reads pod logs | `test_platform_ops.py` | `nexora-chaos` logs not shipped |
-| OPS-4 | Collect Kubernetes events | VERIFIED AND PASSING | Healing evidence and failure-matrix output include events | `test_self_healing.py` | No event watcher feeds correlation |
+| OPS-4 | Collect Kubernetes events | VERIFIED AND PASSING | Healing evidence; since PR #32 a watchdog check records Warning events as correlation signals (live) | `test_incident_correlation.py` | — |
 | OPS-5 | Meaningful alerts | VERIFIED AND PASSING | `operations-alerts.yaml`, lab rules, Alertmanager global route | `test_platform_ops.py` | — |
 | OPS-6 | Backups and restoration | VERIFIED AND PASSING | `backup.sh`, systemd timer, `scripts/restore_backup.py` | `test_backup_is_copied_off_vm_and_restore_tested` | Chroma restore checked with `tar tzf` only |
 | OPS-7 | Failure detection and diagnosis | VERIFIED AND PASSING (detection) / PARTIALLY IMPLEMENTED (diagnosis wording) | Alerts, watchdog, `rag_service` | `test_self_healing.py`, `test_healing_evidence.py` | Metrics, business answer and rollout change are in evidence (#15); headline grading fix in #19 |
@@ -311,8 +368,8 @@ Expected output is the requirement itself.
 | F2-6 | SBOM | NOT IMPLEMENTED | G5 |
 | F2-7 | Least-privilege RBAC | VERIFIED AND PASSING | `kubernetes/rbac.yaml`; the lab Role was *too* narrow (G1) |
 | F2-8 | Secret management | VERIFIED AND PASSING | Secret Manager → K8s Secret via stdin |
-| F2-9 | Security report and configurable thresholds | PARTIALLY IMPLEMENTED | PR #17: one thresholds file, stricter only; scan JSON artifacts. No aggregated report yet |
-| F2-10 | Security dashboard | PARTIALLY IMPLEMENTED | Policies page fixed in #18 (merged); PolicyReport totals and violations in PR #17; no CVE or SBOM view yet |
+| F2-9 | Security report and configurable thresholds | VERIFIED AND PASSING (thresholds) / PARTIALLY IMPLEMENTED (report) | One thresholds file (PR #17); SBOM and scan JSON per build; CVE history API (PR #33) |
+| F2-10 | Security dashboard | IMPLEMENTED BUT UNVERIFIED (CVE view) | Vulnerabilities page shows the CVE history and trend (PR #33, #34); live history is empty until builds post summaries |
 | F2-11 | Exceptions: authorization, justification, expiry | VERIFIED AND PASSING | PR #17 merged; `exceptions_check.py` runs in CI on `main` (3 exceptions, 0 problems); Trivy `expired_at` exit 1 when expired (verified locally); CODEOWNERS |
 
 ### 8. Feature 3 — GitOps
@@ -321,10 +378,10 @@ Expected output is the requirement itself.
 |---|---|---|---|
 | F3-1 | Argo CD with GitHub as source of truth | VERIFIED AND PASSING (detection) | `kubernetes/gitops/application.yaml` |
 | F3-2 | Sync status and drift detection | VERIFIED AND PASSING | Drift test above |
-| F3-3 | Helm charts for NEXORA services | NOT IMPLEMENTED | G11 |
-| F3-4 | Environment-specific values | NOT IMPLEMENTED | G9, G11 |
+| F3-3 | Helm charts for NEXORA services | IMPLEMENTED BUT UNVERIFIED (live) | `charts/nexora`; production render identical to `platform.yaml`; `helm lint --strict` in CI (PR #35) |
+| F3-4 | Environment-specific values | IMPLEMENTED BUT UNVERIFIED (live) | `values.yaml` / `values-staging.yaml` (platform); `environments.py` (applications, PR #38) |
 | F3-5 | Desired vs actual display | PARTIALLY IMPLEMENTED | Names and status only |
-| F3-6 | Controlled reconciliation and Git-based rollback | NOT IMPLEMENTED | G11 |
+| F3-6 | Controlled reconciliation and Git-based rollback | IMPLEMENTED BUT UNVERIFIED (live) | Manual-sync Application confined to `nexora-platform-staging`; `scripts/gitops_rollback.py` (PR #35); never synced live |
 | F3-7 | Ownership model documented | VERIFIED AND PASSING | `docs/OBSERVABILITY.md` Ownership table |
 
 ### 9. Feature 4 — progressive delivery
@@ -332,12 +389,12 @@ Expected output is the requirement itself.
 | ID | Requirement | Status | Evidence / limitation |
 |---|---|---|---|
 | F4-1 | Canary with Prometheus analysis and auto-abort | VERIFIED AND PASSING | Promote 173 s; abort 46 s |
-| F4-2 | 10/25/50/100 stages with observation | PARTIALLY IMPLEMENTED | 20/60/100 |
-| F4-3 | Blue-green | NOT IMPLEMENTED | G7 |
+| F4-2 | 10/25/50/100 stages with observation | VERIFIED AND PASSING | Live: 1/8, 2/8, 4/8, 8/8 pods with a pause and analysis per step (section 4b) |
+| F4-3 | Blue-green | VERIFIED AND PASSING | Live: preview held, active switched on approval, bad release aborted with active untouched (section 4b) |
 | F4-4 | Traffic distribution | PARTIALLY IMPLEMENTED | Replica-count split (Traefik disabled); no precise percentage is claimed |
-| F4-5 | Availability and resource metrics in analysis | NOT IMPLEMENTED | Success rate and p95 only |
-| F4-6 | Promotion approval | NOT IMPLEMENTED | Automatic |
-| F4-7 | Integration with recovery | NOT IMPLEMENTED | No abort → incident |
+| F4-5 | Availability and resource metrics in analysis | IMPLEMENTED BUT UNVERIFIED (as abort cause) | Availability and memory-vs-limit analyses run (PR #39); the 1 Dec aborts were triggered by success rate |
+| F4-6 | Promotion approval | VERIFIED AND PASSING | Live: canary held 215 s at the gate, blue-green preview held, both promoted only by `--promote` |
+| F4-7 | Integration with recovery | VERIFIED AND FAILING (live) → PR #41 | Aborts happened, but the alert matched `Degraded` while the controller reports `Abort`; no incident opened |
 
 ### 10. Feature 5 — Terraform
 
@@ -366,7 +423,7 @@ Expected output is the requirement itself.
 | ID | Requirement | Status | Evidence / limitation |
 |---|---|---|---|
 | F7-1 | Isolated namespace, limits, quota, cleanup | VERIFIED AND PASSING | `nexora-chaos`; baseline restored after every run except an SSH drop on 1 Dec (restored manually, output `total: 20`) |
-| F7-2 | Fault types | VERIFIED AND PASSING (6 types, 3 rounds each) / PARTIALLY IMPLEMENTED | Live: OOM, crash, bad image, bad env, CPU throttling, slow response (section 4a); HTTP 503 and wrong output earlier. Distinct probe faults and a drift injector are still missing |
+| F7-2 | Fault types | VERIFIED AND PASSING (8 types live) | OOM, crash, bad image, bad env, CPU throttling, slow response (section 4a), HTTP 503, wrong output, and since PR #31 probe failure and config drift (1 Dec 14:48–15:01: both healed, section 4) |
 | F7-3 | 13-step protocol | VERIFIED AND PASSING | 18 runs: baseline record, isolation check, post-recovery business check, verified cleanup, JSON report with statistics |
 | F7-4 | Emergency termination, overlap lock, approval | IMPLEMENTED BUT UNVERIFIED (signals) / VERIFIED AND PASSING (lock, `--confirm`) | The 18-run session ran under the lock with `--confirm`; SIGTERM/SIGHUP cleanup is unit-tested only |
 
@@ -381,7 +438,7 @@ Expected output is the requirement itself.
 | F8-5 | Synthetic business tests | VERIFIED AND PASSING | `/api/selftest`, shop quote check |
 | F8-6 | Alertmanager: severity, grouping, dedupe, `send_resolved`, authenticated | VERIFIED AND PASSING | Duplicate-alert scenario |
 | F8-7 | Correlation: watchdog, alerts, CI | VERIFIED AND PASSING | — |
-| F8-8 | Correlation: K8s events, application logs, Argo CD failures | NOT IMPLEMENTED | — |
+| F8-8 | Correlation: K8s events, application logs, Argo CD failures | VERIFIED AND PASSING (recording) / IMPLEMENTED BUT UNVERIFIED (joining a live incident) | PR #32: live 1 Dec 15:29, 5 Kubernetes Warning signals and 1 Argo CD OutOfSync signal recorded; none had an open incident to join yet |
 | F8-9 | L1 / L2 / L3 recovery | VERIFIED AND PASSING (L1, L2) / PARTIALLY IMPLEMENTED (L3 manual) | — |
 | F8-10 | Deterministic operation without Ollama | VERIFIED AND PASSING | Ollama-unavailable scenario |
 | F8-11 | MTTD / MTTR dashboards | VERIFIED AND PASSING | `reliability.py`, operations dashboard |
@@ -392,14 +449,14 @@ Expected output is the requirement itself.
 
 | ID | Requirement | Status | Evidence / limitation |
 |---|---|---|---|
-| UI-1 | 21 dashboard sections on real data | PARTIALLY IMPLEMENTED | 15 of 21 present with real APIs; Build reports, Security, Rollouts, Infrastructure, Chaos and Benchmarks are partial |
-| UI-2 | Uniform pending/running/success/failed/blocked/degraded/recovered states | NOT IMPLEMENTED | Per-page strings |
+| UI-1 | 21 dashboard sections on real data | PARTIALLY IMPLEMENTED | PR #37: Chaos shows recorded self-healing outcomes; Chaos and Benchmarks state "not measured yet" with what produces the data instead of empty tables. Infrastructure pages unchanged |
+| UI-2 | Uniform pending/running/success/failed/blocked/degraded/recovered states | IMPLEMENTED BUT UNVERIFIED (browser) | `frontend/status.py` maps every backend status to the seven states (test asserts each value); unknown never shows as success; AppTest renders only (PR #37) |
 | OBS-1 | All spec 15 signals monitored | VERIFIED AND PASSING (metrics and panels) | Alerts missing for CPU, network, RAG latency, success ratios |
-| OBS-2 | Correlation IDs across services | PARTIALLY IMPLEMENTED | G13 |
-| OBS-3 | Bounded logs and retention | VERIFIED AND PASSING (journald, Prometheus, Cloud Logging) / PARTIALLY IMPLEMENTED (kubelet 10 MiB × 3 not applied; default 10 MiB × 5 live) | journald 60.7 MB of 500 MB |
+| OBS-2 | Correlation IDs across services | VERIFIED AND PASSING | G13 |
+| OBS-3 | Bounded logs and retention | VERIFIED AND PASSING (journald, Prometheus, Cloud Logging) / APPLIED, NOT YET ACTIVE (kubelet 10 MiB × 3) | Terraform applied 1 Dec 14:40 (1 in-place change, VM startup metadata); takes effect at the next VM boot |
 | OBS-4 | Image and artifact retention | VERIFIED AND PASSING (node, PR #13: 12 removed live) / IMPLEMENTED BUT UNVERIFIED (registry policy applied; first deletions due 5 Dec) | Section 5 |
 | RES-1 | Existing research results preserved | VERIFIED AND PASSING | `docs/OBSERVED_RESULTS.md` unchanged |
-| RES-2 | Baselines A–E with repeated trials, mean / median / SD / percentiles | NOT IMPLEMENTED | G12 |
+| RES-2 | Baselines A–E with repeated trials, mean / median / SD / percentiles | PARTIALLY IMPLEMENTED | E: n = 18 with statistics; B, C, D: n = 3 each; A not measured. Section 4c |
 | COST-1 | No new paid infrastructure | VERIFIED AND PASSING | Section 5 |
 | COST-2 | Capacity measured before installing components | VERIFIED AND PASSING | Section 5 |
 
