@@ -1,5 +1,5 @@
 import streamlit as st
-from client import setup, cached_get, authorized, activate_project
+from client import setup, cached_get, authorized, activate_project, signed_out_hint
 
 setup("Dashboard")
 if st.button("Refresh dashboard", icon=":material/refresh:"):
@@ -33,7 +33,8 @@ with left:
                        "Source approval": "Approved" if p.get('approved_hash') == p.get('content_hash') and p.get('approved_hash') else "Awaiting approval"}], hide_index=True, width="stretch")
         st.page_link("views/3_AST_Review.py", label="Review selected project", query_params={"project_id": pid})
     elif projects == []:
-        st.info("No projects yet. Start in Create app.")
+        if not signed_out_hint():
+            st.info("No projects yet. Start in Create app.")
     st.page_link("views/2_AI_Generator.py", label="Create app", icon=":material/add:")
     if runs:
         st.subheader("Recent CI activity")

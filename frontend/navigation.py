@@ -29,5 +29,15 @@ GROUPS = {
 }
 
 
+# What a registered workspace account (not the platform) can use: its own projects, generation, review, GitHub
+# and account. Platform pages answer 403 for such accounts, so their menu hides them (multi-tenant Phase 1).
+WORKSPACE_PAGES = {"1_Overview", "2_AI_Generator", "3_AST_Review", "15_Assistant", "11_GitHub_Workspace",
+                   "20_Security", "26_Benchmarks", "27_Models", "30_Account"}
+
+
+def visible(name, platform=True):
+    return platform or name in WORKSPACE_PAGES
+
+
 def entries():
     return [(group, name, title, url) for group, (_, pages) in GROUPS.items() for name, title, url in pages]

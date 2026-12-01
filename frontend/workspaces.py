@@ -87,15 +87,16 @@ def security(vulnerabilities=False):
 
 
 def scan_history():
-    st.subheader("CVE history")
+    """The CVE trend; hidden until scan summaries are recorded (builds do not post them yet)."""
     if not authorized():
-        st.info("Enter a workspace token to read recorded vulnerability scan summaries.")
+        st.caption("Sign in to read recorded vulnerability scan summaries.")
         return
-    scans = evidence("/api/security/scans?limit=200", "security.scans", "Refresh CVE history")
-    if scans == []:
-        st.info("No vulnerability scan summaries are recorded. Builds keep the full Trivy reports and CycloneDX SBOMs as evidence; this history holds only summaries recorded through the API.")
+    scans = cached_get("security.scans", "/api/security/scans?limit=200")
     if not scans:
+        st.caption("Each build's Trivy report and CycloneDX SBOM are kept in its Cloud Build log. No scan summaries "
+                   "are recorded yet, so no CVE trend is shown.")
         return
+    st.subheader("CVE history")
     severities = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"]
     image = st.selectbox("Scanned image", sorted({s['image'] for s in scans}), key="security.scan_image")
     rows = [s for s in scans if s['image'] == image]
@@ -199,9 +200,8 @@ def logs():
             st.caption(selected['data']['message'])
             st.code('\n'.join(selected['data']['lines']) or 'No matching lines in the available log window', language='text')
         targets = cached_get('logs.targets', '/api/operations/targets')
-        for label, key in [('Explore Grafana logs', 'logs_url'), ('Explore traces', 'traces_url')]:
-            if targets and targets.get(key):
-                st.link_button(label, targets[key])
+        if targets and targets.get('logs_url'):
+            st.link_button('Explore logs (Cloud Logging)', targets['logs_url'])
 
 
 def knowledge():
@@ -222,8 +222,48 @@ def knowledge():
         st.page_link('views/12_Incident_Memory.py', label='Search historical incident memory')
 
 
+def research_results():
+    """Recorded chaos and research-baseline results, as measured (docs/research/results.json)."""
+    import json
+    import statistics
+
+    data = cached_get('benchmarks.research', '/api/research/results')
+    if not data or data.get('status') != 'recorded' or not data.get('reports'):
+        st.info('No chaos or research results are recorded in this release.')
+        return
+    st.subheader('Chaos experiments and research baselines')
+    st.caption(data['environment'])
+    rows = {}
+    for report in data['reports']:
+        rows.setdefault(report['baseline'], []).extend(report['results'])
+    table = []
+    for baseline in sorted(rows):
+        runs = rows[baseline]
+        detect = [r['time_to_detect_s'] for r in runs if r.get('time_to_detect_s') is not None]
+        recover = [r['time_to_recover_s'] for r in runs if r.get('time_to_recover_s') is not None]
+        table.append({'baseline': baseline, 'meaning': data['baselines'].get(baseline, ''), 'experiments': len(runs),
+                      'recovered': sum(bool(r.get('recovered')) for r in runs),
+                      'correct remediation': sum(bool(r.get('remediation_correct')) for r in runs),
+                      'detect median (s)': statistics.median(detect) if detect else None,
+                      'recover median (s)': statistics.median(recover) if recover else None})
+    table.append({'baseline': 'A', 'meaning': data['baselines']['A'], 'experiments': 0})
+    st.dataframe(table, hide_index=True, width='stretch')
+    for caveat in data['caveats']:
+        st.caption(caveat)
+    for report in data['reports']:
+        summary = report.get('summary') or {}
+        with st.expander(f"{report['report']} · baseline {report['baseline']} · {len(report['results'])} runs · "
+                         f"recovered {summary.get('recovered', 0)}"):
+            st.caption(f"{report.get('started_at', '')} to {report.get('finished_at', '')} · faults {', '.join(report.get('faults') or [])}")
+            st.dataframe(report['results'], hide_index=True, width='stretch')
+    st.download_button('Download recorded results', json.dumps(data, indent=1), file_name='nexora-research-results.json',
+                       mime='application/json')
+
+
 def benchmarks():
     setup('Benchmarks')
+    research_results()
+    st.subheader('Controller ablation')
     data = evidence('/api/experiments/latest', 'benchmarks.latest', 'Load observed experiment evidence')
     if data:
         if data.get('status') == 'observed':
@@ -233,10 +273,8 @@ def benchmarks():
             import json
             st.download_button('Download observed results', json.dumps(data, indent=2), file_name='nexora-observed-results.json', mime='application/json')
         else:
-            status.show(data.get('status'), "ablation experiment")
-            st.info('Not measured yet: ' + data.get('detail', 'No observed run recorded.') + '. An operator produces this '
-                    'evidence by running scripts/run_ablations.py against the dedicated nexora-ablation namespace; '
-                    'no table is shown until that run has completed.')
+            st.caption('No controller ablation run is recorded; scripts/run_ablations.py produces one in the '
+                       'dedicated nexora-ablation namespace.')
     st.caption('Model coding benchmarks (scripts/benchmark_models.py) and controller rollout trials '
                '(scripts/measure_rollout_trials.py) are recorded only as local files; no API serves them, so they are '
                'not shown here rather than shown as estimates.')

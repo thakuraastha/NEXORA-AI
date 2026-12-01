@@ -1,6 +1,6 @@
 import streamlit as st
-from client import workspace_access, apply_theme
-from navigation import GROUPS
+from client import workspace_access, apply_theme, apply_pending_token, platform_view
+from navigation import GROUPS, visible
 
 st.set_page_config(page_title="NEXORA STUDIO", page_icon=":material/terminal:", layout="wide", initial_sidebar_state="expanded")
 apply_theme()
@@ -9,8 +9,11 @@ st.logo(
     size="large",
 )
 dashboard = st.Page("home.py", title="Dashboard", icon=":material/dashboard:", default=True)
-groups = {group: [st.Page(f"views/{name}.py", title=title, url_path=url) for name, title, url in pages]
+apply_pending_token()
+platform = platform_view()
+groups = {group: [st.Page(f"views/{name}.py", title=title, url_path=url) for name, title, url in pages if visible(name, platform)]
           for group, (_, pages) in GROUPS.items()}
+groups = {group: pages for group, pages in groups.items() if pages}
 page = st.navigation([dashboard] + [p for pages in groups.values() for p in pages], position="hidden")
 # Registered URL paths are fixed application identifiers, never user HTML.
 st.markdown(f'<style>[data-testid="stSidebar"] a[data-testid="stPageLink-NavLink"][href="{page.url_path}"] {{background:#25334A;border-left:2px solid #D5B893;color:#D5B893;}}</style>', unsafe_allow_html=True)

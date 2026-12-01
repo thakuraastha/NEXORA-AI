@@ -76,6 +76,15 @@ def topology():
     return result
 
 
+@router.get("/api/research/results")
+def research_results():
+    """The recorded chaos and research-baseline results (docs/research/results.json), served as measured."""
+    path = ROOT / "docs/research/results.json"
+    if not path.is_file():
+        return {"status": "not_recorded", "reports": []}
+    return {"status": "recorded", **json.loads(path.read_text())}
+
+
 @router.get("/api/experiments/latest")
 def experiment_results():
     path = ROOT / "data/experiments/latest.json"
@@ -92,8 +101,9 @@ def targets():
         "generation_p95_seconds": cfg.generation_target_seconds,
         "error_rate": 0.05,
         "window_minutes": 5,
+        # Fluent Bit ships NEXORA's logs to Cloud Logging; no separate tracing backend is deployed (request traces
+        # are kept by NEXORA itself, /api/traces).
         "logs_url": cfg.grafana_logs_url,
-        "traces_url": cfg.grafana_traces_url,
     }
 
 
@@ -177,8 +187,12 @@ def download(identifier: str):
 def access(authorization: str = Header(default="")):
     from backend.core.security import identity
 
+    from backend.core.tenancy import current
+
     actor, role = identity(authorization)
-    return {"actor": actor, "role": role}
+    principal = current.get()
+    # platform: False for registered workspace accounts, whose Studio menu then hides platform-only pages.
+    return {"actor": actor, "role": role, "platform": principal.platform if principal is not None else True}
 
 
 @router.get("/api/traces")

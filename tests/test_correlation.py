@@ -113,3 +113,24 @@ def test_frontend_api_helper_sends_request_id(monkeypatch):
     assert all(telemetry.valid_request_id(i) for i in ids)
     # Outside a Streamlit run there is no shared action, so each call gets its own ID.
     assert ids[0] != ids[1]
+
+
+def test_uvicorn_request_logs_become_json_lines():
+    import io
+    import json
+    import logging
+
+    from backend.core.telemetry import JsonFormatter, json_server_logs
+
+    access = logging.getLogger("uvicorn.access")
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    access.addHandler(handler)
+    try:
+        json_server_logs()
+        assert isinstance(handler.formatter, JsonFormatter)
+        access.warning('%s - "%s %s HTTP/%s" %d', "10.42.0.1:5000", "GET", "/health", "1.1", 200)
+        line = json.loads(stream.getvalue().strip())
+        assert line["logger"] == "uvicorn.access" and '"GET /health HTTP/1.1" 200' in line["message"]
+    finally:
+        access.removeHandler(handler)

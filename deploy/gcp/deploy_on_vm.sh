@@ -168,6 +168,7 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=GITHUB_AUTH_MODE=token \
   --from-literal=GITHUB_REPOSITORY=thakuraastha/NEXORA-AI \
   --from-literal=GITHUB_OAUTH_CLIENT_ID=Ov23likWrQMadJqffuJR \
+  --from-literal=GRAFANA_LOGS_URL='https://console.cloud.google.com/logs/query;query=resource.type%3D%22global%22?project=gen-lang-client-0103573973' \
   --from-literal=OLLAMA_URL=http://ollama:11434 \
   --from-literal=OLLAMA_MODEL=qwen2.5-coder:7b \
   --from-literal=OLLAMA_NUM_CTX=8192 \

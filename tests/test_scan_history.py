@@ -225,4 +225,7 @@ def test_security_pages_have_distinct_jobs(ui):  # noqa: F811 (pytest fixture)
     assert "CI security evidence" in headers and "CVE history" not in headers
     view.switch_page("views/21_Vulnerabilities.py").run()
     headers = [h.value for h in view.subheader]
-    assert "CVE history" in headers and "CI security evidence" not in headers
+    assert "CI security evidence" not in headers
+    # With no recorded summaries the CVE trend is hidden; the page says where the scan evidence lives.
+    assert "CVE history" not in headers
+    assert any("Sign in to read recorded vulnerability scan summaries" in c.value for c in view.caption)

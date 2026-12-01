@@ -110,6 +110,14 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, ensure_ascii=False, default=str)
 
 
+def json_server_logs():
+    """Uvicorn's own request and error logs as JSON lines, like NEXORA's (uvicorn installs its handlers before the
+    app is imported, so this runs at startup)."""
+    for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
+        for handler in logging.getLogger(name).handlers:
+            handler.setFormatter(JsonFormatter())
+
+
 logger = logging.getLogger("nexora")
 if not logger.handlers:
     handler = logging.StreamHandler()

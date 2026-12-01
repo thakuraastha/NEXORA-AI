@@ -25,7 +25,6 @@ class Settings(BaseSettings):
     generation_target_seconds: float = 120
     metrics_pushgateway_url: str = ""
     grafana_logs_url: str = ""
-    grafana_traces_url: str = ""
     github_token: str = ""
     github_auth_mode: str = "token"
     github_repository: str = ""

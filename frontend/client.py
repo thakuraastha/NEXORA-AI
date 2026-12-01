@@ -182,13 +182,35 @@ def setup(title):
     st.title(heading)
 
 
-def workspace_access():
-    # The Account page signs in, registers and signs out by handing the token over here: the sidebar widget owns
-    # the "admin_token" key, so it may only be changed before the widget is drawn in a run.
+def apply_pending_token():
+    """The Account page signs in, registers and signs out by handing the token over here: the sidebar widget owns
+    the "admin_token" key, so it may only be changed before the widget is drawn in a run."""
     pending = st.session_state.pop("account.pending_token", None)
     if pending is not None:
         st.session_state["admin_token"] = pending
         st.session_state.pop("workspace.access", None)
+
+
+def platform_view():
+    """True unless the signed-in token belongs to a registered workspace account. Visitors without a token, and
+    tokens that cannot be checked, keep the full menu (pages enforce access themselves)."""
+    token = st.session_state.get("admin_token", "").strip()
+    if not token:
+        return True
+    access = st.session_state.get("workspace.access")
+    if not access or access.get("token_hash") != fingerprint(token):
+        try:
+            response = httpx.request("GET", BASE + "/api/access", headers={"Authorization": "Bearer " + token}, timeout=10)
+            response.raise_for_status()
+            access = {**response.json(), "token_hash": fingerprint(token)}
+            st.session_state["workspace.access"] = access
+        except (httpx.HTTPError, ValueError):
+            return True
+    return access.get("platform", True)
+
+
+def workspace_access():
+    apply_pending_token()
     with st.expander("Workspace Access", expanded=False):
         st.text_input(
             "Workspace token",
@@ -223,6 +245,20 @@ def activate_project(project_id):
     st.query_params["project_id"] = str(project_id)
 
 
+SIGN_IN_HINT = ("Sign in to see your projects: open Account to sign in with your token or create your own account. "
+                "Projects are private to their workspace.")
+
+
+def signed_out_hint():
+    """For visitors without a token, project lists are empty by design (projects belong to a workspace): say so
+    instead of 'No projects yet'. Returns True when it showed the hint."""
+    if st.session_state.get("admin_token", "").strip():
+        return False
+    st.info(SIGN_IN_HINT)
+    st.page_link("views/30_Account.py", label="Open Account")
+    return True
+
+
 def project_flow(stage):
     """One project identity shared by Create, Review, Release and Monitor URLs."""
     projects = api("GET", "/api/projects") or []
@@ -234,7 +270,8 @@ def project_flow(stage):
         requested = None
     if not choices:
         steps(stage)
-        st.caption("Create an app to start a connected project journey.")
+        if not signed_out_hint():
+            st.caption("Create an app to start a connected project journey.")
         return None
     current = requested if requested in choices else next(iter(choices))
     # A URL explicitly selecting a project wins over a previous page widget value.
