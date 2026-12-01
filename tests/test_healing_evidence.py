@@ -1,0 +1,184 @@
+"""Evidence-grounded self-healing diagnosis: metrics, the business check's answer and the rollout change are
+measured facts in the evidence, and specific signatures turn them into confirmed causes."""
+import copy
+
+import pytest
+
+from tests.test_self_healing import evidence, pod, template
+
+
+def lab_evidence(mode_before="none", mode_after="wrong-output", business=None, metrics=None):
+    before, after = template(), template()
+    before["spec"]["containers"][0]["env"] = [{"name": "CHAOS_MODE", "value": mode_before},
+                                              {"name": "API_TOKEN", "value": "old-secret-value"}]
+    after["spec"]["containers"][0]["env"] = [{"name": "CHAOS_MODE", "value": mode_after},
+                                             {"name": "API_TOKEN", "value": "new-secret-value"}]
+    ready = pod(waiting_reason="", restarts=0, ready=True, last_terminated_reason="")
+    item = evidence([ready], [{"revision": 7, "template": before}, {"revision": 8, "template": after}], after)
+    item["logs"] = [{"pod": "shop-1", "previous": False, "text": "INFO: Uvicorn running\nGET /quote/2 200"}]
+    item["events"] = []
+    item["alert"] = "NexoraLabAppIncorrect"
+    item["business_check"] = business
+    item["metrics"] = metrics or {}
+    return item
+
+
+WRONG = {"path": "quote/2", "expect": '"total":\\s*20\\b', "status": 200, "body": '{"quantity":2,"total":19}', "matches": False}
+ERROR = {"path": "quote/2", "expect": '"total":\\s*20\\b', "status": 503, "body": '{"status":"unavailable"}', "matches": False}
+
+
+def test_wrong_answer_with_http_200_is_diagnosed_as_incorrect_output_not_a_probe_failure():
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    log = evidence_log(lab_evidence(business=WRONG))
+    assert 'business check GET /quote/2: HTTP 200; expected /"total":\\s*20\\b/; returned an unexpected answer' in log
+    assert "Pod template changed in revision 8 (from revision 7): container app env API_TOKEN: [REDACTED] -> [REDACTED]" in log
+    assert "CHAOS_MODE: none -> wrong-output" in log and "secret-value" not in log
+    result = deterministic_diagnosis(log)
+    assert result["confidence"] == "confirmed"
+    assert "incorrect business result" in result["summary"]
+    assert "probe" not in result["summary"].lower()
+    assert any("latest rollout" in cause for cause in result["possible_causes"])
+
+
+def test_server_error_on_the_business_check_is_a_specific_cause():
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    result = deterministic_diagnosis(evidence_log(lab_evidence(mode_after="http503", business=ERROR)))
+    assert result["confidence"] == "confirmed" and "server error" in result["summary"]
+
+
+def test_cpu_throttling_comes_from_metrics_not_guesswork():
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    calm = evidence_log(lab_evidence(business=None, metrics={"cpu_throttled_ratio": 0.1}))
+    assert "CPU throttling" not in calm
+    hot = evidence_log(lab_evidence(business=None, metrics={"cpu_throttled_ratio": 0.62, "restarts_15m": 0.0,
+                                                            "probe_success": "unavailable"}))
+    assert "metrics (Prometheus): cpu_throttled_ratio=0.62 restarts_15m=0.0 probe_success=unavailable" in hot
+    assert "CPU throttling: 62% of CPU periods throttled by the container limit" in hot
+    result = deterministic_diagnosis(hot)
+    assert result["confidence"] == "confirmed" and "cpu limit" in result["summary"].lower()
+
+
+@pytest.mark.parametrize("line,summary", [
+    ("FATAL: cannot load the product catalogue: KeyError 'CATALOG_URL'", "environment variable"),
+    ("ValueError: invalid literal for int() with base 10: 'abc' from os.getenv('WORKERS')", "environment variable"),
+    ("sqlalchemy.exc.OperationalError: (psycopg2.OperationalError) could not connect to server", "database"),
+])
+def test_new_failure_classes_are_specific(line, summary):
+    from backend.services.rag_service import deterministic_diagnosis
+
+    result = deterministic_diagnosis(line)
+    assert summary in result["summary"].lower() and result["confidence"] == "confirmed"
+
+
+def test_template_change_ignores_identical_revisions_and_reports_resources():
+    from backend.services.healing_service import template_change
+
+    same = lab_evidence(business=None)
+    same["revisions"] = [{"revision": 8, "template": same["template"]}]
+    assert template_change(same) is None
+    bigger = copy.deepcopy(same["template"])
+    bigger["spec"]["containers"][0]["resources"]["limits"]["memory"] = "256Mi"
+    change = template_change({**same, "template": bigger, "revisions": same["revisions"] + [{"revision": 9, "template": bigger}]})
+    assert change["from_revision"] == 8 and change["to_revision"] == 9
+    assert change["changes"] and "256Mi" in change["changes"][0]
+
+
+class Response:
+    def __init__(self, payload, fail=False):
+        self.payload, self.fail = payload, fail
+
+    def raise_for_status(self):
+        if self.fail:
+            raise RuntimeError("HTTP 500")
+
+    def json(self):
+        return self.payload
+
+
+def test_prometheus_evidence_reports_values_absence_and_outage_honestly(monkeypatch):
+    import httpx
+
+    from backend.services import healing_service
+
+    queries = []
+
+    class Client:
+        def __init__(self, timeout):
+            assert timeout == 5
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, params):
+            queries.append(params["query"])
+            if "throttled" in params["query"]:
+                return Response({}, fail=True)
+            if "probe_success" in params["query"]:
+                return Response({"data": {"result": []}})
+            return Response({"data": {"result": [{"value": [0, "0.97123"]}]}})
+
+    monkeypatch.setattr(httpx, "Client", Client)
+    values = healing_service.prometheus_evidence("nexora-chaos", "chaos-shop")
+    assert values["memory_limit_ratio"] == 0.971 and values["probe_success"] is None
+    assert values["cpu_throttled_ratio"] == "unavailable"
+    # Every query is scoped to the workload, never cluster-wide.
+    assert all('namespace="nexora-chaos"' in q for q in queries)
+    assert all("chaos\\-shop" in q or 'deployment="chaos-shop"' in q for q in queries)
+
+
+class Proxy:
+    def __init__(self, status, body, raise_status=None):
+        self.status, self.body, self.raise_status = status, body, raise_status
+
+    def connect_get_namespaced_service_proxy_with_path(self, name, namespace, path, **kwargs):
+        assert name == "chaos-shop:http" and path == "quote/2"
+        if self.raise_status:
+            from kubernetes.client.exceptions import ApiException
+
+            error = ApiException(status=self.raise_status)
+            error.body = b'{"status":"unavailable"}'
+            raise error
+        return type("R", (), {"status": self.status, "data": self.body.encode()})()
+
+
+@pytest.mark.parametrize("status,body,raise_status,matches", [
+    (200, '{"quantity":2,"total":20}', None, True),
+    (200, '{"quantity":2,"total":19}', None, False),
+    (None, "", 503, False),
+])
+def test_business_check_reads_the_declared_answer(status, body, raise_status, matches):
+    from backend.services.healing_service import Cluster
+
+    cluster = Cluster.__new__(Cluster)
+    cluster.core = Proxy(status, body, raise_status)
+    deployment = {"metadata": {"annotations": {"nexora.ai/functional-path": "quote/2",
+                                               "nexora.ai/functional-expect": '"total":\\s*20\\b'}}}
+    result = cluster.business_check("nexora-chaos", "chaos-shop", deployment)
+    assert result["matches"] is matches
+    assert result["status"] == (raise_status or status)
+    assert cluster.business_check("nexora-chaos", "chaos-shop", {"metadata": {}}) is None
+
+
+def test_model_summary_that_misses_a_measured_cause_is_flagged(monkeypatch):
+    from backend.services import rag_service
+    from backend.services.healing_service import evidence_log
+
+    log = evidence_log(lab_evidence(business=WRONG))
+    lines = log.splitlines()
+    monkeypatch.setattr(rag_service, "retrieve", lambda q: [])
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: {
+        "summary": "The pod is failing its readiness probe", "possible_causes": ["probe misconfigured"],
+        "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"})
+    result = rag_service.model_diagnosis(log)
+    assert len(lines) > 1 and result["confidence"] == "probable"
+    assert result["deterministic_findings"] == ["The application returns an incorrect business result while its containers are running"]
+    assert "not cited by the model" in result["uncertainty"]

@@ -1,7 +1,8 @@
 """AI-powered self-healing: detect -> diagnose -> propose -> validate in isolation -> approve -> redeploy.
 
 * Detection: Prometheus alerts arrive from Alertmanager (or an operator starts a run manually).
-* Diagnosis: pod status, events and container logs go through the RAG diagnosis with incident memory.
+* Diagnosis: pod status, events, container logs, the workload's Prometheus metrics, the answer of its declared
+  business check and the change made by its latest rollout go through the RAG diagnosis with incident memory.
 * Remediation: the diagnosed failure maps to one bounded, reviewable change of the Deployment's pod
   template - more memory after an OOM kill, or a rollback to the previous ReplicaSet revision after a
   broken rollout. Anything else is left to a human with the diagnosis attached.
@@ -128,7 +129,28 @@ class Cluster:
         return {"namespace": namespace, "deployment": name, "template": deployment["spec"]["template"],
                 "verified_revision": int(verified) if verified and verified.isdigit() else None,
                 "replicas": deployment["spec"].get("replicas", 1), "pods": pods, "events": events, "logs": logs,
-                "revisions": revisions[-4:]}
+                "revisions": revisions[-4:], "business_check": self.business_check(namespace, name, deployment),
+                "metrics": prometheus_evidence(namespace, name)}
+
+    def business_check(self, namespace, name, deployment):
+        """The workload's declared business request and whether it returned the declared answer; None when
+        the Deployment declares no check (nexora.ai/functional-path / nexora.ai/functional-expect)."""
+        annotations = deployment["metadata"].get("annotations") or {}
+        path, expect = annotations.get("nexora.ai/functional-path"), annotations.get("nexora.ai/functional-expect", ".+")
+        if not path:
+            return None
+        try:
+            response = self.core.connect_get_namespaced_service_proxy_with_path(
+                name + ":http", namespace, path, _preload_content=False, _request_timeout=10)
+            body = response.data.decode(errors="replace")
+            return {"path": path, "expect": expect, "status": response.status, "body": redact(body)[:300],
+                    "matches": response.status == 200 and bool(re.search(expect, body))}
+        except Exception as exc:  # an HTTP error status arrives as ApiException with the status
+            status = getattr(exc, "status", None)
+            body = (getattr(exc, "body", None) or "")
+            body = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
+            return {"path": path, "expect": expect, "status": status, "body": redact(body)[:300], "matches": False,
+                    "error": type(exc).__name__}
 
     def run_clone(self, run_id, namespace, template, seconds):
         """Run the remediated template once in the isolated validation namespace and observe it."""
@@ -224,17 +246,10 @@ class Cluster:
                 checks["functional_health"] = response.status == 200 and isinstance(body, dict) and body.get("status") == "ok"
             except Exception:
                 checks["functional_health"] = False
-            annotations = deployment["metadata"].get("annotations") or {}
-            if annotations.get("nexora.ai/functional-path"):
-                # Business logic: the declared request must return the declared answer, not just HTTP 200.
-                try:
-                    response = self.core.connect_get_namespaced_service_proxy_with_path(
-                        name + ":http", namespace, annotations["nexora.ai/functional-path"], _preload_content=False,
-                        _request_timeout=10)
-                    checks["functional_output"] = response.status == 200 and bool(
-                        re.search(annotations.get("nexora.ai/functional-expect", ".+"), response.data.decode(errors="replace")))
-                except Exception:
-                    checks["functional_output"] = False
+            # Business logic: the declared request must return the declared answer, not just HTTP 200.
+            business = self.business_check(namespace, name, deployment)
+            if business is not None:
+                checks["functional_output"] = business["matches"]
             if not all(checks.values()) or time.monotonic() - started >= seconds:
                 break
             time.sleep(5)
@@ -249,6 +264,83 @@ class Cluster:
                 return True
             time.sleep(3)
         return False
+
+
+# --------------------------------------------------------------------------- evidence
+
+# Instant queries over the workload's own series. Each is bounded (5 s) and optional: when Prometheus is
+# unreachable the diagnosis still runs on Kubernetes evidence, and the gap is stated, never filled in.
+METRIC_QUERIES = {
+    "restarts_15m": 'sum(increase(kube_pod_container_status_restarts_total{{namespace="{ns}",pod=~"{pods}"}}[15m]))',
+    "memory_limit_ratio": 'max(max by (pod, container) (container_memory_working_set_bytes{{namespace="{ns}",pod=~"{pods}",'
+                          'container!="",container!="POD"}}) / on (pod, container) max by (pod, container) '
+                          '(kube_pod_container_resource_limits{{namespace="{ns}",pod=~"{pods}",resource="memory"}}))',
+    "cpu_throttled_ratio": 'sum(rate(container_cpu_cfs_throttled_periods_total{{namespace="{ns}",pod=~"{pods}",container!=""}}[5m]))'
+                           ' / sum(rate(container_cpu_cfs_periods_total{{namespace="{ns}",pod=~"{pods}",container!=""}}[5m]))',
+    "probe_success": 'min(probe_success{{namespace="{ns}",deployment="{name}"}})',
+    "unavailable_replicas": 'max(kube_deployment_status_replicas_unavailable{{namespace="{ns}",deployment="{name}"}})',
+}
+CPU_THROTTLED = 0.25
+MEMORY_NEAR_LIMIT = 0.9
+
+
+def prometheus_evidence(namespace, name):
+    """{metric: value | None (no series) | "unavailable" (query failed)} for one workload."""
+    import httpx
+
+    values, pods = {}, re.escape(name) + "-[a-z0-9]+-[a-z0-9]+"
+    try:
+        client = httpx.Client(timeout=5)
+    except Exception:
+        return {key: "unavailable" for key in METRIC_QUERIES}
+    with client:
+        for key, query in METRIC_QUERIES.items():
+            try:
+                response = client.get(settings().prometheus_url + "/api/v1/query",
+                                      params={"query": query.format(ns=namespace, name=name, pods=pods)})
+                response.raise_for_status()
+                result = response.json()["data"]["result"]
+                values[key] = round(float(result[0]["value"][1]), 3) if result else None
+            except Exception:
+                values[key] = "unavailable"
+    return values
+
+
+SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.I)
+
+
+def template_change(evidence):
+    """What the latest rollout changed: the current pod template against the newest older revision whose
+    spec differs (images, environment, resources, probes). Values of secret-looking variables are masked."""
+    current, revisions = evidence["template"], evidence.get("revisions") or []
+    older = [r for r in revisions if r["template"].get("spec") != current.get("spec")]
+    if not older:
+        return None
+    before = older[-1]
+    to_revision = next((r["revision"] for r in reversed(revisions) if r["template"].get("spec") == current.get("spec")), None)
+
+    def env(container):
+        return {e["name"]: e["value"] if "value" in e else "<from reference>" for e in container.get("env") or []}
+
+    def shown(key, value):
+        return "<unset>" if value is None else "[REDACTED]" if SECRET_NAME.search(key) else value
+
+    changes, old = [], {c["name"]: c for c in before["template"]["spec"]["containers"]}
+    for container in current["spec"]["containers"]:
+        name, previous = container["name"], old.get(container["name"])
+        if previous is None:
+            changes.append(f"container {name} added")
+            continue
+        if previous.get("image") != container.get("image"):
+            changes.append(f"container {name} image {previous.get('image')} -> {container.get('image')}")
+        a, b = env(previous), env(container)
+        changes += [f"container {name} env {k}: {shown(k, a.get(k))} -> {shown(k, b.get(k))}"
+                    for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)]
+        for field in ("resources", "readinessProbe", "livenessProbe", "startupProbe", "command", "args"):
+            if previous.get(field) != container.get(field):
+                changes.append(f"container {name} {field} {json.dumps(previous.get(field), sort_keys=True)}"
+                               f" -> {json.dumps(container.get(field), sort_keys=True)}")
+    return {"from_revision": before["revision"], "to_revision": to_revision, "changes": changes[:20]}
 
 
 # --------------------------------------------------------------------------- planning
@@ -276,6 +368,25 @@ def evidence_log(evidence):
                      + (f" last_terminated={p['last_terminated_reason']} exit_code={p['last_exit_code']}" if p["last_terminated_reason"] else ""))
     for e in evidence["events"][-12:]:
         lines.append(f"event {e['type']} {e['reason']} {e['object']}: {e['message']}")
+    business = evidence.get("business_check")
+    if business:
+        verdict = ("answer matches" if business["matches"] else
+                   "returned an unexpected answer" if business["status"] == 200 else "failed")
+        lines.append(f"business check GET /{business['path']}: HTTP {business['status']}; expected /{business['expect']}/;"
+                     f" {verdict}: {business['body'][:200]}")
+    metrics = evidence.get("metrics") or {}
+    if metrics:
+        lines.append("metrics (Prometheus): " + " ".join(f"{k}={v}" for k, v in metrics.items()))
+        throttled = metrics.get("cpu_throttled_ratio")
+        if isinstance(throttled, (int, float)) and throttled >= CPU_THROTTLED:
+            lines.append(f"CPU throttling: {round(throttled * 100)}% of CPU periods throttled by the container limit")
+        memory = metrics.get("memory_limit_ratio")
+        if isinstance(memory, (int, float)) and memory >= MEMORY_NEAR_LIMIT:
+            lines.append(f"memory at {round(memory * 100)}% of the container limit")
+    change = template_change(evidence)
+    if change and change["changes"]:
+        lines.append(f"Pod template changed in revision {change['to_revision']} (from revision {change['from_revision']}): "
+                     + "; ".join(change["changes"]))
     for item in evidence["logs"][-3:]:
         lines.append(f"--- logs of {item['pod']}{' (previous instance)' if item['previous'] else ''} ---")
         lines.extend(item["text"].splitlines()[-25:])

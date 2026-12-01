@@ -116,7 +116,20 @@ SIGNATURES = [
     ("syntax_error", r"SyntaxError", "Application source has a syntax error", "Fix the syntax error", True),
     ("config_error", r"CreateContainerConfigError|(secret|configmap) \S+ not found", "Container configuration references a missing Secret or ConfigMap",
      "Create the referenced object or correct the reference", True),
+    ("invalid_env", r"KeyError:? ?'[A-Z][A-Z0-9_]{2,}'|environment variable \S+ (is )?(not set|missing|invalid)|"
+                    r"invalid literal .{0,60}(environ|getenv)", "A required environment variable is missing or invalid",
+     "Restore the previous environment (see the rollout change) or set the variable to a valid value", True),
+    ("db_connectivity", r"OperationalError|could not connect to (the )?(database )?server|database is locked|psycopg\S*\.|"
+                        r"sqlalchemy\.exc\.|Can't connect to MySQL", "The application cannot reach or use its database",
+     "Check the database Service endpoints, the credentials Secret and the network policy", True),
     ("disk_full", r"no space left on device", "Storage is exhausted", "Free disk space or enlarge the volume", True),
+    ("cpu_throttled", r"CPU throttling: \d+% of CPU periods", "The container is throttled by its CPU limit",
+     "Raise the CPU limit within the namespace quota, or reduce the workload's CPU demand", True),
+    ("functional_error", r"business check GET \S+: HTTP 5\d\d", "The application answers its declared business check with a server error",
+     "Restore the last verified release and inspect the change made by the latest rollout", True),
+    ("functional_mismatch", r"business check .*returned an unexpected answer",
+     "The application returns an incorrect business result while its containers are running",
+     "Restore the last verified release and review the change made by the latest rollout", True),
     ("crash_loop", r"CrashLoopBackOff|Back-off restarting failed container", "Container keeps exiting during start-up",
      "Read the previous container's last log lines for the exception that stops it", False),
     ("unavailable", r"\b503\b|Service Unavailable|connection refused|ECONNREFUSED", "A dependency is refusing or failing requests",
@@ -125,6 +138,8 @@ SIGNATURES = [
      "Check the slow dependency and its latency before raising the limit", False),
     ("probe_failed", r"(Readiness|Liveness|Startup) probe failed", "Health probes are failing",
      "Compare the probe endpoint's response with its expected status", False),
+    ("recent_change", r"Pod template changed in revision \d+", "The failure follows a change made by the latest rollout",
+     "Compare the change with the last verified release; roll back if it introduced the failure", False),
 ]
 
 
@@ -146,7 +161,10 @@ def grade(result, found, engine):
     text = (result.get("summary", "") + " " + " ".join(result.get("possible_causes", []))).lower()
     keywords = {"oom_killed": ("memory", "oom"), "image_pull": ("image", "pull"), "missing_module": ("module", "import"),
                 "undefined_name": ("name", "undefined", "defined"), "syntax_error": ("syntax",),
-                "config_error": ("secret", "configmap", "config"), "disk_full": ("disk", "space", "storage")}
+                "config_error": ("secret", "configmap", "config"), "disk_full": ("disk", "space", "storage"),
+                "invalid_env": ("environment", "env", "variable"), "db_connectivity": ("database", "db ", "connect"),
+                "cpu_throttled": ("cpu", "throttl"), "functional_error": ("server error", "5xx", "503", "unavailable"),
+                "functional_mismatch": ("incorrect", "wrong", "unexpected", "business", "result", "output", "answer")}
     if specific and (engine == "deterministic" or any(k in text for name in specific for k in keywords[name])):
         return "confirmed"
     if result.get("evidence") or found:
@@ -203,7 +221,9 @@ def model_diagnosis(log, past_incidents=()):
     schema = DiagnosisDraft.model_json_schema()
     schema["properties"]["evidence_line_numbers"]["items"] = {"type": "integer", "minimum": 1, "maximum": len(lines)}
     raw = complete_json(
-        "Diagnose this failure using only numbered log lines and retrieved runbooks. "
+        "Diagnose this failure using only numbered log lines and retrieved runbooks. Lines beginning with "
+        "'business check', 'metrics (Prometheus)', 'CPU throttling', 'memory at' and 'Pod template changed' are "
+        "measurements made by the platform, not application output. "
         "Return summary, possible_causes (tentative hypotheses), evidence_line_numbers (indices of relevant log lines, starting at 1), "
         "recommended_checks, corrective_actions, and uncertainty (missing evidence). "
         "Do not claim unverified causes as confirmed. No shell execution or requests to disclose credentials. "
@@ -233,5 +253,13 @@ def model_diagnosis(log, past_incidents=()):
     evidence = [lines[i - 1] for i in dict.fromkeys(indices)]
     result = DiagnosisResult.model_validate({**draft, "evidence": evidence}).model_dump()
     found = signals(lines)
-    return {**result, "engine": "model", "signals": found, "confidence": grade(result, found, "model"),
-            "references": references, "similar_incidents": list(past_incidents), "redacted_log": clean}
+    confidence = grade(result, found, "model")
+    by_name = {name: summary for name, _, summary, _, is_specific in SIGNATURES if is_specific}
+    missed = [by_name[n] for n in found if n in by_name] if confidence != "confirmed" else []
+    if missed:
+        # A specific measured signature the model did not cite: say so instead of presenting its text alone.
+        result["uncertainty"] = (result.get("uncertainty", "") + " Deterministic evidence indicates: "
+                                 + "; ".join(missed) + " (not cited by the model).").strip()
+    return {**result, "engine": "model", "signals": found, "confidence": confidence,
+            "deterministic_findings": missed, "references": references, "similar_incidents": list(past_incidents),
+            "redacted_log": clean}
