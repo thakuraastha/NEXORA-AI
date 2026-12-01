@@ -212,3 +212,21 @@ def test_a_business_check_timeout_is_named_as_a_timeout():
     log = evidence_log(lab_evidence(mode_after="slow", business=slow))
     assert "failed:  (error: timed out)" in log
     assert "time limit" in deterministic_diagnosis(log)["summary"]
+
+
+def test_a_wrong_headline_is_not_confirmed_even_if_a_listed_cause_is_right(monkeypatch):
+    """Live 1 Dec: summary 'repeated restarts' for a wrong-output failure was graded confirmed."""
+    from backend.services import rag_service
+    from backend.services.healing_service import evidence_log
+
+    log = evidence_log(lab_evidence(business=WRONG))
+    monkeypatch.setattr(rag_service, "retrieve", lambda q: [])
+    draft = {"summary": "The chaos-shop pod is experiencing repeated restarts",
+             "possible_causes": ["The application returns a wrong business output"],
+             "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"}
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: draft)
+    result = rag_service.model_diagnosis(log)
+    assert result["confidence"] == "probable" and result["deterministic_findings"]
+    right = {**draft, "summary": "The application returns an incorrect business result (total 19, expected 20)"}
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: right)
+    assert rag_service.model_diagnosis(log)["confidence"] == "confirmed"
