@@ -1,4 +1,11 @@
-"""Fail closed unless the exact main push passed the complete trusted NEXORA CI run."""
+"""Fail closed unless the exact main push passed the complete trusted NEXORA CI run.
+
+One exception keeps deployment possible when GitHub could not run CI at all (for example an exhausted Actions
+allowance: "The job was not started because recent account payments have failed..."): if the trusted run
+completed without a single job having executed a step, the result is ``not_run`` and the build must run the
+same verification itself (scripts/ci/cloud_ci.sh) before anything is built. A run in which any step executed
+and failed is still a rejection, exactly as before.
+"""
 import json
 import os
 from pathlib import Path
@@ -18,12 +25,23 @@ def trusted_run(payload, repository, sha):
     return max(candidates, key=lambda r: (r.get("run_number", 0), r.get("id", 0)), default=None)
 
 
-def wait_for_ci(fetch, repository, sha, timeout=1200, sleep=time.sleep, monotonic=time.monotonic):
+def never_started(jobs_payload):
+    """True when GitHub completed the run without executing any step of any job (it could not run CI)."""
+    jobs = jobs_payload.get("jobs") or []
+    return bool(jobs) and all(not any(step.get("conclusion") not in {None, "skipped"} for step in job.get("steps") or [])
+                              for job in jobs)
+
+
+def wait_for_ci(fetch, repository, sha, timeout=1200, sleep=time.sleep, monotonic=time.monotonic, fetch_jobs=None):
     deadline = monotonic() + timeout
     while monotonic() < deadline:
         run = trusted_run(fetch(), repository, sha)
         if run and run.get("status") == "completed":
             if run.get("conclusion") != "success":
+                if fetch_jobs is not None and run.get("conclusion") == "failure" and never_started(fetch_jobs(run["id"])):
+                    return {"commit_sha": sha, "ci_run_id": run["id"], "ci_url": run.get("html_url"),
+                            "ci_attempt": run.get("run_attempt"), "conclusion": "not_run",
+                            "detail": "GitHub started no CI job for this commit; the build verifies it itself"}
                 raise ValueError(f"Trusted CI rejected {sha}: run {run['id']} = {run.get('conclusion')}")
             return {"commit_sha": sha, "ci_run_id": run["id"], "ci_url": run.get("html_url"),
                     "ci_attempt": run.get("run_attempt"), "conclusion": "success"}
@@ -77,7 +95,12 @@ def main():
     if mode == "admit":
         query = urllib.parse.urlencode({"head_sha": sha, "event": "push", "branch": "main", "per_page": 100})
         result = wait_for_ci(lambda: fetch_url(
-            f"https://api.github.com/repos/{repository}/actions/workflows/ci.yml/runs?{query}"), repository, sha)
+            f"https://api.github.com/repos/{repository}/actions/workflows/ci.yml/runs?{query}"), repository, sha,
+            fetch_jobs=lambda run_id: fetch_url(f"https://api.github.com/repos/{repository}/actions/runs/{run_id}/jobs?per_page=100"))
+        if result["conclusion"] == "not_run":
+            # The next commands of this build step run scripts/ci/cloud_ci.sh, and scan-built-images scans for
+            # secrets; nothing is built unless they pass.
+            Path(os.environ.get("CLOUD_CI_MARKER", "/workspace/cloud-ci-required")).write_text(json.dumps(result))
     else:
         result = {"commit_sha": sha, **currency(fetch_url(f"https://api.github.com/repos/{repository}/compare/{sha}...main"))}
         marker = Path(os.environ.get("SUPERSEDED_MARKER", "/workspace/superseded"))
