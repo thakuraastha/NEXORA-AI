@@ -44,7 +44,14 @@ def pipelines():
 
 
 def security(vulnerabilities=False):
+    """Two pages, two jobs: Security scans = code findings and CI scan evidence; Vulnerabilities = image CVEs."""
     setup("Vulnerabilities" if vulnerabilities else "Security scans")
+    if vulnerabilities:
+        st.caption("Container image CVEs from Trivy scans, per image digest. Code findings and CI scan runs are on Security scans.")
+        scan_history()
+        st.caption("CVE severity, fixed versions and image digests are in the actual Trivy JSON artifacts and CycloneDX SBOMs of each build. Unretrieved findings are not shown as zero vulnerabilities.")
+        st.page_link("views/20_Security.py", label="Code findings and CI security runs")
+        return
     st.caption("Findings apply to a source hash or a scanned image. A green startup check does not prove a clean security scan.")
     active = project_flow(1)
     if active:
@@ -73,8 +80,7 @@ def security(vulnerabilities=False):
             st.json(saved['data'])
     elif rows == []:
         st.info("No CI security runs are recorded.")
-    st.caption("CVE severity, fixed versions and image digests are available in the actual Trivy JSON artifacts. Unretrieved findings are not shown as zero vulnerabilities.")
-    scan_history()
+    st.page_link("views/21_Vulnerabilities.py", label="Image CVE history and trend")
 
 
 def scan_history():

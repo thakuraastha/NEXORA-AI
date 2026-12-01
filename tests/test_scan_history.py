@@ -205,9 +205,24 @@ def test_security_page_shows_the_recorded_cve_trend(ui):  # noqa: F811 (pytest f
         assert ui.client.post("/api/security/scans", json=body, headers=AUTH).status_code == 201
     view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
     field(view, "Workspace token").input("test-secret").run()
-    view.switch_page("views/20_Security.py").run()
+    view.switch_page("views/21_Vulnerabilities.py").run()
     clean(view)
     assert "CVE history" in [s.value for s in view.subheader]
     table = view.dataframe[-1].value
     assert list(table["CRITICAL"]) == [1, 3] and list(table["image_digest"]) == [DIGEST, DIGEST]
     assert list(table["top_findings"])[0] == "CVE-2026-0001, GHSA-abcd-efgh-ijkl"
+
+
+def test_security_pages_have_distinct_jobs(ui):  # noqa: F811 (pytest fixture)
+    """Security scans and Vulnerabilities used to render the same page; each now owns one subject."""
+    from streamlit.testing.v1 import AppTest
+
+    from tests.test_frontend import FRONTEND
+
+    view = AppTest.from_file(str(FRONTEND / "app.py"), default_timeout=30).run()
+    view.switch_page("views/20_Security.py").run()
+    headers = [h.value for h in view.subheader]
+    assert "CI security evidence" in headers and "CVE history" not in headers
+    view.switch_page("views/21_Vulnerabilities.py").run()
+    headers = [h.value for h in view.subheader]
+    assert "CVE history" in headers and "CI security evidence" not in headers
