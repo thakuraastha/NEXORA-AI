@@ -1,4 +1,4 @@
-"""One status vocabulary for every page: backend states map onto seven canonical states.
+"""One status vocabulary for every page: backend states map onto eight canonical states.
 
 Unknown or missing backend values map to a visible "unknown" badge, never to success.
 """
@@ -18,6 +18,8 @@ STATES = {
     "degraded": ("Degraded", "yellow", ":material/warning:",
                  "Partly working or unverified; check health and the latest evidence before relying on it."),
     "recovered": ("Recovered", "violet", ":material/healing:", None),
+    # did not execute at all (a skipped job, or a run GitHub never started): nothing passed or failed
+    "not_run": ("Not run", "gray", ":material/do_not_disturb_on:", None),
     "unknown": ("Unknown", "gray", ":material/help:",
                 "The backend reported a state this page does not recognise; inspect the raw record."),
 }
@@ -27,7 +29,7 @@ STATES = {
 MAPPING = {
     # pending: accepted or detected, nothing has started yet
     "queued": "pending", "requested": "pending", "pending": "pending", "waiting": "pending",
-    "detected": "pending", "dispatch_requested": "pending", "not_run": "pending", "not_deployed": "pending",
+    "detected": "pending", "dispatch_requested": "pending", "not_deployed": "pending",
     "starting": "pending",
     # running
     "running": "running", "in_progress": "running", "diagnosing": "running", "validating": "running",
@@ -47,7 +49,7 @@ MAPPING = {
     "awaiting_approval": "blocked", "awaiting approval": "blocked", "needs_human": "blocked",
     "needs_reconciliation": "blocked", "needs reconciliation": "blocked", "operation_error": "blocked",
     "escalated": "blocked", "rejected": "blocked", "superseded": "blocked", "inactive": "blocked",
-    "cancelled": "blocked", "skipped": "blocked", "action_required": "blocked", "stale": "blocked",
+    "cancelled": "blocked", "action_required": "blocked", "stale": "blocked",
     "paused": "blocked", "paused to save resources": "blocked", "suspended": "blocked",
     "review_required": "blocked", "not configured": "blocked",
     "fix passed isolated validation, not yet deployed": "blocked",
@@ -57,6 +59,8 @@ MAPPING = {
     "outofsync": "degraded", "unresolved": "degraded",
     "fix deployed but not verified": "degraded",
     "overdue": "degraded",  # derived in the UI: a heartbeat silent past its deadline
+    # not run: nothing executed, so there is no result to report
+    "not_run": "not_run", "skipped": "not_run",
     # recovered: a fault happened and the service was restored
     "healed": "recovered", "recovered": "recovered", "cleared": "recovered", "resolved": "recovered",
     "rolled_back": "recovered", "lock_recovered": "recovered", "failed → recovered": "recovered",

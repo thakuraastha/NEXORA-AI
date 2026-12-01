@@ -22,9 +22,19 @@ def pipelines():
     setup("Pipelines")
     st.caption("CI builds, tests and scans code. Delivery prepares an exact image for approval. Production rollout is a separate action in Releases.")
     active = project_flow(2)
+    import insights
+    verified = insights.fetch("pipelines.verified", "/api/pipelines/verified")["value"]
+    if verified and verified.get("conclusion"):
+        st.subheader("Verified CI on main")
+        status.show(verified["conclusion"], f"{verified['source']} · {verified.get('check') or ''} · commit "
+                    f"{verified['commit_sha'][:12]} · {verified.get('completed_at') or ''}")
+        st.caption(verified.get("message") or "")
+        if verified.get("url"):
+            st.link_button("Open the verifying build", verified["url"])
     rows = evidence("/api/pipelines", "pipelines.list")
     if rows is None:
         return
+    st.subheader("GitHub Actions runs")
     if not rows:
         st.info("No workflow runs returned.")
     for row in rows[:20]:
@@ -32,6 +42,8 @@ def pipelines():
         with st.expander(f"{row['workflow']} · {row['run_id']} · {status.label(state)}", icon=status.icon(state)):
             status.show(state)
             st.caption(f"Commit {row['commit_sha']} · branch {row.get('branch', 'Unavailable')}")
+            if row.get('detail'):
+                st.caption(row['detail'])
             st.link_button("Open workflow, logs and artifacts", row['url'])
             if st.button("Load job evidence", key=f"pipeline.jobs.{row['run_id']}"):
                 st.session_state[f"pipeline.detail.{row['run_id']}"] = api("GET", f"/api/pipelines/{row['run_id']}")
@@ -180,8 +192,14 @@ def logs():
             st.session_state['logs.alerts'] = api('GET', '/api/monitoring/alerts')
         data = st.session_state.get('logs.alerts')
         if data is not None:
-            if data:
-                st.dataframe(data, hide_index=True)
+            import insights
+            real, heartbeats = insights.split_alerts(data)
+            if heartbeats:
+                st.caption("Alerting pipeline heartbeat: OK (Prometheus's always-on Watchdog alert is being delivered).")
+            if real:
+                st.dataframe(real, hide_index=True)
+            elif data:
+                st.success("No alert is firing or pending.")
             else:
                 st.info('No active alerts returned. This does not verify external notification delivery.')
     with traces:

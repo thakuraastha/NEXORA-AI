@@ -142,12 +142,25 @@ def history_frame(series, scale=1):
     return pd.DataFrame(columns).sort_index()
 
 
-def alert_counts(alerts):
-    """Prometheus alerts by state and by severity (a missing severity label is counted as 'unlabelled')."""
+def is_heartbeat(alert):
+    """kube-prometheus's 'Watchdog' alert (severity none) fires permanently by design: it proves the alerting
+    pipeline works. It is a heartbeat, not a problem, so it is reported apart from the real alerts."""
+    return alert.get("name") == "Watchdog" and (alert.get("severity") or "none") == "none"
+
+
+def split_alerts(alerts):
     alerts = alerts or []
+    return [a for a in alerts if not is_heartbeat(a)], [a for a in alerts if is_heartbeat(a)]
+
+
+def alert_counts(alerts):
+    """Prometheus alerts by state and by severity (a missing severity label is counted as 'unlabelled').
+    The always-firing alerting heartbeat is reported as ``heartbeat`` and not counted as an alert."""
+    alerts, heartbeats = split_alerts(alerts)
     return {"total": len(alerts),
             "by_state": dict(Counter(a.get("state") or "unknown" for a in alerts)),
-            "by_severity": dict(Counter(a.get("severity") or "unlabelled" for a in alerts))}
+            "by_severity": dict(Counter(a.get("severity") or "unlabelled" for a in alerts)),
+            "heartbeat": "firing" if any(a.get("state") == "firing" for a in heartbeats) else None}
 
 
 def overdue(beat):

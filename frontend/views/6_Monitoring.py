@@ -81,8 +81,15 @@ def alerts_summary(alerts):
     cols[0].metric("Active alerts", counts["total"])
     cols[1].metric("Firing", counts["by_state"].get("firing", 0))
     cols[2].metric("Pending", counts["by_state"].get("pending", 0))
-    insights.counts_chart(counts["by_severity"], "severity")
-    st.dataframe(alerts, hide_index=True)
+    if counts["by_severity"]:
+        insights.counts_chart(counts["by_severity"], "severity")
+    real, _ = insights.split_alerts(alerts)
+    if real:
+        st.dataframe(real, hide_index=True)
+    else:
+        st.success("No alert is firing or pending.")
+    if counts["heartbeat"]:
+        st.caption("Alerting pipeline heartbeat: OK (Prometheus's always-on Watchdog alert is being delivered).")
 
 
 application, platform = st.tabs(["Application Metrics", "Platform Health"])

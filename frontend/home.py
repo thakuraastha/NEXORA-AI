@@ -6,7 +6,7 @@ import status
 setup("Dashboard")
 if st.button("Refresh dashboard", icon=":material/refresh:"):
     from client import invalidate
-    invalidate("dash.projects", "dash.runs", "dash.deployments", "models", "dash.operations", "dash.health",
+    invalidate("dash.projects", "dash.runs", "dash.verified_ci", "dash.deployments", "models", "dash.operations", "dash.health",
                "dash.selftest", "dash.gitops", "dash.alerts")
 projects = cached_get("dash.projects", "/api/projects")
 runs = cached_get("dash.runs", "/api/pipelines")
@@ -89,7 +89,15 @@ if failed_checks:
 
 cols = st.columns(4)
 cols[0].metric("Projects", len(projects) if projects is not None else "Unavailable")
-cols[1].metric("Latest CI", (runs[0].get("conclusion") or runs[0].get("status")) if runs else "Not executed" if runs == [] else "Unavailable")
+# Latest CI is the newest CI that actually tested main (Cloud Build or an executed GitHub Actions run).
+verified = insights.fetch("dash.verified_ci", "/api/pipelines/verified")["value"]
+if verified and verified.get("conclusion"):
+    cols[1].metric("Latest CI on main", status.label(verified["conclusion"]).split(" (")[0],
+                   delta=f"{verified['source']} · {verified['commit_sha'][:7]}", delta_arrow="off",
+                   delta_color={"successful": "green", "failed": "red"}.get(status.resolve(verified["conclusion"]), "gray"),
+                   help="Newest decisive CI result on main: " + (verified.get("message") or ""))
+else:
+    cols[1].metric("Latest CI on main", "Not executed" if verified else "Unavailable")
 cols[2].metric("Backend", "Connected" if health and health.get("service") == "NEXORA AI" else "Unavailable")
 cols[3].metric("Ollama", "Connected" if models and models.get("connected") else "Paused" if models and models.get("paused") else "Unavailable")
 st.caption("Current backend evidence, cached for up to 30 seconds. CI success, delivery approval and deployment are separate states.")
@@ -112,7 +120,11 @@ with left:
     st.page_link("views/2_AI_Generator.py", label="Create app", icon=":material/add:")
     if runs:
         st.subheader("Recent CI activity")
-        st.dataframe([{k: r.get(k) for k in ('workflow', 'branch', 'status', 'conclusion', 'commit_sha')} for r in runs[:5]], hide_index=True)
+        st.dataframe([{**{k: r.get(k) for k in ('workflow', 'branch', 'commit_sha')},
+                       'result': status.label(r.get('conclusion') or r.get('status'))} for r in runs[:5]], hide_index=True)
+        if any(r.get('conclusion') == 'not_run' for r in runs[:5]):
+            st.caption("Not run: GitHub did not start these runs, so they tested nothing. Cloud Build runs the same "
+                       "checks on main; its result is the Latest CI above.")
         st.link_button("Open latest workflow evidence", runs[0]['url'])
 with right:
     st.subheader("Platform workloads")

@@ -293,13 +293,18 @@ def check_argocd(db, cfg, cluster=None, **_):
 
 def check_ci(db, cfg, github=None, **_):
     """GitHub Actions runs queued or running far past their usual duration (stuck CI)."""
+    from backend.services.ci_runs import classify
+
     if github is None:
         if not cfg.github_repository or not (cfg.github_ci_read_token or cfg.github_token):
             return []
         github = ActionsReader(cfg.github_repository, cfg.github_ci_read_token or cfg.github_token)
     findings = []
     runs = github.request("GET", "actions/runs", params={"per_page": 50}).get("workflow_runs", [])
-    completed = [r for r in runs if r.get("status") == "completed" and r.get("conclusion") not in {"skipped", "cancelled"}][:30]
+    # A failure that executed no step tested nothing (GitHub could not start the run): not a CI failure.
+    runs = classify(runs, lambda run_id: github.request("GET", f"actions/runs/{run_id}/jobs"))
+    completed = [r for r in runs if r.get("status") == "completed"
+                 and r.get("conclusion") not in {"skipped", "cancelled", "not_run"}][:30]
     if completed:
         CI_RATIO.set(sum(r.get("conclusion") == "success" for r in completed) / len(completed))
         durations = [(datetime.fromisoformat(r["updated_at"].replace("Z", "+00:00")) -

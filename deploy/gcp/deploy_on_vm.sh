@@ -205,13 +205,13 @@ curl -sf -H "Authorization: Bearer $(token)" \
   python3 -c 'import base64, json, sys; token = base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip(); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-repository", "namespace": "argocd", "labels": {"argocd.argoproj.io/secret-type": "repository"}}, "stringData": {"type": "git", "url": "https://github.com/thakuraastha/NEXORA-AI.git", "username": "x-access-token", "password": token}}))' |
   kubectl apply -f - >/dev/null
 kubectl apply -f "$SRC/kubernetes/gitops/application.yaml"
-# Adopt once: the config was first applied by this pipeline, so it lacks Argo CD's tracking
-# annotation and every object would look drifted. A single sync of the same revision adds the
-# annotation without changing content; afterwards any difference is real drift. Never repeated.
-if [ -z "$(kubectl -n argocd get application nexora-cluster-config -o jsonpath='{.status.operationState.phase}' 2>/dev/null)" ]; then
-  kubectl -n argocd patch application nexora-cluster-config --type merge \
-    -p '{"operation":{"initiatedBy":{"username":"nexora-adoption"},"sync":{"revision":"main"}}}' >/dev/null
-fi
+# Re-adopt after every deploy: this script applies some of the same manifests with kubectl (it must, to
+# bootstrap a cluster before Argo CD exists), which drops Argo CD's tracking annotation, so every such object
+# would look drifted (live 1 Dec: 12 OutOfSync resources after a deploy). Syncing the exact commit this
+# deploy just applied adds the annotation back without changing content; between deploys any difference is
+# real drift, and Argo CD still never syncs on its own.
+kubectl -n argocd patch application nexora-cluster-config --type merge \
+  -p "{\"operation\":{\"initiatedBy\":{\"username\":\"nexora-deploy\"},\"sync\":{\"revision\":\"$COMMIT_SHA\"}}}" >/dev/null
 
 echo "== chaos lab and self-healing detection"
 sed "s|VALIDATION_IMAGE|$VALIDATION_IMAGE|g" "$SRC/kubernetes/chaos/lab.yaml" | kubectl apply -f -

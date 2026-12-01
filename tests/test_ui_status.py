@@ -1,4 +1,4 @@
-"""The shared UI status vocabulary: every backend state maps to one of seven canonical states."""
+"""The shared UI status vocabulary: every backend state maps to one of eight canonical states."""
 
 import importlib.util
 
@@ -10,7 +10,7 @@ spec = importlib.util.spec_from_file_location("nexora_ui_status", ROOT / "fronte
 status = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(status)
 
-CANONICAL = {"pending", "running", "successful", "failed", "blocked", "degraded", "recovered"}
+CANONICAL = {"pending", "running", "successful", "failed", "blocked", "degraded", "recovered", "not_run"}
 
 # Status values emitted by backend/ (grep of status/state/stage/outcome assignments and GitHub/Argo values the
 # backend passes through), grouped by entity. Each must map onto a canonical state, never "unknown".
@@ -45,7 +45,7 @@ BACKEND_STATUSES = {
 ALL = sorted({value for values in BACKEND_STATUSES.values() for value in values})
 
 
-def test_exactly_seven_canonical_states_plus_unknown():
+def test_exactly_eight_canonical_states_plus_unknown():
     assert set(status.STATES) == CANONICAL | {"unknown"}
     assert set(status.MAPPING.values()) == CANONICAL
 

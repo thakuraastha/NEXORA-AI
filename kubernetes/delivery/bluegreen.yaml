@@ -1,5 +1,5 @@
 # Blue-green delivery for a second lab app in the same namespace (apply after canary.yaml, which owns the
-# namespace, quota, NetworkPolicy, shop code and the canary-health AnalysisTemplate reused here).
+# namespace, quota, NetworkPolicy and shop code).
 # A new version starts as a full preview ReplicaSet behind bluegreen-shop-preview while every user request
 # still goes to bluegreen-shop-active. The pre-promotion analysis judges the preview pods; if it fails the
 # rollout aborts (NexoraRolloutAborted -> NEXORA incident) and the active Service never changes. If it
@@ -23,6 +23,72 @@ spec:
   ports: [{name: http, port: 8000, targetPort: http}]
 ---
 apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata: {name: bluegreen-health, namespace: nexora-delivery}
+# A copy of canary-health (canary.yaml) for blue-green previews. A preview is measured as soon as it is ready, before
+# Prometheus has two 10 s scrapes of it for a [1m] rate, so the first measurement waits 45 s instead of 15 s
+# (live 1 Dec: revision 8 aborted on an empty first result although its pods were healthy). Keep the metrics
+# identical to canary-health; tests/test_progressive_delivery.py checks it.
+spec:
+  args:
+  - name: canary-hash
+  metrics:
+  - name: success-rate
+    initialDelay: 45s
+    interval: 15s
+    count: 3
+    failureLimit: 0
+    # No traffic yet (empty or NaN) fails the measurement rather than passing it.
+    successCondition: len(result) > 0 && result[0] >= 0.99
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}", code!~"5.."}[1m]))
+          / sum(rate(canary_http_requests_total{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m]))
+  - name: p95-latency
+    initialDelay: 45s
+    interval: 15s
+    count: 3
+    failureLimit: 0
+    successCondition: len(result) > 0 && result[0] < 0.3
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          histogram_quantile(0.95, sum by (le) (rate(canary_http_request_duration_seconds_bucket{namespace="nexora-delivery", rollouts_pod_template_hash="{{args.canary-hash}}"}[1m])))
+  # Availability: ready / desired replicas of the new ReplicaSet (kube-state-metrics). One failed
+  # measurement is tolerated: kube-state-metrics is scraped every 30 s and can trail a scale-up.
+  - name: availability
+    initialDelay: 45s
+    interval: 15s
+    count: 3
+    failureLimit: 1
+    successCondition: len(result) > 0 && result[0] >= 1
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          sum(kube_replicaset_status_ready_replicas{namespace="nexora-delivery", replicaset=~".+-{{args.canary-hash}}"})
+          / sum(kube_replicaset_spec_replicas{namespace="nexora-delivery", replicaset=~".+-{{args.canary-hash}}"})
+  # Resource: the new version's worst pod memory working set as a share of its memory limit, so a leak
+  # or bloat stops the rollout before the OOM kill does.
+  - name: memory-vs-limit
+    initialDelay: 45s
+    interval: 15s
+    count: 3
+    failureLimit: 0
+    successCondition: len(result) > 0 && result[0] < 0.9
+    provider:
+      prometheus:
+        address: http://nexora-monitoring-kube-pro-prometheus.monitoring.svc:9090
+        query: |
+          max(
+            sum by (pod) (container_memory_working_set_bytes{namespace="nexora-delivery", container="app", pod=~".+-{{args.canary-hash}}-[a-z0-9]{5}"})
+            / sum by (pod) (kube_pod_container_resource_limits{namespace="nexora-delivery", container="app", resource="memory", pod=~".+-{{args.canary-hash}}-[a-z0-9]{5}"})
+          )
+---
+apiVersion: argoproj.io/v1alpha1
 kind: Rollout
 metadata: {name: bluegreen-shop, namespace: nexora-delivery}
 spec:
@@ -38,7 +104,7 @@ spec:
       # The previous version stays scaled up briefly after the switch, for an instant manual rollback.
       scaleDownDelaySeconds: 30
       prePromotionAnalysis:
-        templates: [{templateName: canary-health}]
+        templates: [{templateName: bluegreen-health}]
         args: [{name: canary-hash, valueFrom: {podTemplateHashValue: Latest}}]
   template:
     metadata:
