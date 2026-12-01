@@ -1,5 +1,6 @@
 """Prove the real scanners reject disposable known-bad fixtures; never waive a scan failure."""
 import json
+import os
 from pathlib import Path
 import secrets
 import subprocess
@@ -20,7 +21,7 @@ def main():
     (evidence / "vulnerable-control.cdx.json").write_text(json.dumps(sbom))
     result = subprocess.run(["docker", "run", "--rm", "-v", f"{evidence}:/evidence", "-v", f"{cache}:/root/.cache/trivy",
         TRIVY, "sbom", "--format", "json", "--output", "/evidence/vulnerable-control.json", "--exit-code", "1",
-        "--severity", "HIGH,CRITICAL", "--ignore-unfixed", "/evidence/vulnerable-control.cdx.json"], timeout=180)
+        "--severity", os.environ.get("TRIVY_SEVERITY", "HIGH,CRITICAL"), "--ignore-unfixed", "/evidence/vulnerable-control.cdx.json"], timeout=180)
     if result.returncode != 1:
         raise ValueError("Vulnerability negative control did not produce the expected policy exit")
     report = json.loads((evidence / "vulnerable-control.json").read_text())

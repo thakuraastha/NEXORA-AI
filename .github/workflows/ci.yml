@@ -22,6 +22,8 @@ jobs:
     - name: Initialize evidence
       run: |-
         mkdir -p .ci-evidence .trivy-cache
+        # Release-blocking thresholds come from one reviewed file (stricter values only; see exceptions_check).
+        grep -v '^#' security-policy.env | grep . >> "$GITHUB_ENV"
         df -h > .ci-evidence/disk-before.txt
     - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
@@ -40,6 +42,11 @@ jobs:
         python -m pip install --require-hashes -r requirements-ci.lock --report .ci-evidence/install.json
         python -m pip check
         python -m pip freeze > .ci-evidence/installed.txt
+    - name: Security exceptions and thresholds (justified, time-limited, never weaker than the floor)
+      run: |-
+        if [ -f scripts/ci/exceptions_check.py ]; then
+          python scripts/ci/run.py --name security-exceptions --timeout 60 -- python scripts/ci/exceptions_check.py
+        fi
     - name: AST analysis
       run: python scripts/ci/run.py --name ast --timeout 60 -- python scripts/ast_check.py
     - name: Ruff linting
@@ -52,14 +59,14 @@ jobs:
         fi
     - name: Bandit
       run: |-
-        if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts -lll; fi
-        python scripts/ci/run.py --name bandit-app --timeout 60 -- bandit -q -r "$APP_ROOT/app" -lll
+        if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts --severity-level "$BANDIT_SEVERITY"; fi
+        python scripts/ci/run.py --name bandit-app --timeout 60 -- bandit -q -r "$APP_ROOT/app" --severity-level "$BANDIT_SEVERITY"
     - name: Kubernetes admission policies and misconfiguration scan
       run: |-
         # Platform repository only: standalone generated-app repositories carry no cluster manifests.
         if [ -f kubernetes/security/kyverno-policies.yaml ]; then
           python scripts/ci/run.py --name kyverno-policies --timeout 300 -- python scripts/ci/policy_check.py
-          python scripts/ci/run.py --name trivy-config --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c config --skip-version-check --severity HIGH,CRITICAL --exit-code 1 --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs tests --skip-dirs kubernetes/security/tests --skip-dirs generated_projects /repo
+          python scripts/ci/run.py --name trivy-config --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c config --skip-version-check --severity "$TRIVY_SEVERITY" --exit-code 1 --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs tests --skip-dirs kubernetes/security/tests --skip-dirs generated_projects /repo
         fi
     - name: Infrastructure as code (Terraform format and validation)
       run: |-
@@ -112,7 +119,7 @@ jobs:
         IMAGE: ${{ steps.image.outputs.tag }}
       run: |-
         for arch in amd64 arm64; do
-          python scripts/ci/run.py --name "trivy-$arch" --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output "/evidence/trivy-$arch.json" --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$IMAGE-$arch"
+          python scripts/ci/run.py --name "trivy-$arch" --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output "/evidence/trivy-$arch.json" --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed "$IMAGE-$arch"
         done
     - name: Export tested main images
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -154,6 +161,8 @@ jobs:
     - name: Initialize evidence
       run: |-
         mkdir -p .ci-evidence .trivy-cache
+        # Release-blocking thresholds come from one reviewed file (stricter values only; see exceptions_check).
+        grep -v '^#' security-policy.env | grep . >> "$GITHUB_ENV"
         df -h > .ci-evidence/disk-before.txt
     - uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
@@ -169,7 +178,7 @@ jobs:
         python3 scripts/ci/run.py --name platform-build --timeout 1200 -- docker build --platform linux/amd64 -f "$RECIPE" -t nexora-platform-check .
         # Drop unused build cache before Trivy exports the image; keep the scanned image.
         docker builder prune --force > .ci-evidence/build-cache-prune.txt
-        python3 scripts/ci/run.py --name platform-trivy --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output /evidence/platform-trivy.json --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed nexora-platform-check
+        python3 scripts/ci/run.py --name platform-trivy --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output /evidence/platform-trivy.json --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed nexora-platform-check
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: always()
       with:

@@ -1,12 +1,16 @@
-# Reviewed exceptions for `trivy config`. Each entry is scoped to one file and states why.
+# Reviewed exceptions for `trivy config`. Each entry is scoped to one file, states why, and expires
+# (`expired_at`): after that date Trivy stops ignoring it and CI fails until it is re-reviewed.
+# scripts/ci/exceptions_check.py enforces the fields and a maximum lifetime (security-policy.env).
 misconfigurations:
   - id: KSV-0056
+    expired_at: 2027-06-01
     paths:
       - kubernetes/platform/ablation.yaml
     statement: >-
       Namespace-scoped Role for offline ablation experiments in nexora-ablation only; it is not
       applied by any deployment path, and creating services there is the experiment's purpose.
   - id: GCP-0031
+    expired_at: 2027-06-01
     paths:
       - deploy/terraform/main.tf
     statement: >-

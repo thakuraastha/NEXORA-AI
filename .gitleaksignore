@@ -1,2 +1,2 @@
-# Exact historical false positive: platform_metrics contains a PromQL label expression, not a credential.
+# expires: 2027-06-01 | Exact historical false positive: platform_metrics contains a PromQL label expression, not a credential.
 631e5fdec97e6042c48c1e500e8c451ee9e4208f:backend/api/monitoring.py:generic-api-key:93

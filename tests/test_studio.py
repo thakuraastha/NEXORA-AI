@@ -54,8 +54,36 @@ def test_studio_rbac_can_only_read_rollout_and_policy_evidence():
     roles = [doc for doc in docs if doc['kind'] in {'Role', 'ClusterRole'}]
     assert len(roles) == 2
     for role in roles:
-        assert role['rules'][0]['verbs'] == ['get', 'list']
-        assert set(role['rules'][0]['resources']) <= {'rollouts', 'validatingpolicies'}
+        for rule in role['rules']:
+            assert rule['verbs'] == ['get', 'list']
+            assert set(rule['resources']) <= {'rollouts', 'validatingpolicies', 'policyreports'}
+
+
+def test_policy_reports_summarise_results_and_list_violations():
+    from backend.api.studio import policy_reports
+
+    class Api:
+        def list_cluster_custom_object(self, group, version, plural, **kwargs):
+            assert (group, version, plural) == ("wgpolicyk8s.io", "v1alpha2", "policyreports")
+            return {"items": [
+                {"metadata": {"namespace": "nexora"}, "scope": {"kind": "Deployment", "name": "api"},
+                 "results": [{"result": "pass", "policy": "nexora-workload-security", "rule": "limits"}]},
+                {"metadata": {"namespace": "nexora-chaos"}, "scope": {"kind": "Pod", "name": "x"},
+                 "results": [{"result": "fail", "policy": "nexora-workload-security", "rule": "non-root",
+                              "message": "runAsNonRoot must be true", "severity": "high"}]},
+            ]}
+
+    value = policy_reports(Api())
+    assert value["totals"]["pass"] == 1 and value["totals"]["fail"] == 1 and value["reports"] == 2
+    assert value["violations"] == [{"result": "fail", "policy": "nexora-workload-security", "rule": "non-root",
+                                    "severity": "high", "namespace": "nexora-chaos", "resource": "Pod/x",
+                                    "message": "runAsNonRoot must be true"}]
+
+    class Down:
+        def list_cluster_custom_object(self, *args, **kwargs):
+            raise TimeoutError("api server slow")
+
+    assert policy_reports(Down())["totals"] is None
 
 
 def test_generation_supervision_uses_recorded_time_and_the_actual_deadline(monkeypatch):
@@ -88,7 +116,8 @@ def test_policy_evidence_matches_the_actual_admission_manifest(client, monkeypat
     monkeypatch.setattr('backend.services.kubernetes_service.KubernetesService', lambda: SimpleNamespace(api_client=None))
     monkeypatch.setattr('kubernetes.client.CustomObjectsApi', lambda _: SimpleNamespace(list_cluster_custom_object=listing))
     value = client.get('/api/studio/integrations/policies', headers=HEADERS).json()
-    assert calls == [(*policy['apiVersion'].split('/'), 'validatingpolicies')]
+    # First the enforced policy itself, then its background-scan reports (results for existing resources).
+    assert calls == [(*policy['apiVersion'].split('/'), 'validatingpolicies'), ('wgpolicyk8s.io', 'v1alpha2', 'policyreports')]
     assert value['items'][0]['name'] == policy['metadata']['name']
     assert value['items'][0]['kind'] == 'ValidatingPolicy'
     assert value['items'][0]['spec']['validationActions'] == ['Deny']

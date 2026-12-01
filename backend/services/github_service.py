@@ -177,6 +177,7 @@ class GitHubService:
                 "scripts/ci/inspect_published_image.py",
                 "scripts/ci/verify_containers.sh",
                 "requirements-ci.lock",
+                "security-policy.env",
                 "scripts/release.py",
                 "scripts/verify_rollout.sh",
                 "scripts/rollback.sh",
