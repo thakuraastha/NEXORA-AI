@@ -30,9 +30,12 @@ kind: ConfigMap
 metadata: {name: chaos-shop-code, namespace: nexora-chaos}
 data:
   shop.py: |
-    """Chaos lab test application. CHAOS_MODE selects an injected failure: crash, oom, http503, wrong-output."""
+    """Chaos lab test application. CHAOS_MODE selects an injected failure: crash, oom, http503, wrong-output,
+    bad-env (invalid PRICE), cpu (CPU burn under the limit), slow (business answer after DELAY_MS)."""
     import os
     import sys
+    import threading
+    import time
 
     from fastapi import FastAPI, Response
 
@@ -46,9 +49,23 @@ data:
         for i in range(0, len(ballast), 4096):
             ballast[i] = 1
         print(f"Loaded {len(ballast) // (1024 * 1024)} MiB product cache", flush=True)
+    raw_price = os.environ.get("PRICE", "10") if mode == "bad-env" else "10"
+    try:
+        PRICE = int(raw_price)
+    except ValueError:
+        print(f"FATAL: environment variable PRICE is invalid: {raw_price!r}", flush=True)
+        sys.exit(1)
+    if mode == "cpu":
+        def burn():
+            # Saturates the 250m CPU limit: the kernel throttles the container; it stays Ready.
+            while True:
+                for _ in range(200000):
+                    pass
+                time.sleep(0.001)
+        threading.Thread(target=burn, daemon=True).start()
+        print("Started catalogue re-indexing in the background", flush=True)
 
     app = FastAPI()
-    PRICE = 10
 
 
     @app.get("/health")
@@ -62,6 +79,8 @@ data:
     @app.get("/quote/{quantity}")
     def quote(quantity: int):
         """Business logic with a known correct answer: 2 items at 10 each cost 20."""
+        if mode == "slow":
+            time.sleep(int(os.environ.get("DELAY_MS", "12000")) / 1000)
         total = quantity * PRICE
         if mode == "wrong-output":
             total -= 1  # still HTTP 200, but the answer is wrong
@@ -189,6 +208,14 @@ spec:
       labels: {severity: warning, healing: 'true'}
       annotations:
         summary: 'Container in {{ $labels.namespace }}/{{ $labels.pod }} was OOM-killed'
+    - alert: NexoraHealingCPUThrottled
+      expr: >-
+        sum by (namespace, pod) (rate(container_cpu_cfs_throttled_periods_total{namespace="nexora-chaos", container!=""}[2m]))
+        / sum by (namespace, pod) (rate(container_cpu_cfs_periods_total{namespace="nexora-chaos", container!=""}[2m])) > 0.25
+      for: 2m
+      labels: {severity: warning, healing: 'true'}
+      annotations:
+        summary: 'Container in {{ $labels.namespace }}/{{ $labels.pod }} is CPU-throttled in over 25% of periods'
     - alert: NexoraHealingUnavailable
       expr: kube_deployment_status_replicas_unavailable{namespace="nexora-chaos"} > 0
       for: 2m

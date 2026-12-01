@@ -1,21 +1,48 @@
 """Chaos engineering lab: inject controlled failures into the isolated chaos-shop app and measure how
 effectively NEXORA detects, diagnoses, validates and (after approval) heals them.
 
+Protocol per experiment (spec 12): define and record the healthy baseline (template, readiness and the
+business answer), validate the isolated environment, inject one fault, measure detection, let NEXORA
+collect evidence and diagnose, grade the diagnosis and the planned remediation, approve (--approve) and
+measure recovery, verify the business answer after recovery, restore the baseline, verify the cleanup,
+and write a JSON report (--report) with per-experiment results and mean / median / stdev / p90.
+
+Safety: faults only ever touch Deployment nexora-chaos/chaos-shop (restricted Pod Security, quota,
+no-egress NetworkPolicy, CPU and memory limits). Nothing is injected without --confirm (the explicit
+approval for a disruptive run). One experiment run at a time (file lock shared with failure_matrix.py).
+SIGTERM, SIGHUP and Ctrl-C restore the baseline before exiting. Every wait is bounded.
+
 Run where kubectl reaches the cluster and NEXORA_API reaches the backend (on the VM: the backend
-Service's cluster IP). NEXORA_TOKEN must be an operator token; with --approve the script acts as the
-operator approving each validated plan, otherwise it stops at awaiting_approval. Faults only ever
-touch Deployment nexora-chaos/chaos-shop, which is restored to its baseline after every experiment.
+Service's cluster IP). NEXORA_TOKEN must be an operator token.
 """
 import argparse
+from datetime import datetime, timezone
+import fcntl
 import json
 import os
+from pathlib import Path
+import re
+import signal
+import statistics
 import subprocess
 import sys
 import time
 import urllib.request
 
 NAMESPACE, NAME = "nexora-chaos", "chaos-shop"
-TERMINAL = {"awaiting_approval", "validation_failed", "needs_human", "failed", "healed", "redeploy_failed", "rejected"}
+BUSINESS_PATH, BUSINESS_EXPECT = "quote/2", r'"total":\s*20\b'
+TERMINAL = {"awaiting_approval", "validation_failed", "needs_human", "failed", "healed", "redeploy_failed", "rejected",
+            "cleared", "superseded"}
+LOCK = os.environ.get("NEXORA_CHAOS_LOCK", "/var/lock/nexora-chaos.lock")
+RUN_DEADLINE = 900  # seconds a healing run may take to reach a terminal state
+
+
+class Interrupted(SystemExit):
+    """Raised from a signal handler so every `finally` (baseline restore) still runs."""
+
+
+def on_signal(signum, _frame):
+    raise Interrupted(128 + signum)
 
 
 def kubectl(*args, stdin=None):
@@ -40,6 +67,15 @@ def healthy(timeout=180):
         return False
 
 
+def business_answer():
+    """(correct, body) of the app's business request through the API server's Service proxy."""
+    try:
+        body = kubectl("get", "--raw", f"/api/v1/namespaces/{NAMESPACE}/services/{NAME}:http/proxy/{BUSINESS_PATH}")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        return False, type(exc).__name__
+    return bool(re.search(BUSINESS_EXPECT, body)), body.strip()[:200]
+
+
 def api(method, path, body=None):
     request = urllib.request.Request(os.environ["NEXORA_API"].rstrip("/") + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
@@ -56,6 +92,23 @@ def with_env(template, **values):
     return template
 
 
+def validate_environment():
+    """The target must be the isolated lab: restricted Pod Security, a quota, no egress, limits set."""
+    namespace = json.loads(subprocess.run(["kubectl", "get", "namespace", NAMESPACE, "-o", "json"], capture_output=True,
+                                          text=True, check=True, timeout=60).stdout)
+    problems = []
+    if namespace["metadata"].get("labels", {}).get("pod-security.kubernetes.io/enforce") != "restricted":
+        problems.append("namespace is not restricted")
+    if not json.loads(kubectl("get", "resourcequota", "-o", "json"))["items"]:
+        problems.append("no ResourceQuota")
+    if "no-egress" not in kubectl("get", "networkpolicy", "-o", "name"):
+        problems.append("no no-egress NetworkPolicy")
+    limits = deployment()["spec"]["template"]["spec"]["containers"][0].get("resources", {}).get("limits", {})
+    if not {"cpu", "memory"} <= set(limits):
+        problems.append("container without CPU and memory limits")
+    return problems
+
+
 def inject(kind, baseline):
     template = json.loads(json.dumps(baseline))
     if kind == "oom":
@@ -65,97 +118,183 @@ def inject(kind, baseline):
     elif kind == "bad-image":
         image = template["spec"]["containers"][0]["image"]
         template["spec"]["containers"][0]["image"] = image.split("@")[0] + "@sha256:" + "0" * 64
+    elif kind == "bad-env":
+        with_env(template, CHAOS_MODE="bad-env", PRICE="ten")
+    elif kind == "cpu-throttle":
+        with_env(template, CHAOS_MODE="cpu")
+    elif kind == "slow-response":
+        with_env(template, CHAOS_MODE="slow", DELAY_MS="12000")
     else:
         raise ValueError(kind)
     set_template(template)
 
 
+# fault -> (expected remediation kind or None for a human, words a correct diagnosis names)
 EXPECTED = {
     "oom": ("increase_memory", ("memory", "oom")),
-    "crash-after-rollout": ("rollback", ("crash", "exit", "catalog", "keyerror", "start", "restart")),
+    "crash-after-rollout": ("rollback", ("crash", "exit", "catalog", "keyerror", "start", "restart", "environment")),
     "bad-image": ("rollback", ("image", "pull")),
+    "bad-env": ("rollback", ("environment", "variable", "price")),
+    "cpu-throttle": ("increase_cpu", ("cpu", "throttl")),
+    "slow-response": ("rollback", ("timed out", "time limit", "timeout", "slow", "latency")),
 }
+
+
+def stamp(value):
+    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def find_run(started, detect_timeout):
+    deadline = time.time() + detect_timeout
+    while time.time() < deadline:
+        runs = [r for r in api("GET", "/api/healing/runs") if r["namespace"] == NAMESPACE and r["deployment"] == NAME
+                and r["detected_at"] and stamp(r["detected_at"]) >= started - 5]
+        if runs:
+            return runs[0]
+        time.sleep(5)
+    return None
 
 
 def experiment(kind, baseline, approve, detect_timeout):
     started = time.time()
     inject(kind, baseline)
-    result = {"fault": kind, "injected_at": started}
-    run = None
-    while time.time() - started < detect_timeout:
-        runs = [r for r in api("GET", "/api/healing/runs") if r["namespace"] == NAMESPACE and r["deployment"] == NAME
-                and r["detected_at"] and time.mktime(time.strptime(r["detected_at"][:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone >= started - 5]
-        if runs:
-            run = runs[0]
-            break
-        time.sleep(5)
+    result = {"fault": kind, "injected_at": datetime.fromtimestamp(started, timezone.utc).isoformat()}
+    run = find_run(started, detect_timeout)
     if run is None:
         result.update(detected=False)
         return result
-    result.update(detected=True, run_id=run["id"], time_to_detect_s=round(time.time() - started))
-    while run["status"] not in TERMINAL:
+    result.update(detected=True, run_id=run["id"], alert=run.get("alert"), time_to_detect_s=round(time.time() - started))
+    deadline = time.time() + RUN_DEADLINE
+    while run["status"] not in TERMINAL and time.time() < deadline:
         time.sleep(5)
         run = api("GET", f"/api/healing/runs/{run['id']}")
+    if run["status"] not in TERMINAL:
+        result.update(status=run["status"], recovered=False, error=f"run not terminal after {RUN_DEADLINE} s")
+        return result
     detail = api("GET", f"/api/healing/runs/{run['id']}")
-    diagnosis = (detail.get("evidence") or {}).get("diagnosis") or {}
+    evidence = detail.get("evidence") or {}
+    diagnosis = evidence.get("diagnosis") or {}
     kind_expected, keywords = EXPECTED[kind]
     text = (diagnosis.get("summary", "") + " " + " ".join(diagnosis.get("possible_causes", []))).lower()
+    planned = (detail.get("plan") or {}).get("kind")
     result.update(status_after_validation=run["status"], time_to_validated_s=round(time.time() - started),
-                  diagnosis=diagnosis.get("summary", "")[:200],
+                  diagnosis=diagnosis.get("summary", "")[:200], diagnosis_engine=diagnosis.get("engine"),
+                  diagnosis_confidence=diagnosis.get("confidence"),
                   diagnosis_names_cause=any(k in text for k in keywords),
+                  evidence_collected={"events": len(evidence.get("events") or []), "logs": len(evidence.get("logs") or []),
+                                      "metrics": bool(evidence.get("metrics")), "business_check": bool(evidence.get("business_check"))},
                   recalled_incidents=len(diagnosis.get("similar_incidents", [])),
-                  remediation=detail["plan"].get("kind"), remediation_expected=kind_expected,
-                  remediation_correct=detail["plan"].get("kind") == kind_expected,
-                  validation=detail["validation"].get("reason"))
+                  remediation=planned, remediation_expected=kind_expected, remediation_correct=planned == kind_expected,
+                  validation=(detail.get("validation") or {}).get("reason"))
     if approve and run["status"] == "awaiting_approval":
         healed = api("POST", f"/api/healing/runs/{run['id']}/approve", {"content_hash": run["content_hash"]})
-        result.update(status=healed["status"], recovered=healed["status"] == "healed" and healthy(120),
+        correct, body = business_answer()
+        checks = ((healed.get("validation") or {}).get("post_deploy_verification") or {}).get("checks")
+        result.update(status=healed["status"], recovered=healed["status"] == "healed" and healthy(120) and correct,
+                      business_answer_after_recovery=body, post_deploy_checks=checks,
                       time_to_recover_s=round(time.time() - started))
     else:
         result.update(status=run["status"], recovered=False)
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--faults", default="oom,crash-after-rollout,bad-image")
-    parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--approve", action="store_true", help="act as the operator approving validated plans")
-    parser.add_argument("--detect-timeout", type=int, default=420)
-    args = parser.parse_args()
-    baseline = deployment()["spec"]["template"]
-    baseline = with_env(baseline, CHAOS_MODE="none")
-    for env in ("MEMORY_MB",):
-        baseline["spec"]["containers"][0]["env"] = [e for e in baseline["spec"]["containers"][0]["env"] if e["name"] != env]
-    set_template(baseline)
-    if not healthy():
-        raise SystemExit("chaos-shop baseline is not healthy; refusing to inject faults")
-    results = []
-    for round_ in range(args.repeat):
-        for kind in args.faults.split(","):
-            try:
-                outcome = experiment(kind, baseline, args.approve, args.detect_timeout)
-            finally:
-                set_template(baseline)  # always restore the baseline, healed or not
-                healthy()
-            outcome["round"] = round_ + 1
-            results.append(outcome)
-            print(json.dumps(outcome), flush=True)
+def stats(values):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    p90 = values[min(len(values) - 1, round(0.9 * (len(values) - 1)))]
+    return {"n": len(values), "mean": round(statistics.mean(values), 1), "median": statistics.median(values),
+            "stdev": round(statistics.stdev(values), 1) if len(values) > 1 else 0.0, "p90": p90,
+            "min": values[0], "max": values[-1]}
+
+
+def summarize(results, approve):
     detected = [r for r in results if r.get("detected")]
-    summary = {
+    return {
         "experiments": len(results),
         "detected": len(detected),
         "diagnosis_named_cause": sum(bool(r.get("diagnosis_names_cause")) for r in detected),
         "remediation_correct": sum(bool(r.get("remediation_correct")) for r in detected),
         "validated_in_isolation": sum(r.get("status_after_validation") == "awaiting_approval" for r in detected),
         "recovered": sum(bool(r.get("recovered")) for r in results),
-        "mean_time_to_detect_s": round(sum(r["time_to_detect_s"] for r in detected) / len(detected)) if detected else None,
-        "mean_time_to_recover_s": round(sum(r["time_to_recover_s"] for r in results if r.get("recovered")) /
-                                        max(1, sum(bool(r.get("recovered")) for r in results))) if args.approve else None,
+        "cleanup_verified": sum(bool(r.get("cleanup_verified")) for r in results),
+        "time_to_detect_s": stats([r.get("time_to_detect_s") for r in detected]),
+        "time_to_recover_s": stats([r.get("time_to_recover_s") for r in results if r.get("recovered")]) if approve else None,
         "second_round_recalled_memory": sum(r.get("recalled_incidents", 0) > 0 for r in results if r["round"] > 1),
     }
-    print(json.dumps({"summary": summary}), flush=True)
-    return 0 if summary["detected"] == len(results) else 1
+
+
+def write_report(path, report):
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(report, indent=2))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--faults", default="oom,crash-after-rollout,bad-image")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--approve", action="store_true", help="act as the operator approving validated plans")
+    parser.add_argument("--confirm", action="store_true", help="explicit approval to inject the faults")
+    parser.add_argument("--detect-timeout", type=int, default=420)
+    parser.add_argument("--report", default=f"/var/lib/nexora/experiments/chaos-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}.json")
+    args = parser.parse_args(argv)
+    faults = args.faults.split(",")
+    unknown = [f for f in faults if f not in EXPECTED]
+    if unknown:
+        raise SystemExit(f"unknown faults: {unknown}; known: {sorted(EXPECTED)}")
+    if not args.confirm:
+        print(json.dumps({"plan": {"namespace": NAMESPACE, "deployment": NAME, "faults": faults, "repeat": args.repeat},
+                          "injected": False, "reason": "dry run: pass --confirm to approve the injection"}))
+        return 0
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another chaos experiment holds " + LOCK + "; refusing to overlap")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    problems = validate_environment()
+    if problems:
+        raise SystemExit("not the isolated lab: " + "; ".join(problems))
+    baseline = deployment()["spec"]["template"]
+    baseline = with_env(baseline, CHAOS_MODE="none")
+    for env in ("MEMORY_MB", "PRICE", "DELAY_MS"):
+        baseline["spec"]["containers"][0]["env"] = [e for e in baseline["spec"]["containers"][0]["env"] if e["name"] != env]
+    set_template(baseline)
+    correct, body = business_answer()
+    if not healthy() or not correct:
+        raise SystemExit(f"chaos-shop baseline is not healthy and correct ({body}); refusing to inject faults")
+    report = {"environment": {"namespace": NAMESPACE, "deployment": NAME, "started_at": datetime.now(timezone.utc).isoformat(),
+                              "baseline": {"business_answer": body, "image": baseline["spec"]["containers"][0]["image"],
+                                           "resources": baseline["spec"]["containers"][0].get("resources")}},
+              "configuration": {"faults": faults, "repeat": args.repeat, "approve": args.approve,
+                                "detect_timeout_s": args.detect_timeout}, "results": []}
+    try:
+        for round_ in range(args.repeat):
+            for kind in faults:
+                outcome = {"fault": kind}
+                try:
+                    outcome = experiment(kind, baseline, args.approve, args.detect_timeout)
+                except Interrupted:
+                    outcome["error"] = "interrupted"
+                    raise
+                except Exception as exc:
+                    outcome["error"] = f"{type(exc).__name__}: {exc}"[:300]
+                finally:
+                    set_template(baseline)  # always restore the baseline, healed or not
+                    restored = healthy()
+                    correct, body = business_answer()
+                    outcome.update(round=round_ + 1, cleanup_verified=restored and correct, business_answer_after_cleanup=body)
+                    report["results"].append(outcome)
+                    print(json.dumps(outcome), flush=True)
+    finally:
+        report["summary"] = summarize(report["results"], args.approve)
+        report["environment"]["finished_at"] = datetime.now(timezone.utc).isoformat()
+        write_report(args.report, report)
+        print(json.dumps({"summary": report["summary"], "report": args.report}), flush=True)
+    return 0 if report["summary"]["detected"] == len(report["results"]) else 1
 
 
 if __name__ == "__main__":

@@ -35,7 +35,10 @@ OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
 CRASH_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
                  "CreateContainerError", "RunContainerError", "InvalidImageName", "Error"}
 FUNCTIONAL_ALERTS = {"NexoraLabAppIncorrect", "NexoraEndpointDown", "NexoraFunctionalCheckFailing"}
+# Resource saturation with Ready pods: pod state alone never proves these cleared.
+RESOURCE_ALERTS = {"NexoraHealingCPUThrottled"}
 MAX_MEMORY_MI = 1024
+MAX_CPU_M = 1000
 VERIFY_SECONDS = 60
 LOG = logging.getLogger("nexora.healing")
 OUTCOMES = Counter("nexora_healing_outcomes_total", "Self-healing run outcomes", ["outcome"])
@@ -149,8 +152,9 @@ class Cluster:
             status = getattr(exc, "status", None)
             body = (getattr(exc, "body", None) or "")
             body = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
+            name = type(exc).__name__
             return {"path": path, "expect": expect, "status": status, "body": redact(body)[:300], "matches": False,
-                    "error": type(exc).__name__}
+                    "error": "timed out" if "timeout" in name.lower() else name}
 
     def run_clone(self, run_id, namespace, template, seconds):
         """Run the remediated template once in the isolated validation namespace and observe it."""
@@ -349,8 +353,8 @@ def template_change(evidence):
 def already_healthy(k, run, evidence):
     from backend.services.kubernetes_service import healthy
 
-    if evidence.get("alert") in FUNCTIONAL_ALERTS:
-        return False  # wrong output can coexist with ready pods; never auto-clear a functional failure
+    if evidence.get("alert") in FUNCTIONAL_ALERTS | RESOURCE_ALERTS:
+        return False  # wrong output or CPU starvation coexist with ready pods; never auto-clear them
     pods = evidence["pods"]
     failing = any(p["waiting_reason"] or not p["ready"] for p in pods)
     try:
@@ -373,7 +377,7 @@ def evidence_log(evidence):
         verdict = ("answer matches" if business["matches"] else
                    "returned an unexpected answer" if business["status"] == 200 else "failed")
         lines.append(f"business check GET /{business['path']}: HTTP {business['status']}; expected /{business['expect']}/;"
-                     f" {verdict}: {business['body'][:200]}")
+                     f" {verdict}: {business['body'][:200]}" + (f" (error: {business['error']})" if business.get("error") else ""))
     metrics = evidence.get("metrics") or {}
     if metrics:
         lines.append("metrics (Prometheus): " + " ".join(f"{k}={v}" for k, v in metrics.items()))
@@ -391,6 +395,13 @@ def evidence_log(evidence):
         lines.append(f"--- logs of {item['pod']}{' (previous instance)' if item['previous'] else ''} ---")
         lines.extend(item["text"].splitlines()[-25:])
     return redact("\n".join(lines))[:30000]
+
+
+def cpu_m(value):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(m)?", str(value or ""))
+    if not match:
+        return None
+    return float(match.group(1)) if match.group(2) else float(match.group(1)) * 1000
 
 
 def memory_mi(value):
@@ -424,6 +435,22 @@ def plan_remediation(evidence, diagnosis):
             changes.append({"container": container["name"], "memory_limit": [f"{int(current)}Mi", f"{target}Mi"]})
         return {"kind": "increase_memory", "level": 2, "summary": "Raise the memory limit of " + ", ".join(
                     f"{c['container']} from {c['memory_limit'][0]} to {c['memory_limit'][1]}" for c in changes),
+                "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
+    throttled = evidence.get("alert") in RESOURCE_ALERTS or "cpu_throttled" in (diagnosis.get("signals") or {})
+    if throttled:
+        new, changes = copy.deepcopy(template), []
+        for container in new["spec"]["containers"]:
+            limits = container.setdefault("resources", {}).setdefault("limits", {})
+            current = cpu_m(limits.get("cpu"))
+            if current is None:
+                return None
+            target = min(int(current * 2), MAX_CPU_M)
+            if target <= current:
+                return None  # already at the ceiling: more CPU is not a bounded fix
+            limits["cpu"] = f"{target}m"
+            changes.append({"container": container["name"], "cpu_limit": [f"{int(current)}m", f"{target}m"]})
+        return {"kind": "increase_cpu", "level": 2, "summary": "Raise the CPU limit of " + ", ".join(
+                    f"{c['container']} from {c['cpu_limit'][0]} to {c['cpu_limit'][1]}" for c in changes),
                 "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
     # A functional probe failure (HTTP 503, or a wrong answer with HTTP 200) after a rollout is as much a
     # broken release as a crash loop: restore the previous revision.

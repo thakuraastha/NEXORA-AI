@@ -182,3 +182,33 @@ def test_model_summary_that_misses_a_measured_cause_is_flagged(monkeypatch):
     assert len(lines) > 1 and result["confidence"] == "probable"
     assert result["deterministic_findings"] == ["The application returns an incorrect business result while its containers are running"]
     assert "not cited by the model" in result["uncertainty"]
+
+
+def test_cpu_throttling_plans_a_bounded_cpu_increase_and_is_never_auto_cleared():
+    from backend.services import healing_service
+
+    item = lab_evidence(business=None, metrics={"cpu_throttled_ratio": 0.7})
+    item["alert"] = "NexoraHealingCPUThrottled"
+    plan = healing_service.plan_remediation(item, {"summary": "throttled", "signals": {}})
+    assert plan["kind"] == "increase_cpu" and plan["level"] == 2
+    assert plan["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"] == "400m"  # 200m x2
+    at_ceiling = copy.deepcopy(item)
+    at_ceiling["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"] = "1"
+    assert healing_service.plan_remediation(at_ceiling, {"summary": "x"}) is None, "1 CPU is the bounded ceiling"
+
+    class Ready:
+        def deployment(self, namespace, name):
+            raise AssertionError("pod state must not be consulted for a resource alert")
+
+    run = type("Run", (), {"namespace": "nexora-chaos", "deployment": "shop"})()
+    assert healing_service.already_healthy(Ready(), run, item) is False
+
+
+def test_a_business_check_timeout_is_named_as_a_timeout():
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    slow = {"path": "quote/2", "expect": "x", "status": None, "body": "", "matches": False, "error": "timed out"}
+    log = evidence_log(lab_evidence(mode_after="slow", business=slow))
+    assert "failed:  (error: timed out)" in log
+    assert "time limit" in deterministic_diagnosis(log)["summary"]
