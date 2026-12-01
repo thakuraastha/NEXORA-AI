@@ -114,7 +114,9 @@ Recovery times include the approval step. Every cleanup was verified, with the b
 **Prometheus metrics were missing from every one of these diagnoses**: the pod pattern was invalid PromQL
 (HTTP 400). After PR #23 was deployed, a re-run of CPU throttling and OOM (2 rounds, 11:10–11:33 UTC) measured 5 of 5
 metrics in all 4 runs and filed both CPU failures as `cpu_throttled`. Slow responses were never named because the
-timeout was recorded as `MaxRetryError`; the fix is PR #24.
+timeout was recorded as `MaxRetryError`. After PR #24 (live, 12:21–12:44 UTC) both slow responses were filed as
+`slow_response` with the measured timeout in the evidence, but the model's headline still said "repeated restarts";
+it is graded probable, not confirmed. The same run produced one incident per failure with no alert-only duplicates.
 The full per-run table is in section 4a of `NEXORA_AUDIT_AND_TRACEABILITY.md`.
 
 MTTD from a real Alertmanager delivery: 233 s. Overhead before and after, and the cost impact, are in section 5 of the audit document.

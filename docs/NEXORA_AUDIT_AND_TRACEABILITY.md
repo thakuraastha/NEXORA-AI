@@ -29,7 +29,7 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
-| Implemented but failing | The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23); leftover-pod verification and revert overwrite (PR #19). Fixed in PR #24, not yet verified live: slow responses never diagnosed, two incidents per self-healed failure |
+| Implemented but failing | Slow-response headline: the evidence and category are right since PR #24, but the model headline still says "repeated restarts" (2 of 2 live). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23), duplicate incidents (PR #24), leftover-pod verification and revert overwrite (PR #19) |
 | Missing | SBOM; staging environment; blue-green; placeholder-output detection; distinct probe-failure and drift chaos faults; Baselines A–D (only complete NEXORA has repeated trials) |
 | Redundant or conflicting | `kubernetes/platform/cloudbuild.yaml` (unreferenced, unpinned); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
@@ -92,6 +92,8 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | 1 Dec 11:10–11:33 (f791561) | Chaos re-run after PR #23: CPU throttling and OOM, 2 rounds | 4 of 4 detected, correct plan, healed, cleaned up. **5 of 5 metrics measured in all 4 runs** (were 0 in 18). CPU incidents filed as `cpu_throttled` (throttled ratio 0.81–0.87). "Confirmed" 2 of 4. Detect mean 139.5 s, recover mean 341.2 s (n = 4). Report `chaos-f791561.json` |
 | 1 Dec 11:40 | Stalled generation (re-check) | **Correction of the 30 Nov result.** A stale `running` row is marked `interrupted` by the idle generation worker in **1.0 s**, before the 30 s watchdog cycle; that is why the watchdog never cancelled it. The stalled job is recovered; the watchdog cancel is the backstop for a dead worker thread and stays unit-tested only. The experiment now reports which mechanism recovered the job (PR #24) |
 | 1 Dec 11:40 | Slow-response diagnosis (root cause) | The business check's read timeout is wrapped in urllib3 `MaxRetryError`, so the evidence said `error: MaxRetryError` and never mentioned time; the model guessed "restarts" (0 of 3). Fix and `slow_response` signature in PR #24 |
+| 1 Dec 12:20 (0b02f1e) | Deploy of #24 (build `607a6840`, approved) | Success; digest verified, self-test passed. Image cleanup kept 17, removed 1 (763 MB) |
+| 1 Dec 12:21–12:44 (0b02f1e) | Live check of PR #24: slow responses and OOM, 2 rounds | 4 of 4 healed with the correct plan, 5 of 5 metrics each. **Incidents: 4 failures → 3 records, 0 alert-only duplicates**; the second slow response counted as a recurrence (`occurrences` 2); all 8 alert events linked to the run's incident. Slow responses filed as `slow_response` with "no answer within 10 s" in the evidence, but **the model headline still said "repeated restarts"** (graded probable; the measured cause is in the uncertainty note). OOM confirmed 2 of 2 |
 
 ## 4a. Chaos experiments: 18 runs on complete NEXORA
 
@@ -286,7 +288,7 @@ Expected output is the requirement itself.
 | Readiness / liveness | default rules | generic | heuristic |
 | OOMKilled | yes (live ×3) | specific | memory ×2 (live, healed ×3) |
 | CPU throttling | yes (live ×5, `NexoraHealingCPUThrottled`) | specific, from the measured throttled ratio (live ×2 after PR #23) | CPU ×2, cap 1000m (live, healed ×5) |
-| Slow responses | yes (live ×3, functional check) | **not named** live (timeout hidden as `MaxRetryError`); `slow_response` signature in PR #24 | rollback (live, healed ×3) |
+| Slow responses | yes (live ×5, functional check) | category `slow_response` from the measured timeout (live ×2 after PR #24); model headline still wrong | rollback (live, healed ×5) |
 | Invalid env vars | yes (live ×3) | specific | rollback (live, healed ×3) |
 | Dependency install | CI | specific | manual code fix |
 | Database connectivity | no | generic | no |
@@ -352,7 +354,7 @@ Expected output is the requirement itself.
 | F6-1 | Structured incident record (all spec fields) | VERIFIED AND PASSING (self-healing path) / PARTIALLY IMPLEMENTED (alert path) | PR #20 deployed; 17 of 17 self-healing records complete; alert-path records stay `unknown`. Severity was `warning` in all 17; the `critical` path (no Ready pod) was not observed live |
 | F6-2 | Chunking, embeddings, persistent vectors, semantic search | VERIFIED AND PASSING | Chroma, MiniLM; RAG top-1 14/14 (`OBSERVED_RESULTS.md`) |
 | F6-3 | Only verified fixes trusted; failed ones labelled | IMPLEMENTED BUT UNVERIFIED (live) | `incident_service.py:120`; unit-tested |
-| F6-4 | Deduplication | PARTIALLY IMPLEMENTED → PR #24 | Live: two incidents per self-healed failure (alert and healing path). PR #24 links alerts and watchdog events to the run's incident. Recurrences of one signature merge only when no pod name appears in the evidence |
+| F6-4 | Deduplication | VERIFIED AND PASSING | Live 1 Dec 12:21: 4 failures → 3 incidents, 0 alert-only duplicates, 8 of 8 alert events linked (PR #24); an identical recurrence increments `occurrences`. Recurrences merge only when no pod name appears in the evidence |
 | F6-5 | Metadata filtering, retention, versioning, retrieval evaluation | PARTIALLY IMPLEMENTED | Filtering and retention merged (PR #20, unit-tested; a live retention removal has not been observed yet). Versioning and retrieval evaluation still missing |
 | F6-6 | Redaction | VERIFIED AND PASSING | `security.redact`; `test_redaction` |
 
