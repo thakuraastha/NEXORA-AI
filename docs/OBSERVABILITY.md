@@ -88,15 +88,31 @@ Measured on the deployed system (single trials unless stated). Every line is an 
 | Ollama inference timeout / AI diagnosis unavailable | 45 s; circuit open at 120 s | Deterministic, "confirmed", correct, 0.1 s | Cleared 180 s after the fault was removed | Pass |
 | Stalled AI generation | Not cancelled by the watchdog within 180 s; the worker restart sweep marked it interrupted | — | — | **Fail (live)**; unit-tested path only |
 | FastAPI / ChromaDB failure | Blackbox `NexoraEndpointDown` and `NexoraWatchdogStalled` (FastAPI); ChromaDB check unit-tested | — | — | Not injected live (would take down the single production backend) |
-| CrashLoopBackOff, ImagePullBackOff | Missed in round 1 (orphan-run bug, fixed in PR #8) | — | — | Re-run pending after PR #13 |
-| HTTP 503 | 200 s | "readiness probe failure", probable | Correct rollback planned and validated in isolation; post-deploy check blocked by RBAC | **Fail**; fixed in PR #13, re-run pending |
-| Wrong output despite HTTP 200 | 130 s | "readiness probe failures", probable — **incorrect** | Same as HTTP 503 | **Fail**; RBAC fix in PR #13; diagnosis evidence gap tracked as G3 |
-| Memory exhaustion (OOM) | 85 s | Correct | `increase_memory`, healed at 297 s | Pass |
+| CrashLoopBackOff (crash after rollout), 3 runs | 181, 156, 115 s | Cause named 3 of 3 (missing configuration key) | `rollback`, healed at 387, 357, 322 s | Pass |
+| ImagePullBackOff (bad image), 3 runs | 85, 95, 90 s | Cause named 3 of 3 | `rollback`, healed at 307, 322, 307 s | Pass |
+| Invalid environment variable, 3 runs | 105, 186, 111 s | Cause named 3 of 3 | `rollback`, healed at 307, 387, 302 s | Pass |
+| CPU throttling, 3 runs | 186, 186, 191 s | Cause named 3 of 3, but without the throttling metric (see below) | `increase_cpu`, healed at 372, 373, 383 s | Pass (recovery); metric evidence failing |
+| Slow responses, 3 runs | 150, 151, 151 s | **Not named**: the model said "repeated restarts" | `rollback`, healed at 377, 381, 384 s | Pass (recovery); **fail** (diagnosis) |
+| HTTP 503 | 200 s; re-test after PR #13: 180 s | "readiness probe failure", probable | Re-test: rollback, healed at 434 s, all 6 checks true | Pass (re-test) |
+| Wrong output despite HTTP 200 | 130 s; re-test: 150 s | Model headline wrong ("repeated restarts"); stricter grade since PR #19 | Re-test: rollback, healed at 332 s | Pass (recovery); diagnosis wording weak |
+| Memory exhaustion (OOM), 3 runs | 105, 85, 85 s | Cause named 3 of 3, "confirmed" 2 of 3 | `increase_memory`, healed at 312, 287, 292 s | Pass |
 | Failed CI/CD execution | ≤ 302 s after CI finished | Title-level only | Cleared ≤ 99 s after CI went green | Pass (detection and clearing) |
 | Failed deployment (canary, 30% errors) | Analysis failed at 0.686 < 0.99 | — | Aborted in 46 s; stable kept serving | Pass |
 | Configuration drift | OutOfSync immediately; alert at 351 s | — | Revert Synced in 1 s | Pass |
 | Duplicate alerts | — | — | 1 created, 0 duplicates, 1 refreshed, 1 resolved | Pass |
 | Repeated recovery failures | Unit-tested (`test_failed_recovery_backs_off_then_escalates_exactly_once`) | — | — | Not injected live |
 | Failed backup heartbeat | Escalated in 35 s | — | Cleared 60 s after recovery | Pass |
+
+The six chaos faults ran 3 rounds each on `85233a5` (1 Dec 07:35–09:19 UTC). Across all 18 runs:
+
+| n = 18 | Mean | Median | Std dev | p90 | Min | Max |
+|---|---|---|---|---|---|---|
+| Time to detect (s) | 134.1 | 132.5 | 40.7 | 186 | 85 | 191 |
+| Time to recover (s) | 342.2 | 339.5 | 38.2 | 384 | 287 | 387 |
+
+Recovery times include the approval step. Every cleanup was verified, with the business answer `total: 20`.
+**Prometheus metrics were missing from every one of these diagnoses**: the pod pattern was invalid PromQL
+(HTTP 400). The fix is PR #23; until it is deployed and re-run, metric evidence counts as failing.
+The full per-run table is in section 4a of `NEXORA_AUDIT_AND_TRACEABILITY.md`.
 
 MTTD from a real Alertmanager delivery: 233 s. Overhead before and after, and the cost impact, are in section 5 of the audit document.
