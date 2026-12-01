@@ -31,7 +31,7 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
 | Implemented but failing | Rollout abort alert (phase `Abort` not matched; fix PR #41). Probe-404 cause dropped when older than the newest 12 events (fix PR #40). Argo CD `nexora-cluster-config` OutOfSync on 10 resources (unexplained). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: metric evidence (#23), duplicate incidents (#24), slow-response headline (#26), deploy-time vector-store alarm (#28), leftover-pod verification and revert overwrite (#19) |
-| Missing | Baseline A (needs a human operator); repeated trials for baselines B–D; automatic posting of scan summaries to the CVE history; multi-tenant accounts and workspaces (requested 1 Dec, not started) |
+| Missing | Baseline A (needs a human operator); repeated trials for baselines B–D; automatic posting of scan summaries to the CVE history; multi-tenant Phase 2 (namespace per workspace, RAG and monitoring isolation, browser GitHub sign-in) |
 | Redundant or conflicting | ~~`kubernetes/platform/cloudbuild.yaml`~~ (removed 1 Dec; the trigger uses `deploy/gcp/cloudbuild.yaml`); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
 ## 3. Gap analysis and implementation order
@@ -107,6 +107,9 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | 1 Dec 15:29 | Correlation signals (PR #32) | 5 Kubernetes Warning signals and 1 Argo CD OutOfSync signal recorded. **Open finding:** `nexora-cluster-config` is OutOfSync on 10 resources (monitoring ConfigMaps, log-shipper DaemonSet, alert rules, validation namespace objects, two NetworkPolicies, the Kyverno policy) while Healthy; not yet explained |
 | 1 Dec 15:27–15:38 | Progressive delivery (PR #39), section 4b | Canary held at the approval gate, promoted on approval, 30%-error release aborted at 1/8 pods with stable serving; blue-green preview held, active switched only on approval, bad release aborted with active untouched. **Abort alert never fired** (phase is `Abort`, rule matched `Degraded`); fix PR #41 |
 | 1 Dec 15:27–16:12 | Research baselines D, C, B (PR #36), section 4c | One round each of OOM, crash after rollout, bad image; baseline restored to E afterwards |
+| 1 Dec 16:22 (841d80b) | Deploy of #40 and #41 (build `63b4d153`, approved) and canary re-run | All canary checks true; **`abort_alert_fired: true`** (was false). Incident #71 opened for the persisting blue-green abort; the canary's own abort, restored by the script within seconds, was not delivered within Alertmanager's grouping window, so it opened no incident |
+| 1 Dec 16:27 | GitHub Actions stopped | Every job "not started because recent account payments have failed or your spending limit needs to be increased" (GitHub Free, December allowance used, budget $0). The deploy gate refused all new commits. PR #44: the build now runs the same verify checks itself when GitHub started no job (verified in the pinned image: 711 passed) |
+| 1 Dec 16:30 | Multi-tenant Phase 1 (PR #43), local | Developer self-registration, hashed personal tokens, workspace isolation in the data layer, GitHub device flow with the NEXORA STUDIO OAuth App, `nexora` CLI checked end to end against a real backend; 727 tests with #44. Not deployed yet |
 
 ## 4a. Chaos experiments: 18 runs on complete NEXORA
 
@@ -394,7 +397,7 @@ Expected output is the requirement itself.
 | F4-4 | Traffic distribution | PARTIALLY IMPLEMENTED | Replica-count split (Traefik disabled); no precise percentage is claimed |
 | F4-5 | Availability and resource metrics in analysis | IMPLEMENTED BUT UNVERIFIED (as abort cause) | Availability and memory-vs-limit analyses run (PR #39); the 1 Dec aborts were triggered by success rate |
 | F4-6 | Promotion approval | VERIFIED AND PASSING | Live: canary held 215 s at the gate, blue-green preview held, both promoted only by `--promote` |
-| F4-7 | Integration with recovery | VERIFIED AND FAILING (live) → PR #41 | Aborts happened, but the alert matched `Degraded` while the controller reports `Abort`; no incident opened |
+| F4-7 | Integration with recovery | VERIFIED AND PASSING (persisting abort) / PARTIALLY (brief abort) | After PR #41 the alert fires; a persisting abort opened incident #71; an abort restored within seconds is not delivered by Alertmanager |
 
 ### 10. Feature 5 — Terraform
 
