@@ -113,8 +113,9 @@ spec:
 apiVersion: argoproj.io/v1alpha1
 kind: AnalysisTemplate
 metadata: {name: canary-health, namespace: nexora-delivery}
-# Judges only the new version's pods (their pod-template hash), so it serves both the canary steps and
-# the blue-green pre-promotion analysis. initialDelay lets fresh pods serve before the first measurement.
+# Judges only the new version's pods (their pod-template hash). initialDelay lets fresh pods serve before the
+# first measurement; each canary step already observes for 20 s first. bluegreen.yaml carries a copy,
+# bluegreen-health, with a longer delay for previews that are measured as soon as they are ready.
 spec:
   args:
   - name: canary-hash

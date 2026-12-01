@@ -20,6 +20,13 @@ def runs(db: Session = Depends(get_db)):
     return normalized
 
 
+@router.get("/api/pipelines/verified")
+def verified():
+    """The newest decisive CI result on main (Cloud Build check run or an executed GitHub Actions run)."""
+    result = GitHubService().verified_ci()
+    return result or {"branch": "main", "conclusion": None, "detail": "No decisive CI result on recent main commits"}
+
+
 @router.post("/api/pipelines/sync", dependencies=[Depends(admin)])
 def sync(db: Session = Depends(get_db)):
     """Explicitly record GitHub runs; idempotent per GitHub run id, safe under concurrent calls."""

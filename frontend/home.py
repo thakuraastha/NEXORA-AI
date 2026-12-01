@@ -1,10 +1,13 @@
 import streamlit as st
 from client import setup, cached_get, authorized, activate_project, signed_out_hint
+import insights
+import status
 
 setup("Dashboard")
 if st.button("Refresh dashboard", icon=":material/refresh:"):
     from client import invalidate
-    invalidate("dash.projects", "dash.runs", "dash.deployments", "models", "dash.operations", "dash.health")
+    invalidate("dash.projects", "dash.runs", "dash.verified_ci", "dash.deployments", "models", "dash.operations", "dash.health",
+               "dash.selftest", "dash.gitops", "dash.alerts")
 projects = cached_get("dash.projects", "/api/projects")
 runs = cached_get("dash.runs", "/api/pipelines")
 deployments = cached_get("dash.deployments", "/api/deployments")
@@ -12,12 +15,91 @@ health = cached_get("dash.health", "/health")
 models = cached_get("models", "/api/models")
 if health is not None and health.get("service") != "NEXORA AI":
     st.error("A different service responded at the configured backend URL. Verify BACKEND_URL.")
-cols = st.columns(5)
+
+
+def tile(col, label, value, state=None, note=None, help=None):
+    """One health tile: the delta line carries the canonical state colour (failed stays red)."""
+    colour = {"successful": "green", "recovered": "violet", "failed": "red", "blocked": "orange",
+              "degraded": "orange", "running": "blue"}.get(status.resolve(state) if state else None, "gray")
+    col.metric(label, value, delta=note, delta_color=colour, delta_arrow="off", help=help)
+
+
+st.subheader("Platform health")
+health_cols = st.columns(6)
+# Functional self-test: 503 carries the failed result, so a failure is shown with its checks, not hidden.
+selftest = insights.fetch("dash.selftest", "/api/selftest", accept=(200, 503))
+result = selftest["value"] or {}
+if "passed" in result:
+    checks = result.get("checks", [])
+    tile(health_cols[0], "Functional self-test", "Passed" if result["passed"] else "Failed",
+         "passed" if result["passed"] else "failed",
+         f"{sum(c.get('passed') is True for c in checks)} of {len(checks)} checks passed",
+         help="GET /api/selftest: NEXORA's business-logic checks on known inputs.")
+else:
+    tile(health_cols[0], "Functional self-test", "Unavailable", "unavailable", selftest["error"])
+# GitOps: Argo CD's own comparison of the cluster with Git (needs a workspace token).
+if authorized():
+    gitops = insights.fetch("dash.gitops", "/api/gitops/status")
+    if gitops["value"] is not None:
+        app = gitops["value"]
+        drifted = len(app.get("drifted_resources") or [])
+        state = "synced" if app.get("sync_status") == "Synced" and app.get("health") == "Healthy" else "degraded"
+        tile(health_cols[1], "GitOps sync / health", f"{app.get('sync_status')} · {app.get('health')}", state,
+             f"{drifted} drifted resource(s)", help="GET /api/gitops/status (Argo CD application).")
+    else:
+        tile(health_cols[1], "GitOps sync / health", "Unavailable", "unavailable", gitops["error"])
+else:
+    tile(health_cols[1], "GitOps sync / health", "Sign in required", None, "Workspace token needed")
+if deployments is not None:
+    healthy = sum(d.get("status") == "healthy" for d in deployments)
+    tile(health_cols[2], "Healthy workloads", f"{healthy}/{len(deployments)}",
+         None if not deployments else "healthy" if healthy == len(deployments) else "degraded",
+         "No workloads returned" if not deployments else f"{len(deployments) - healthy} not healthy",
+         help="GET /api/deployments: Deployment readiness in the platform namespace.")
+else:
+    tile(health_cols[2], "Healthy workloads", "Unavailable", "unavailable")
+# Self-healing figures come from the operations overview (operator access), 7-day window.
+ops = cached_get("dash.operations", "/api/operations/overview") if authorized("operator") else None
+figures = (ops or {}).get("reliability") or {}
+if ops is None:
+    for col, label in [(health_cols[3], "Self-healing success"), (health_cols[4], "Mean time to heal")]:
+        tile(col, label, "Operator access" if not authorized("operator") else "Unavailable", None,
+             "Required for reliability figures" if not authorized("operator") else None)
+else:
+    rate, total = figures.get("healing_success_rate"), figures.get("healing_runs")
+    note = ("Not reported" if total is None else "No runs in the window" if not total
+            else f"{figures.get('healed')} healed of {total} runs")
+    tile(health_cols[3], f"Self-healing success ({figures.get('window_days', 7)} days)", insights.percent(rate),
+         None if rate is None else "healed" if rate == 1 else "degraded", note,
+         help="Share of self-healing runs verified healed (operations overview).")
+    tile(health_cols[4], f"Mean time to heal ({figures.get('window_days', 7)} days)",
+         insights.duration(figures.get("healing_mttr_seconds")), None,
+         "Detection to verified heal", help="Mean of recorded detection-to-heal times; nothing is estimated.")
+alerts = insights.fetch("dash.alerts", "/api/monitoring/alerts")
+if alerts["value"] is not None:
+    counts = insights.alert_counts(alerts["value"])
+    firing = counts["by_state"].get("firing", 0)
+    tile(health_cols[5], "Firing alerts", str(firing), "firing" if firing else "ok" if not counts["total"] else "pending",
+         f"{counts['by_state'].get('pending', 0)} pending", help="GET /api/monitoring/alerts (Prometheus rule state).")
+else:
+    tile(health_cols[5], "Firing alerts", "Unavailable", "unavailable", alerts["error"])
+failed_checks = [c.get("name") for c in result.get("checks", []) if c.get("passed") is not True]
+if failed_checks:
+    st.caption("Failing self-test checks: " + ", ".join(map(str, failed_checks)))
+
+cols = st.columns(4)
 cols[0].metric("Projects", len(projects) if projects is not None else "Unavailable")
-cols[1].metric("Latest CI", (runs[0].get("conclusion") or runs[0].get("status")) if runs else "Not executed" if runs == [] else "Unavailable")
-cols[2].metric("Healthy workloads", f"{sum(d.get('status') == 'healthy' for d in deployments)}/{len(deployments)}" if deployments is not None else "Unavailable")
-cols[3].metric("Backend", "Connected" if health and health.get("service") == "NEXORA AI" else "Unavailable")
-cols[4].metric("Ollama", "Connected" if models and models.get("connected") else "Paused" if models and models.get("paused") else "Unavailable")
+# Latest CI is the newest CI that actually tested main (Cloud Build or an executed GitHub Actions run).
+verified = insights.fetch("dash.verified_ci", "/api/pipelines/verified")["value"]
+if verified and verified.get("conclusion"):
+    cols[1].metric("Latest CI on main", status.label(verified["conclusion"]).split(" (")[0],
+                   delta=f"{verified['source']} · {verified['commit_sha'][:7]}", delta_arrow="off",
+                   delta_color={"successful": "green", "failed": "red"}.get(status.resolve(verified["conclusion"]), "gray"),
+                   help="Newest decisive CI result on main: " + (verified.get("message") or ""))
+else:
+    cols[1].metric("Latest CI on main", "Not executed" if verified else "Unavailable")
+cols[2].metric("Backend", "Connected" if health and health.get("service") == "NEXORA AI" else "Unavailable")
+cols[3].metric("Ollama", "Connected" if models and models.get("connected") else "Paused" if models and models.get("paused") else "Unavailable")
 st.caption("Current backend evidence, cached for up to 30 seconds. CI success, delivery approval and deployment are separate states.")
 left, right = st.columns([3, 2])
 with left:
@@ -38,7 +120,11 @@ with left:
     st.page_link("views/2_AI_Generator.py", label="Create app", icon=":material/add:")
     if runs:
         st.subheader("Recent CI activity")
-        st.dataframe([{k: r.get(k) for k in ('workflow', 'branch', 'status', 'conclusion', 'commit_sha')} for r in runs[:5]], hide_index=True)
+        st.dataframe([{**{k: r.get(k) for k in ('workflow', 'branch', 'commit_sha')},
+                       'result': status.label(r.get('conclusion') or r.get('status'))} for r in runs[:5]], hide_index=True)
+        if any(r.get('conclusion') == 'not_run' for r in runs[:5]):
+            st.caption("Not run: GitHub did not start these runs, so they tested nothing. Cloud Build runs the same "
+                       "checks on main; its result is the Latest CI above.")
         st.link_button("Open latest workflow evidence", runs[0]['url'])
 with right:
     st.subheader("Platform workloads")
@@ -49,7 +135,6 @@ with right:
     st.page_link("views/6_Monitoring.py", label="Inspect utilization and latency")
     st.subheader("Incidents and security")
     if authorized("operator"):
-        ops = cached_get("dash.operations", "/api/operations/overview")
         st.metric("Open incident groups", len(ops.get("incidents", [])) if ops is not None else "Unavailable")
     else:
         st.caption("Operator access is required to retrieve active incidents.")

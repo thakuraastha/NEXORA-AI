@@ -66,4 +66,25 @@ def render_assistant(p):
         if snippet:
             if snippet["source"] != fingerprint(source):
                 st.warning("The source changed. Analyze again.")
-            st.json(snippet["result"])
+            snippet_summary(snippet["result"])
+
+
+def snippet_summary(result):
+    """A readable verdict per checker. A linter's exit code 1 means it reported findings, not that it broke."""
+    issues = result.get("issues", [])
+    cols = st.columns(1 + len(result.get("tools", {})))
+    errors = sum(i.get("severity") == "error" for i in issues)
+    cols[0].metric("Syntax and AST rules", "Passed" if result.get("valid") else f"{errors} blocking",
+                   help="Python parser and NEXORA's AST rules (for example eval/exec).")
+    for col, (tool, report) in zip(cols[1:], result.get("tools", {}).items()):
+        found = sum(i.get("category") == tool for i in issues)
+        if report.get("status") != "completed":
+            col.metric(tool.capitalize(), "Did not run")
+        else:
+            col.metric(tool.capitalize(), "No findings" if not found else f"{found} finding(s)")
+    if issues:
+        st.dataframe(issues, hide_index=True, width="stretch")
+    else:
+        st.success("No findings from the parser, AST rules, Ruff or Bandit.")
+    with st.expander("Raw analysis result"):
+        st.json(result)

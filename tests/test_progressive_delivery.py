@@ -95,7 +95,12 @@ def test_bluegreen_switches_active_only_after_analysis_and_human_promotion():
     strategy = rollout["spec"]["strategy"]["blueGreen"]
     assert strategy["activeService"] == "bluegreen-shop-active" and strategy["previewService"] == "bluegreen-shop-preview"
     assert strategy["autoPromotionEnabled"] is False
-    assert strategy["prePromotionAnalysis"]["templates"] == [{"templateName": "canary-health"}]
+    assert strategy["prePromotionAnalysis"]["templates"] == [{"templateName": "bluegreen-health"}]
+    canary = CANARY[("AnalysisTemplate", "canary-health")]["spec"]
+    preview = BLUEGREEN[("AnalysisTemplate", "bluegreen-health")]["spec"]
+    assert preview["args"] == canary["args"]
+    assert [{**m, "initialDelay": None} for m in preview["metrics"]] == [{**m, "initialDelay": None} for m in canary["metrics"]]
+    assert all(m["initialDelay"] == "45s" for m in preview["metrics"]), "a fresh preview needs two scrapes first"
     assert strategy["prePromotionAnalysis"]["args"][0]["valueFrom"] == {"podTemplateHashValue": "Latest"}
     for role in ("active", "preview"):
         service = BLUEGREEN[("Service", f"bluegreen-shop-{role}")]

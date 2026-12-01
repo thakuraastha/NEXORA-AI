@@ -99,7 +99,15 @@ class GitHubService:
             return checked(response)
 
     def runs(self):
-        return self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]
+        from backend.services.ci_runs import classify
+
+        runs = self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]
+        return classify(runs, lambda run_id: self.request("GET", f"actions/runs/{run_id}/jobs"))
+
+    def verified_ci(self, branch="main"):
+        from backend.services.ci_runs import verified_ci
+
+        return verified_ci(self.request, branch)
 
     def run(self, run_id):
         run = self.request("GET", f"actions/runs/{run_id}")
@@ -121,6 +129,7 @@ class GitHubService:
             "branch": run["head_branch"],
             "status": run["status"],
             "conclusion": run.get("conclusion"),
+            "detail": run.get("detail"),
             "url": run["html_url"],
             "image_reference": f"ghcr.io/{self.repo.lower()}:{run['head_sha']}" if trusted else None,
             "test_result": "Inspect job steps; no inferred test result",

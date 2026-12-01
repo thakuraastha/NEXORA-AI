@@ -1,5 +1,6 @@
 import streamlit as st
 from client import setup, api, authorized, need_admin
+import insights
 import status
 
 setup("Incident memory")
@@ -15,7 +16,27 @@ query = st.text_area("Find incidents similar to this failure log (leave empty fo
                      max_chars=30000, key="incidents.query")
 rows = api("GET", "/api/incidents", params={"q": query} if query.strip() else {"limit": 50}) or []
 if not rows:
-    st.info("No remembered incidents yet. Diagnose a failure on the Troubleshoot page to start the memory.")
+    st.info("No remembered incidents yet. Diagnose a failure on the Troubleshoot page to start the memory."
+            if not query.strip() else "No similar past incident found for this log.")
+else:
+    summary = insights.incident_summary(rows)
+    st.caption(("Similar incidents" if query.strip() else "Latest incidents") + f": figures cover the {len(rows)} listed below.")
+    cols = st.columns(3)
+    cols[0].metric("Incidents", summary["incidents"])
+    cols[1].metric("Verified outcomes", insights.share(summary["verified"], summary["recorded"]),
+                   help="Trusted incidents: the fix passed isolated validation and was deployed.")
+    cols[2].metric("Recurrences", sum(row["occurrences"] - 1 for row in rows),
+                   help="Repeat occurrences of an identical failure signature.")
+    left, middle, right = st.columns(3)
+    with left:
+        st.markdown("**By category**")
+        insights.counts_chart(summary["by_category"], "category")
+    with middle:
+        st.markdown("**By severity**")
+        insights.counts_chart(summary["by_severity"], "severity")
+    with right:
+        st.markdown("**By outcome**")
+        insights.counts_chart(summary["by_outcome"], "outcome")
 for row in rows:
     title = f"#{row['incident_id']} · {row['summary'][:90]}"
     if "relevance" in row:

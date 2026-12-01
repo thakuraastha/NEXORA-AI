@@ -2,6 +2,7 @@ import json
 
 import streamlit as st
 from client import setup, api, authorized, need_admin
+import insights
 import status
 
 setup("Self-healing")
@@ -22,6 +23,25 @@ with st.expander("Start a run manually"):
 runs = api("GET", "/api/healing/runs") or []
 if not runs:
     st.info("No self-healing runs yet. Inject a fault with scripts/chaos_lab.py or start a run manually.")
+else:
+    summary = insights.healing_summary(runs)
+    cols = st.columns(4)
+    cols[0].metric("Runs", summary["runs"], help="The latest runs returned by /api/healing/runs (at most 100).")
+    cols[1].metric("Healed", insights.share(summary["healed"], summary["runs"]),
+                   help="Runs whose redeployment was verified healed (status healed).")
+    cols[2].metric("Median detection to verified heal", insights.duration(summary["median_heal_seconds"]),
+                   delta=f"from {summary['heal_samples']} healed run(s)" if summary["heal_samples"] else None,
+                   delta_color="gray", delta_arrow="off",
+                   help="Median of resolved_at minus detected_at over healed runs.")
+    cols[3].metric("Awaiting approval", sum(run["status"] == "awaiting_approval" for run in runs))
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Outcome by state**")
+        insights.counts_chart(summary["by_state"], "state")
+    with right:
+        st.markdown("**Proposed remediation**")
+        insights.counts_chart(summary["by_remediation"], "remediation")
+    st.caption("States use the shared status vocabulary: failed, blocked and unknown runs are counted, not hidden.")
 for run in runs:
     with st.expander(f"#{run['id']} · {run['namespace']}/{run['deployment']} · {status.label(run['status'])} · {run['alert']}",
                      expanded=run["status"] == "awaiting_approval", icon=status.icon(run["status"])):
