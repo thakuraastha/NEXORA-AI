@@ -1,7 +1,10 @@
 """Bounded labels and correlation IDs; request payloads and credentials are never logged."""
 
 import contextvars
+import hashlib
+import json
 import logging
+import re
 import time
 import uuid
 import threading
@@ -13,6 +16,24 @@ _trace_cleanup_lock = threading.Lock()
 _last_trace_cleanup = 0.0
 
 request_id = contextvars.ContextVar("request_id", default="")
+# Caller-supplied correlation IDs are echoed into headers and logs, so only short, inert values are kept.
+REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,128}")
+
+
+def valid_request_id(value):
+    return isinstance(value, str) and bool(REQUEST_ID_PATTERN.fullmatch(value))
+
+
+def incoming_request_id(value):
+    """The caller's X-Request-ID when it is safe to propagate, otherwise a new one."""
+    return value if valid_request_id(value) else uuid.uuid4().hex
+
+
+def traceparent(identifier=None):
+    """W3C traceparent for a correlation ID; IDs that are not 32 hex digits map to a stable trace ID."""
+    identifier = identifier or request_id.get() or uuid.uuid4().hex
+    trace = identifier if re.fullmatch(r"[0-9a-f]{32}", identifier) else hashlib.sha256(identifier.encode()).hexdigest()[:32]
+    return f"00-{trace}-{uuid.uuid4().hex[:16]}-01"
 TARGETS = Gauge("nexora_latency_target_seconds", "Initial latency target", ["operation"])
 REQUESTS = Counter("nexora_api_requests_total", "API responses", ["route", "method", "status"])
 LATENCY = Histogram(
@@ -66,10 +87,33 @@ OPERATIONS = Histogram(
     ["operation", "outcome"],
     buckets=(0.1, 0.5, 1, 5, 15, 30, 60, 120, 300),
 )
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line; messages and tracebacks pass through credential redaction."""
+
+    def format(self, record):
+        from datetime import datetime, timezone
+        from backend.core.security import redact
+
+        entry = {
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": redact(record.getMessage()),
+            "request_id": request_id.get(),
+        }
+        if record.exc_info:
+            entry["exception"] = redact(self.formatException(record.exc_info))
+        elif record.exc_text:
+            entry["exception"] = redact(record.exc_text)
+        return json.dumps(entry, ensure_ascii=False, default=str)
+
+
 logger = logging.getLogger("nexora")
 if not logger.handlers:
     handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    handler.setFormatter(JsonFormatter())
     logger.addHandler(handler)
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -103,7 +147,7 @@ def instrument(app):
 
     @app.middleware("http")
     async def observe(request, call_next):
-        identifier = uuid.uuid4().hex
+        identifier = incoming_request_id(request.headers.get("x-request-id"))
         token = request_id.set(identifier)
         start = time.monotonic()
         status = 500
@@ -124,7 +168,7 @@ def instrument(app):
             response = await call_next(request)
             status = response.status_code
             response.headers["X-Request-ID"] = identifier
-            response.headers["traceparent"] = f"00-{identifier}-{uuid.uuid4().hex[:16]}-01"
+            response.headers["traceparent"] = traceparent(identifier)
             return response
         except Exception as exc:
             from fastapi import HTTPException

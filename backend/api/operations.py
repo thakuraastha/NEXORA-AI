@@ -99,7 +99,9 @@ def targets():
 
 @router.get("/api/traces/{trace_id}")
 def trace(trace_id: str, db: Session = Depends(get_db)):
-    if len(trace_id) != 32 or any(c not in "0123456789abcdef" for c in trace_id):
+    from backend.core.telemetry import valid_request_id
+
+    if not valid_request_id(trace_id):
         raise HTTPException(422, "Invalid trace ID")
     return list(db.scalars(select(TraceSpan).where(TraceSpan.trace_id == trace_id).order_by(TraceSpan.id).limit(200)))
 
@@ -199,10 +201,10 @@ def recent_traces(start_ms: int | None = None, end_ms: int | None = None, db: Se
 
 @router.get("/api/traces/{trace_id}/logs")
 def trace_logs(trace_id: str):
-    import re
     from backend.core.security import redact
+    from backend.core.telemetry import valid_request_id
 
-    if not re.fullmatch(r"[a-f0-9]{32}", trace_id):
+    if not valid_request_id(trace_id):
         raise HTTPException(422, "Invalid trace ID")
     path = ROOT / "data/runtime/backend.log"
     if not path.exists():

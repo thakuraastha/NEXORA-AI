@@ -96,7 +96,7 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
 
     cfg = settings()
     import uuid
-    from backend.core.telemetry import request_id
+    from backend.core.telemetry import request_id, traceparent
 
     trace = request_id.get() or uuid.uuid4().hex
     selected_model = model_name or cfg.ollama_model
@@ -122,7 +122,7 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
             client_kwargs={
                 # Long reads for slow CPU inference, but an unreachable runtime fails within 10 s.
                 "timeout": httpx.Timeout(cfg.ollama_timeout_seconds, connect=10),
-                "headers": {"X-Request-ID": trace, "traceparent": f"00-{trace}-{uuid.uuid4().hex[:16]}-01"},
+                "headers": {"X-Request-ID": trace, "traceparent": traceparent(trace)},
             },
         )
 
