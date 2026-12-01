@@ -223,39 +223,120 @@ def knowledge():
 
 
 def research_results():
-    """Recorded chaos and research-baseline results, as measured (docs/research/results.json)."""
+    """Recorded chaos and research-baseline results, as measured (docs/research/results.json).
+
+    Every figure is computed here from the recorded runs; failures and weak results are stated plainly.
+    """
     import json
-    import statistics
+
+    import pandas as pd
+
+    from evaluation import by_baseline, by_fault, experiments, findings, median, pct, seconds, share
 
     data = cached_get('benchmarks.research', '/api/research/results')
     if not data or data.get('status') != 'recorded' or not data.get('reports'):
         st.info('No chaos or research results are recorded in this release.')
         return
+    runs = experiments(data)
+    if not runs:
+        st.info('The recorded reports contain no experiment runs, so nothing is computed.')
+        return
+    meaning = data.get('baselines') or {}
+    groups = by_baseline(data)
     st.subheader('Chaos experiments and research baselines')
-    st.caption(data['environment'])
-    rows = {}
-    for report in data['reports']:
-        rows.setdefault(report['baseline'], []).extend(report['results'])
-    table = []
-    for baseline in sorted(rows):
-        runs = rows[baseline]
-        detect = [r['time_to_detect_s'] for r in runs if r.get('time_to_detect_s') is not None]
-        recover = [r['time_to_recover_s'] for r in runs if r.get('time_to_recover_s') is not None]
-        table.append({'baseline': baseline, 'meaning': data['baselines'].get(baseline, ''), 'experiments': len(runs),
-                      'recovered': sum(bool(r.get('recovered')) for r in runs),
-                      'correct remediation': sum(bool(r.get('remediation_correct')) for r in runs),
-                      'detect median (s)': statistics.median(detect) if detect else None,
-                      'recover median (s)': statistics.median(recover) if recover else None})
-    table.append({'baseline': 'A', 'meaning': data['baselines']['A'], 'experiments': 0})
+    st.caption(data.get('environment', ''))
+
+    total = len(runs)
+    recovered = sum(t['recovered'] for t in groups.values())
+    correct = sum(t['remediation_correct'] for t in groups.values())
+    complete = groups.get('E')
+    cols = st.columns(5)
+    cols[0].metric('Experiments recorded', total, help='All runs in every recorded report, baselines ' +
+                   ', '.join(map(str, groups)) + '.')
+    cols[1].metric('Recovered', share(recovered, total), help='Experiments whose workload recovered within the window.')
+    cols[2].metric('Correct remediation', pct(correct, total), help=share(correct, total) + ' experiments; runs '
+                   'that recorded no remediation count as not correct.')
+    cols[3].metric('Median time to detect (complete NEXORA)',
+                   seconds(median(complete['detect'])) if complete else 'not measured',
+                   help=f"Baseline E, n={len(complete['detect'])} runs with a detection time." if complete else None)
+    cols[4].metric('Median time to recover (complete NEXORA)',
+                   seconds(median(complete['recover'])) if complete else 'not measured',
+                   help=f"Baseline E, n={len(complete['recover'])} runs with a recovery time." if complete else None)
+    st.caption('Percentages are exact counts truncated to one decimal (never rounded up); medians are exact.')
+
+    st.markdown('#### Key findings')
+    st.markdown('\n'.join('- ' + sentence for sentence in findings(data)))
+    st.caption('Generated from the recorded runs each time this page loads; no sentence carries a fixed number.')
+
+    st.markdown('#### Recovery by configuration')
+    label = {b: f"{b} · {meaning.get(b, '')} (n={t['runs']})" for b, t in groups.items()}
+    st.bar_chart(pd.DataFrame({'configuration': [label[b] for b in groups],
+                               'recovered (% of runs)': [100 * t['recovered'] / t['runs'] for t in groups.values()]}),
+                 x='configuration', y='recovered (% of runs)', horizontal=True, sort=False)
+    table = [{'baseline': b, 'meaning': meaning.get(b, ''), 'experiments': t['runs'], 'detected': t['detected'],
+              'recovered': t['recovered'], 'recovery rate': share(t['recovered'], t['runs']),
+              'correct remediation': t['remediation_correct']} for b, t in groups.items()]
+    for b in sorted(set(meaning) - set(groups)):
+        table.append({'baseline': b, 'meaning': meaning[b], 'experiments': 0, 'detected': None, 'recovered': None,
+                      'recovery rate': 'not measured', 'correct remediation': None})
     st.dataframe(table, hide_index=True, width='stretch')
-    for caveat in data['caveats']:
+
+    st.markdown('#### Time to detect and recover')
+    timing = pd.DataFrame({
+        'configuration': [f"{b} (detect n={len(t['detect'])}, recover n={len(t['recover'])})" for b, t in groups.items()],
+        'median time to detect (s)': [median(t['detect']) for t in groups.values()],
+        'median time to recover (s)': [median(t['recover']) for t in groups.values()]})
+    st.bar_chart(timing, x='configuration', y=['median time to detect (s)', 'median time to recover (s)'],
+                 stack=False, sort=False, y_label='seconds')
+    missing = [b for b, t in groups.items() if not t['recover']]
+    if missing:
+        st.caption(f"No recovery time is recorded for baseline {', '.join(missing)}: no run recovered, so there is "
+                   'no bar rather than a zero.')
+    faults = by_fault(data, 'E')
+    if faults:
+        st.markdown('**Complete NEXORA (baseline E) by fault type**')
+        st.bar_chart(pd.DataFrame({'fault': list(faults),
+                                   'median time to detect (s)': [median(t['detect']) for t in faults.values()],
+                                   'median time to recover (s)': [median(t['recover']) for t in faults.values()]}),
+                     x='fault', y=['median time to detect (s)', 'median time to recover (s)'], stack=False,
+                     y_label='seconds')
+        st.dataframe([{'fault': f, 'runs': t['runs'], 'recovered': share(t['recovered'], t['runs']),
+                       'detect min (s)': min(t['detect'], default=None), 'detect median (s)': median(t['detect']),
+                       'detect max (s)': max(t['detect'], default=None),
+                       'recover min (s)': min(t['recover'], default=None), 'recover median (s)': median(t['recover']),
+                       'recover max (s)': max(t['recover'], default=None),
+                       'diagnosis named cause': share(t['named_cause'], t['runs'])} for f, t in faults.items()],
+                     hide_index=True, width='stretch')
+
+    st.markdown('#### Diagnosis quality')
+    st.bar_chart(pd.DataFrame({'configuration': [label[b] for b in groups],
+                               'diagnosis named the cause (% of runs)': [100 * t['named_cause'] / t['runs']
+                                                                          for t in groups.values()],
+                               'graded confirmed (% of runs)': [100 * t['confirmed'] / t['runs']
+                                                                for t in groups.values()]}),
+                 x='configuration', y=['diagnosis named the cause (% of runs)', 'graded confirmed (% of runs)'],
+                 stack=False, horizontal=True, sort=False)
+    sources = sorted({s for t in groups.values() for s in t['sources']})
+    st.dataframe([{'baseline': b, 'runs': t['runs'], 'diagnosis recorded': t['diagnosed'],
+                   'named the cause': share(t['named_cause'], t['runs']),
+                   'graded confirmed': share(t['confirmed'], t['runs']),
+                   **{'headline source: ' + s: t['sources'].get(s, 0) for s in sources}} for b, t in groups.items()],
+                 hide_index=True, width='stretch')
+    st.caption('Headline source records whether the diagnosis headline came from the model or from a measurement; '
+               'older reports did not record it ("not recorded"). Runs with no recorded diagnosis count as not '
+               'naming the cause.')
+
+    st.markdown('#### Caveats')
+    for caveat in data.get('caveats') or []:
         st.caption(caveat)
     for report in data['reports']:
-        summary = report.get('summary') or {}
-        with st.expander(f"{report['report']} · baseline {report['baseline']} · {len(report['results'])} runs · "
-                         f"recovered {summary.get('recovered', 0)}"):
-            st.caption(f"{report.get('started_at', '')} to {report.get('finished_at', '')} · faults {', '.join(report.get('faults') or [])}")
-            st.dataframe(report['results'], hide_index=True, width='stretch')
+        results = report.get('results') or []
+        done = sum(r.get('recovered') is True for r in results)
+        with st.expander(f"{report['report']} · baseline {report['baseline']} · {len(results)} runs · "
+                         f"recovered {done} of {len(results)}"):
+            st.caption(f"{report.get('started_at', '')} to {report.get('finished_at', '')} · faults "
+                       f"{', '.join(report.get('faults') or [])}")
+            st.dataframe(results, hide_index=True, width='stretch')
     st.download_button('Download recorded results', json.dumps(data, indent=1), file_name='nexora-research-results.json',
                        mime='application/json')
 
@@ -318,15 +399,80 @@ def configuration():
         st.page_link('views/9_Workspace_Operations.py', label='Backups, traces and access guides')
 
 
+def chaos_runs(runs):
+    """Outcomes of recorded self-healing runs, computed from the API rows (status, plan, timestamps)."""
+    from collections import Counter
+
+    import pandas as pd
+
+    from evaluation import heal_seconds, median, moment, seconds, share
+
+    healed = sum(r.get('status') == 'healed' for r in runs)
+    durations = heal_seconds(runs)
+    cols = st.columns(3)
+    cols[0].metric('Self-healing runs', len(runs))
+    cols[1].metric('Healed', share(healed, len(runs)), help='Runs whose remediation was deployed and verified '
+                   '(status healed), the same definition as the backend reliability figures.')
+    cols[2].metric('Median detection to verified heal', seconds(median(durations)),
+                   help=f"From detected_at to resolved_at of the {len(durations)} healed runs that recorded both.")
+    st.caption(f"Computed from the {len(runs)} most recent runs the API returned (it returns at most 100). "
+               'A run that has not healed is counted as such, whatever stage it stopped at.')
+
+    def outcome(run):
+        return status.STATES[status.resolve(run.get('status'))][0]
+
+    st.markdown('#### Outcomes')
+    names = [name for name, *_ in status.STATES.values()]
+    counts = {name: sum(outcome(r) == name for r in runs) for name in names}
+    st.bar_chart(pd.DataFrame({'outcome': [n for n in names if counts[n]], 'runs': [c for c in counts.values() if c]}),
+                 x='outcome', y='runs', sort=False)
+    raw = Counter(status.label(r.get('status')) for r in runs)
+    st.dataframe([{'state': k, 'runs': v} for k, v in raw.most_common()], hide_index=True)
+
+    kinds = {}
+    for r in runs:
+        kinds.setdefault((r.get('plan') or {}).get('kind') or 'no plan recorded', []).append(r)
+    st.markdown('#### Remediation kind')
+    st.bar_chart(pd.DataFrame({'remediation kind': list(kinds), 'runs': [len(v) for v in kinds.values()]}),
+                 x='remediation kind', y='runs')
+    st.dataframe([{'remediation kind': k, 'runs': len(v),
+                   'healed': share(sum(r.get('status') == 'healed' for r in v), len(v))} for k, v in kinds.items()],
+                 hide_index=True)
+
+    st.markdown('#### Runs per alert, by outcome')
+    alerts = sorted({r.get('alert') or 'no alert name recorded' for r in runs})
+    used = [n for n in names if counts[n]]
+    st.bar_chart(pd.DataFrame([{'alert': a, **{n: sum((r.get('alert') or 'no alert name recorded') == a
+                                                       and outcome(r) == n for r in runs) for n in used}}
+                               for a in alerts]), x='alert', y=used, y_label='runs')
+
+    days = [moment(r.get('detected_at')).date() for r in runs if r.get('detected_at')]
+    if days:
+        st.markdown('#### Runs per day (detected, UTC)')
+        span = pd.date_range(min(days), max(days), freq='D').date
+        st.line_chart(pd.DataFrame({'day': pd.to_datetime(span), 'self-healing runs': [days.count(d) for d in span]}),
+                      x='day', y='self-healing runs')
+        if len(days) < len(runs):
+            st.caption(f"{len(runs) - len(days)} runs recorded no detection time and are not on the timeline.")
+
+    st.markdown('#### Recorded runs')
+    st.dataframe([{'id': r.get('id'), 'state': status.label(r.get('status')), 'alert': r.get('alert'),
+                   'remediation kind': (r.get('plan') or {}).get('kind'), 'research baseline': r.get('research_baseline'),
+                   **{k: r.get(k) for k in ('namespace', 'deployment', 'detected_at', 'resolved_at')}} for r in runs],
+                 hide_index=True)
+
+
 def chaos():
+    from evaluation import share
+
     setup('Chaos engineering')
     st.caption('Controlled faults are limited to the existing isolated chaos lab. This page never injects a fault into a production workload.')
     if operator():
         data = evidence('/api/healing/runs', 'chaos.runs', 'Retrieve lab recovery runs')
         if data is not None:
-            st.dataframe([{'id': r.get('id'), 'state': status.label(r.get('status')),
-                           **{k: r.get(k) for k in ('namespace', 'deployment', 'detected_at', 'resolved_at')}} for r in data], hide_index=True)
-            if not data:
+            if data:
+                chaos_runs(data)
+            else:
                 st.info('No lab recovery runs returned.')
         overview = cached_get('chaos.reliability', '/api/operations/overview')
         figures = (overview or {}).get('reliability') or {}
@@ -334,9 +480,11 @@ def chaos():
             st.subheader(f"Recovery outcomes ({figures.get('window_days', 7)} days, recorded)")
             mttr, rate = figures.get('healing_mttr_seconds'), figures.get('healing_success_rate')
             cols = st.columns(3)
-            cols[0].metric('Self-healing runs', figures.get('healing_runs', 0))
-            cols[1].metric('Healed', 'not measured yet' if rate is None else f"{figures.get('healed', 0)} ({rate:.0%})")
-            cols[2].metric('Detection to verified heal', 'not measured yet' if mttr is None else f"{mttr} s")
+            cols[0].metric('Self-healing runs in window', figures.get('healing_runs', 0))
+            cols[1].metric('Healed in window', 'not measured yet' if rate is None else
+                           share(figures.get('healed', 0), figures.get('healing_runs', 0)))
+            cols[2].metric('Mean detection to verified heal', 'not measured yet' if mttr is None else f"{mttr} s",
+                           help='The backend reports this mean in whole seconds.')
             if rate is None or mttr is None:
                 st.caption('Not measured yet: these figures appear once a lab fault is injected with scripts/chaos_lab.py '
                            'and a self-healing run reaches a verified heal in this window. Nothing is estimated.')

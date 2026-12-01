@@ -1,6 +1,6 @@
-import math
 import streamlit as st
-from client import setup, snapshot, snapshot_note, project_flow
+from client import setup, snapshot, snapshot_note, project_flow, cached_get
+import insights
 
 setup("Monitoring")
 active = project_flow(3)
@@ -26,6 +26,65 @@ if active:
             st.warning(error)
     else:
         st.info("Verify the deployed version to connect this project's release to cluster monitoring.")
+def kpi_header(metrics, targets):
+    """Live platform values against the configured targets (/api/operations/targets)."""
+    st.subheader("Targets")
+    if not targets:
+        st.caption("Targets are unavailable, so live values cannot be compared.")
+        return
+    rows = [("backend_api_p95", "Backend API P95 vs target", targets.get("api_p95_seconds"), 1000, "ms", "{:,.0f}"),
+            ("backend_error_rate", "Backend error rate vs target", targets.get("error_rate"), 100, "%", "{:,.2f}"),
+            ("generation_p95", "Generation P95 vs target", targets.get("generation_p95_seconds"), 1, "s", "{:,.1f}")]
+    for col, (key, label, target, scale, unit, pattern) in zip(st.columns(len(rows)), rows):
+        value = insights.series_value(metrics.get(key), scale)
+        limit = None if target is None else target * scale
+        verdict = insights.target_check(value, limit)
+        if value is None:
+            col.metric(label, "No samples", delta=f"target ≤ {pattern.format(limit)} {unit}" if limit is not None else None,
+                       delta_color="gray", delta_arrow="off")
+            continue
+        gap = pattern.format(abs(value - limit)) + " " + unit if limit is not None else ""
+        col.metric(label, pattern.format(value) + " " + unit,
+                   delta=(f"Within target · {gap} under {pattern.format(limit)} {unit}" if verdict == "within" else
+                          f"Above target · {gap} over {pattern.format(limit)} {unit}" if verdict == "above" else None),
+                   delta_color="green" if verdict == "within" else "red", delta_arrow="off" if verdict == "within" else "up")
+    st.caption(f"Live values from the latest Prometheus retrieval over a {targets.get('window_minutes', 5)}-minute rate "
+               "window. Availability is not exposed by /api/monitoring; Blackbox probes record it in Prometheus.")
+
+
+def history_charts(history):
+    """One line chart per metric of the last 30 minutes; empty series are named, never drawn as zero."""
+    st.caption("Last 30 minutes, 30-second resolution, retrieved " + str(history.get("retrieved_at", "")))
+    empty = []
+    shown = 0
+    for key, series in history.get("metrics", {}).items():
+        name, unit, scale = insights.SERIES.get(key, (key, "", 1))
+        frame = insights.history_frame(series, scale)
+        title = name + (f" ({unit})" if unit else "")
+        if frame is None:
+            empty.append(title)
+            continue
+        shown += 1
+        st.markdown(f"**{title}**")
+        st.line_chart(frame, height=180, y_label=unit or None)
+    if not shown:
+        st.info("No samples in this window. Prometheus returned no data points for any metric.")
+    if empty:
+        st.caption("No samples in this window: " + ", ".join(empty))
+    for metric, message in history.get("failures", {}).items():
+        st.warning(f"{metric}: {message}")
+
+
+def alerts_summary(alerts):
+    counts = insights.alert_counts(alerts)
+    cols = st.columns(3)
+    cols[0].metric("Active alerts", counts["total"])
+    cols[1].metric("Firing", counts["by_state"].get("firing", 0))
+    cols[2].metric("Pending", counts["by_state"].get("pending", 0))
+    insights.counts_chart(counts["by_severity"], "severity")
+    st.dataframe(alerts, hide_index=True)
+
+
 application, platform = st.tabs(["Application Metrics", "Platform Health"])
 with application:
     refresh = st.button("Retrieve live Prometheus metrics")
@@ -36,7 +95,9 @@ with application:
     )
     snapshot_note(record)
     result = record["value"]
+    targets = cached_get("monitor.targets", "/api/operations/targets")
     if result is not None:
+        kpi_header(result["metrics"], targets)
         st.link_button("Open real Grafana dashboard", result["grafana_url"])
         st.caption("Grafana has a separate administrator account. The README documents how to retrieve its local password.")
         if result.get("scope"):
@@ -47,29 +108,11 @@ with application:
                 + result["scope"]["workload"]
                 + " · platform latency cards remain workspace-wide"
             )
-        labels = [
-            ("cpu_cores", "CPU usage", "cores", 1),
-            ("memory_bytes", "Memory", "MiB", 1 / (1024**2)),
-            ("ready_pods", "Ready pods", "", 1),
-            ("restarts", "Container restarts", "", 1),
-            ("requests_per_second", "HTTP requests", "req/s", 1),
-            ("error_rate", "Server error rate", "%", 100),
-            ("p95_latency_seconds", "P95 latency", "ms", 1000),
-            ("available_replicas", "Available replicas", "", 1),
-            ("backend_api_p95", "Backend API P95", "ms", 1000),
-            ("generation_p95", "Generation P95", "s", 1),
-            ("backend_error_rate", "Backend errors", "%", 100),
-            ("deployment_duration", "Average release duration", "s", 1),
-        ]
+        labels = list(insights.SERIES.items())
         for offset in range(0, len(labels), 2):
-            for col, (key, label, unit, scale) in zip(st.columns(2), labels[offset : offset + 2]):
-                series = result["metrics"].get(key, [])
-                try:
-                    value = sum(float(item["value"][1]) for item in series) * scale
-                    text = f"{value:,.3g} {unit}".strip() if series and math.isfinite(value) else "No data"
-                except (TypeError, ValueError, KeyError, IndexError):
-                    text = "No data"
-                col.metric(label, text)
+            for col, (key, (label, unit, scale)) in zip(st.columns(2), labels[offset : offset + 2]):
+                value = insights.series_value(result["metrics"].get(key, []), scale)
+                col.metric(label, "No data" if value is None else f"{value:,.3g} {unit}".strip())
         for metric, message in result.get("failures", {}).items():
             st.warning(f"{metric}: {message}")
         st.caption(result["note"])
@@ -82,27 +125,13 @@ with application:
             )
         history = st.session_state.get(history_key)
         if history:
-            import pandas as pd
-
-            for metric, series in history["metrics"].items():
-                points = [
-                    (pd.to_datetime(float(t), unit="s", utc=True), float(v))
-                    for item in series
-                    for t, v in item.get("values", [])
-                    if math.isfinite(float(v))
-                ]
-                if points:
-                    st.caption(metric)
-                    st.line_chart(pd.DataFrame(points, columns=["time", "value"]).set_index("time"))
+            history_charts(history)
         with st.expander("Raw Prometheus series and sample timestamps"):
             st.json(result["metrics"])
     else:
         st.info("No monitoring data is available. Verify the Prometheus connection and refresh.")
 
     with st.expander("Latency targets and investigation"):
-        from client import api
-
-        targets = api("GET", "/api/operations/targets")
         if targets:
             st.caption(
                 f"Initial targets: API P95 ≤ {targets['api_p95_seconds']}s · generation P95 ≤ {targets['generation_p95_seconds']}s · server error ratio ≤ {targets['error_rate']:.0%}"
@@ -113,6 +142,7 @@ with application:
                 st.caption("The log explorer link is not configured on this backend.")
             st.caption("Request traces (by request ID) are in Workspace tools.")
 
+    st.subheader("Alerts")
     if st.button("Read active alerts"):
         from client import api
 
@@ -120,7 +150,7 @@ with application:
     alerts = st.session_state.get("monitor.alerts")
     if alerts is not None:
         if alerts:
-            st.dataframe(alerts, hide_index=True)
+            alerts_summary(alerts)
         else:
             st.info("No active alerts returned. This does not verify external notification delivery.")
 with platform:

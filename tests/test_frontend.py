@@ -2,6 +2,8 @@
 
 import copy
 import json
+import math
+import statistics
 import re
 from contextlib import contextmanager
 from urllib.parse import urlsplit
@@ -46,6 +48,10 @@ class UIBackend:
             ],
         }
         self.deliveries = []
+        # The Dashboard's platform-health tiles read these on load: Prometheus rule state and the self-test
+        # (which runs RAG retrieval) are external systems here, so they are mocked like /api/monitoring.
+        self.alerts = []
+        self.selftest = {"passed": True, "checks": [{"name": "static_analysis", "passed": True, "ms": 1}]}
         self.deployments = [
             {
                 "name": "nexora-app",
@@ -136,6 +142,8 @@ class UIBackend:
                     }
                 ],
                 "/api/monitoring": self.metrics,
+                "/api/monitoring/alerts": self.alerts,
+                "/api/selftest": self.selftest,
             }
             if path in mocks:
                 return httpx.Response(200, json=mocks[path], request=request)
@@ -395,12 +403,13 @@ def test_monitoring_empty_series_and_stale_refresh(ui):
     ui.metrics["metrics"]["cpu_cores"] = []
     view = page("6_Monitoring.py")
     clean(view)
-    assert view.metric[0].value == "No data"
-    assert view.metric[1].value != "No data"
+    cards = {m.label: m.value for m in view.metric}
+    assert cards["CPU usage"] == "No data"
+    assert cards["Memory"] != "No data"
     ui.failures["/api/monitoring"] = 503
     button(view, "Retrieve live Prometheus metrics").click().run()
     assert not view.exception
-    assert len(view.metric) == 12
+    assert len(view.metric) == 12 + 3  # the twelve cards and the three target comparisons stay on screen
     assert any("stale" in w.value for w in view.warning)
     assert any("503" in e.value for e in view.error)
     ui.failures.clear()
@@ -1044,8 +1053,11 @@ def test_chaos_and_benchmarks_show_not_measured_instead_of_numbers(ui, monkeypat
     view = page("24_Chaos.py")
     field(view, "Workspace token").input("test-secret").run()
     clean(view)
-    assert view.dataframe[0].value["state"].tolist() == ["Recovered (cleared)"]
-    assert [m.value for m in view.metric][1:] == ["not measured yet", "not measured yet"]
+    assert view.dataframe[-1].value["state"].tolist() == ["Recovered (cleared)"]
+    metrics = {m.label: m.value for m in view.metric}
+    # A cleared run is recovered but not a verified heal, so no heal time is invented for it.
+    assert metrics["Healed"] == "0 of 1 (0%)" and metrics["Median detection to verified heal"] == "not measured"
+    assert [metrics["Healed in window"], metrics["Mean detection to verified heal"]] == ["not measured yet"] * 2
     assert any("Not measured yet" in item.value for item in view.caption)
     view = page("26_Benchmarks.py")
     clean(view)
@@ -1103,3 +1115,110 @@ def test_workspace_accounts_see_only_their_pages(ui, monkeypatch):
     view = page("30_Account.py", token=token)
     clean(view)
     assert view.session_state["workspace.access"]["platform"] is False
+
+
+def research_record():
+    return json.loads((ROOT / "docs/research/results.json").read_text())
+
+
+def chart_frames(view):
+    """The data behind every st.bar_chart / st.line_chart on the page, as DataFrames."""
+    import pyarrow as pa
+
+    return [pa.ipc.open_stream(chart.proto.datasets[0].data.data).read_pandas()
+            for chart in view.get("vega_lite_chart")]
+
+
+def truncated_percent(part, whole):
+    return math.floor(part * 1000 / whole) / 10
+
+
+def test_benchmarks_headline_and_findings_are_computed_from_the_recorded_results(ui):
+    record = research_record()
+    runs = [dict(run, baseline=report["baseline"]) for report in record["reports"] for run in report["results"]]
+    complete = [run for run in runs if run["baseline"] == "E"]
+    kubernetes = [run for run in runs if run["baseline"] == "B"]
+    recovered = sum(run.get("recovered") is True for run in runs)
+    correct = sum(run.get("remediation_correct") is True for run in runs)
+    view = page("26_Benchmarks.py")
+    clean(view)
+    metrics = {m.label: m.value for m in view.metric}
+    assert metrics["Experiments recorded"] == str(len(runs))
+    count, percent = re.fullmatch(r"(\d+) of (\d+) \(([\d.]+)%\)", metrics["Recovered"]).group(1, 3)
+    assert int(count) == recovered and float(percent) == truncated_percent(recovered, len(runs))
+    assert float(percent) <= 100 * recovered / len(runs), "never rounded up"
+    assert float(metrics["Correct remediation"].rstrip("%")) == truncated_percent(correct, len(runs))
+    detect = statistics.median(run["time_to_detect_s"] for run in complete if run.get("time_to_detect_s") is not None)
+    recover = statistics.median(run["time_to_recover_s"] for run in complete if run.get("time_to_recover_s") is not None)
+    assert float(metrics["Median time to detect (complete NEXORA)"].removesuffix(" s")) == detect
+    assert float(metrics["Median time to recover (complete NEXORA)"].removesuffix(" s")) == recover
+
+    # Baseline B is shown as the failure it is: 0% recovery, in the table and in the chart.
+    table = view.dataframe[0].value.set_index("baseline")
+    assert table.loc["B", "recovered"] == 0 and table.loc["B", "recovery rate"] == f"0 of {len(kubernetes)} (0%)"
+    assert table.loc["A", "recovery rate"] == "not measured" and table.loc["A", "experiments"] == 0
+    charts = chart_frames(view)
+    assert len(charts) >= 4, "recovery, timing, per-fault and diagnosis charts render"
+    rates = charts[0].set_index("configuration")["recovered (% of runs)"]
+    assert next(v for k, v in rates.items() if k.startswith("B ")) == 0
+    assert next(v for k, v in rates.items() if k.startswith("E ")) == 100 * sum(r["recovered"] for r in complete) / len(complete)
+
+    findings = next(item.value for item in view.markdown if item.value.startswith("- Without NEXORA"))
+    assert 3 <= findings.count("\n- ") + 1 <= 6
+    assert f"{sum(r['recovered'] for r in kubernetes)} of {len(kubernetes)} injected faults recovered" in findings
+    assert f"recovered {sum(r['recovered'] for r in complete)} of {len(complete)}" in findings
+    slow = [r for r in complete if r["fault"] == "slow-response"]
+    missed = sum(r.get("diagnosis_names_cause") is not True for r in slow)
+    assert f"slow-response in {missed} of {len(slow)} complete-NEXORA runs" in findings
+    captions = [item.value for item in view.caption]
+    assert all(caveat in captions for caveat in record["caveats"])
+    assert any("No controller ablation run is recorded" in text for text in captions)
+
+
+def test_benchmarks_without_recorded_results_show_an_empty_state(ui, monkeypatch):
+    mock_get(monkeypatch, ui, {"/api/research/results": {"status": "not_recorded", "reports": []}})
+    view = page("26_Benchmarks.py")
+    clean(view)
+    assert any("No chaos or research results are recorded" in item.value for item in view.info)
+    assert not view.metric and not view.get("vega_lite_chart")
+
+
+def test_chaos_page_computes_outcomes_from_recorded_healing_runs(ui):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.models.tables import HealingRun
+
+    start = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0) - timedelta(days=3)
+    rows = [("healed", "KubePodCrashLooping", "rollback", 0, 300),
+            ("healed", "NexoraHighLatency", "increase_memory", 0, 421),
+            ("redeploy_failed", "KubePodCrashLooping", "rollback", 2, 50),
+            ("needs_human", "KubePodCrashLooping", None, 2, None)]
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        for state, alert, kind, day, heal in rows:
+            detected = start + timedelta(days=day)
+            db.add(HealingRun(fingerprint="f" * 64, namespace="nexora-chaos", deployment="chaos-shop", status=state,
+                              alert=alert, plan_json={"kind": kind} if kind else {}, detected_at=detected,
+                              resolved_at=detected + timedelta(seconds=heal) if heal is not None else None))
+        db.commit()
+    view = page("24_Chaos.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    healed = [heal for state, _, _, _, heal in rows if state == "healed"]
+    metrics = {m.label: m.value for m in view.metric}
+    assert metrics["Self-healing runs"] == str(len(rows))
+    assert metrics["Healed"] == f"{len(healed)} of {len(rows)} ({truncated_percent(len(healed), len(rows)):g}%)"
+    assert metrics["Median detection to verified heal"] == f"{statistics.median(healed)} s"
+    assert metrics["Healed in window"] == metrics["Healed"]
+    states = view.dataframe[0].value.set_index("state")["runs"]
+    assert states["Recovered (healed)"] == 2 and states["Failed (redeploy_failed)"] == 1
+    assert states["Blocked (needs_human)"] == 1
+    kinds = view.dataframe[1].value.set_index("remediation kind")
+    assert kinds.loc["rollback", "healed"] == "1 of 2 (50%)" and kinds.loc["no plan recorded", "runs"] == 1
+    outcome, _, per_alert, timeline = chart_frames(view)
+    assert dict(zip(outcome["outcome"], outcome["runs"])) == {"Failed": 1, "Blocked": 1, "Recovered": 2}
+    # Multi-series charts are sent long-form (alert, series, value); pivot back to one row per alert.
+    per_alert = per_alert.pivot(index="alert", columns=per_alert.columns[1], values=per_alert.columns[2])
+    assert per_alert.loc["KubePodCrashLooping"].to_dict() == {"Failed": 1, "Blocked": 1, "Recovered": 1}
+    assert per_alert.loc["NexoraHighLatency"].to_dict() == {"Failed": 0, "Blocked": 0, "Recovered": 1}
+    # Every day between the first and last detection is on the timeline, including the day with no runs.
+    assert timeline["self-healing runs"].tolist() == [2, 0, 2]
