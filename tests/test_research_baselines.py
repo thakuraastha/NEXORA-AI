@@ -67,7 +67,7 @@ def test_baseline_survives_a_backend_restart_and_the_migration_adds_its_table(tm
     upgrade(engine)
     assert "platform_settings" in inspect(engine).get_table_names()
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD == "0007_research_baseline"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
     with Session(engine) as db:
         assert research.current(db) == "E"
         research.set_baseline(db, "D", "ops")
