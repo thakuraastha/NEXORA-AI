@@ -199,7 +199,7 @@ def deterministic_diagnosis(log, reason=""):
         "corrective_actions": actions,
         "uncertainty": "Deterministic signature matching only; no model reasoning was applied" + (f" ({reason})" if reason else ""),
     }).model_dump()
-    return {**result, "engine": "deterministic", "signals": found, "confidence": grade(result, found, "deterministic"),
+    return {**result, "engine": "deterministic", "headline_source": "rules", "signals": found, "confidence": grade(result, found, "deterministic"),
             "references": [], "redacted_log": clean}
 
 
@@ -261,11 +261,18 @@ def model_diagnosis(log, past_incidents=()):
     found = signals(lines)
     confidence = grade(result, found, "model")
     by_name = {name: summary for name, _, summary, _, is_specific in SIGNATURES if is_specific}
-    missed = [by_name[n] for n in found if n in by_name] if confidence != "confirmed" else []
+    missed = [by_name[n] for n, *_ in SIGNATURES if n in found and n in by_name] if confidence != "confirmed" else []
+    headline_source = "model"
     if missed:
-        # A specific measured signature the model did not cite: say so instead of presenting its text alone.
-        result["uncertainty"] = (result.get("uncertainty", "") + " Deterministic evidence indicates: "
-                                 + "; ".join(missed) + " (not cited by the model).").strip()
-    return {**result, "engine": "model", "signals": found, "confidence": confidence,
-            "deterministic_findings": missed, "references": references, "similar_incidents": list(past_incidents),
-            "redacted_log": clean}
+        # A specific cause the platform measured outranks a model headline that does not name it (live 1 Dec:
+        # slow responses headlined "repeated restarts" 2 of 2 times with the timeout in the evidence). The
+        # model's reading is kept, labelled, as the first possible cause; nothing it said is dropped.
+        result["possible_causes"] = ([f"AI's reading: {result['summary']}"] + result.get("possible_causes", []))[:10]
+        result["summary"] = missed[0]
+        headline_source = "measurement"
+        result["uncertainty"] = (result.get("uncertainty", "") + " The headline is the measured cause; the model's "
+                                 "headline did not name it (not named by the model): " + "; ".join(missed) + ".").strip()
+        confidence = grade(result, found, "model")
+    return {**result, "engine": "model", "headline_source": headline_source, "signals": found,
+            "confidence": confidence, "deterministic_findings": missed, "references": references,
+            "similar_incidents": list(past_incidents), "redacted_log": clean}

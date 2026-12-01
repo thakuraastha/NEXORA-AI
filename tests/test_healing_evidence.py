@@ -214,9 +214,12 @@ def test_model_summary_that_misses_a_measured_cause_is_flagged(monkeypatch):
         "summary": "The pod is failing its readiness probe", "possible_causes": ["probe misconfigured"],
         "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"})
     result = rag_service.model_diagnosis(log)
-    assert len(lines) > 1 and result["confidence"] == "probable"
-    assert result["deterministic_findings"] == ["The application returns an incorrect business result while its containers are running"]
-    assert "not cited by the model" in result["uncertainty"]
+    measured = "The application returns an incorrect business result while its containers are running"
+    assert len(lines) > 1 and result["deterministic_findings"] == [measured]
+    # The measured cause is the headline; the model's contradicting reading is kept, labelled, not dropped.
+    assert result["summary"] == measured and result["headline_source"] == "measurement"
+    assert result["possible_causes"][0] == "AI's reading: The pod is failing its readiness probe"
+    assert "not named by the model" in result["uncertainty"] and result["confidence"] == "confirmed"
 
 
 def test_cpu_throttling_plans_a_bounded_cpu_increase_and_is_never_auto_cleared():
@@ -261,10 +264,13 @@ def test_a_wrong_headline_is_not_confirmed_even_if_a_listed_cause_is_right(monke
              "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"}
     monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: draft)
     result = rag_service.model_diagnosis(log)
-    assert result["confidence"] == "probable" and result["deterministic_findings"]
+    assert result["deterministic_findings"] and result["headline_source"] == "measurement"
+    assert "restarts" not in result["summary"] and "AI's reading: The chaos-shop pod is experiencing repeated restarts" in result["possible_causes"]
     right = {**draft, "summary": "The application returns an incorrect business result (total 19, expected 20)"}
     monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: right)
-    assert rag_service.model_diagnosis(log)["confidence"] == "confirmed"
+    agreed = rag_service.model_diagnosis(log)
+    assert agreed["confidence"] == "confirmed" and agreed["headline_source"] == "model"
+    assert agreed["summary"] == right["summary"] and not agreed["deterministic_findings"]
 
 
 class _Api:
@@ -380,4 +386,18 @@ def test_a_slow_business_check_is_a_specific_slow_response_cause(monkeypatch):
     monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: {
         "summary": "The chaos-shop pod is experiencing repeated restarts", "possible_causes": ["restarts"],
         "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"})
-    assert rag_service.model_diagnosis(log)["confidence"] == "probable", "a wrong headline is never confirmed"
+    result = rag_service.model_diagnosis(log)
+    assert "too slowly" in result["summary"] and result["headline_source"] == "measurement", "live: 2 of 2 said restarts"
+
+
+def test_without_a_specific_measurement_the_model_headline_stands(monkeypatch):
+    from backend.services import rag_service
+
+    log = "event Warning BackOff pod/shop-1: Back-off restarting failed container\nINFO: starting"
+    monkeypatch.setattr(rag_service, "retrieve", lambda q: [])
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: {
+        "summary": "The container exits during start-up", "possible_causes": ["bad start command"],
+        "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"})
+    result = rag_service.model_diagnosis(log)
+    assert result["summary"] == "The container exits during start-up" and result["headline_source"] == "model"
+    assert result["possible_causes"] == ["bad start command"] and result["confidence"] == "probable"

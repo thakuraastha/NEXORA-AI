@@ -191,6 +191,8 @@ def experiment(kind, baseline, approve, detect_timeout):
     result.update(status_after_validation=run["status"], time_to_validated_s=round(time.time() - started),
                   diagnosis=diagnosis.get("summary", "")[:200], diagnosis_engine=diagnosis.get("engine"),
                   diagnosis_confidence=diagnosis.get("confidence"),
+                  # "measurement": the model's headline missed a measured cause and was replaced by it.
+                  diagnosis_headline_source=diagnosis.get("headline_source"),
                   diagnosis_names_cause=any(k in text for k in keywords),
                   evidence_collected={"events": len(evidence.get("events") or []), "logs": len(evidence.get("logs") or []),
                                       "metrics_measured": measured(evidence.get("metrics")), "business_check": bool(evidence.get("business_check"))},
