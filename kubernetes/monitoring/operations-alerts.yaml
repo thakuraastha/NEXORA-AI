@@ -79,8 +79,9 @@ spec:
       annotations:
         summary: Self-healing produced repeated failed outcomes in the last hour
     # A progressive-delivery abort (kubernetes/delivery): the Argo Rollouts controller reports the Rollout
-    # as Degraded once an analysis fails and all traffic is back on the stable version. No `for:`:
-    # Degraded is already a sustained verdict (failureLimit over several measurements) and must reach
+    # with phase "Abort" once an analysis fails and all traffic is back on the stable version (observed live
+    # 1 Dec for both the canary and the blue-green Rollout; "Degraded" is kept for other controller versions).
+    # No `for:`: an abort is already a sustained verdict (failureLimit over several measurements) and must reach
     # NEXORA before an operator restores the rollout. rollout_info comes from the controller's /metrics
     # (ServiceMonitor in argo-rollouts-values.yaml); without honorLabels the scrape target's `namespace`
     # (argo-rollouts) wins and the Rollout's own is kept as exported_namespace, so it is restored here.
@@ -90,7 +91,7 @@ spec:
     - alert: NexoraRolloutAborted
       expr: >-
         max by (namespace, rollout) (
-          label_replace(label_replace(rollout_info{phase="Degraded"}, "namespace", "$1", "exported_namespace", "(.+)"),
+          label_replace(label_replace(rollout_info{phase=~"Abort|Degraded"}, "namespace", "$1", "exported_namespace", "(.+)"),
                         "rollout", "$1", "name", "(.+)")
         ) == 1
       labels: {severity: critical, category: delivery}
