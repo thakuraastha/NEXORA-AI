@@ -300,3 +300,8 @@ def test_a_failed_verification_never_overwrites_someone_elses_later_change(clien
     result = client.post(f"/api/healing/runs/{run.id}/approve", json={"content_hash": run.content_hash}, headers=AUTH).json()
     assert result["status"] == "redeploy_failed" and "not reverted" in result["message"]
     assert len(cluster.patches) == 1, "only NEXORA's own fix was applied; no revert over the other change"
+    from backend.models.tables import Incident
+    from backend.services.incident_service import summary
+
+    record = summary(db.get(Incident, run.incident_id))
+    assert record["outcome"].startswith("fix deployed but not verified") and record["trusted"] is False
