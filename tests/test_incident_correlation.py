@@ -255,3 +255,65 @@ def test_the_backend_service_account_may_list_what_the_new_checks_read():
 
     assert may_list("nexora", "", "events") and may_list("nexora-chaos", "", "events")
     assert may_list("argocd", "argoproj.io", "applications")
+
+
+class ReadinessCluster(FakeCluster):
+    def __init__(self, events, readiness):
+        super().__init__(events)
+        self.readiness = readiness
+
+    def pod_readiness(self, namespace):
+        return dict(self.readiness.get(namespace, {}))
+
+
+def test_probe_failures_of_pods_that_are_gone_or_ready_again_are_not_current_signals(client):
+    from backend.models.tables import OperationalEvent
+    from backend.services import watchdog
+
+    events = {"nexora": [
+        warning("nexora-backend-old-aaaaa", reason="Unhealthy", minutes=3, message="Readiness probe failed"),   # pod gone
+        warning("nexora-frontend-new-bbbbb", reason="Unhealthy", minutes=4, message="Readiness probe failed"),  # Ready again
+        warning("chaos-api-ccccc-ddddd", reason="Unhealthy", minutes=0.5, message="Liveness probe failed"),     # just failed
+        warning("stuck-api-eeeee-fffff", reason="Unhealthy", minutes=5, message="Readiness probe failed"),      # still not Ready
+    ]}
+    readiness = {"nexora": {"nexora-frontend-new-bbbbb": True, "chaos-api-ccccc-ddddd": True, "stuck-api-eeeee-fffff": False}}
+    db = db_session()
+    watchdog.cycle(db, {"kubernetes_events"}, cluster=ReadinessCluster(events, readiness))
+    shown = {e.summary.split(" on ")[1].split(":")[0] for e in db.query(OperationalEvent).filter_by(kind="kubernetes_warning")}
+    assert shown == {"pod/chaos-api-ccccc-ddddd", "pod/stuck-api-eeeee-fffff"}
+
+
+def test_recorded_alerts_resolve_when_prometheus_no_longer_has_them(client):
+    from backend.models.tables import OperationalEvent
+    from backend.services import watchdog
+
+    db = db_session()
+    for name, labels in [("NexoraWatchdogCheckFailing", {"check": "ci"}), ("NexoraWatchdogCheckFailing", {"check": "argocd"}),
+                         ("NexoraRolloutAborted", {"rollout": "bluegreen-shop"})]:
+        db.add(OperationalEvent(source="alertmanager", kind=name, key=name + str(labels), correlation_key="nexora/x",
+                                severity="warning", summary=name, status="firing",
+                                labels_json={"alertname": name, "prometheus": "monitoring/p", **labels}))
+    db.commit()
+    still = [{"state": "firing", "labels": {"alertname": "NexoraWatchdogCheckFailing", "check": "argocd"}},
+             {"state": "firing", "labels": {"alertname": "Watchdog"}}]
+    watchdog.cycle(db, {"alert_records"}, alerts=still)
+    open_ = {(e.kind, e.labels_json.get("check") or e.labels_json.get("rollout"))
+             for e in db.query(OperationalEvent).filter(OperationalEvent.status != "resolved")}
+    assert open_ == {("NexoraWatchdogCheckFailing", "argocd")}
+
+
+def test_alert_records_are_kept_when_prometheus_cannot_be_read(client, monkeypatch):
+    from backend.models.tables import OperationalEvent
+    from backend.services import watchdog
+
+    db = db_session()
+    db.add(OperationalEvent(source="alertmanager", kind="NexoraConfigDrift", key="drift", correlation_key="argocd/x",
+                            severity="warning", summary="drift", status="firing", labels_json={"alertname": "NexoraConfigDrift"}))
+    db.commit()
+
+    def unreachable(*args, **kwargs):
+        raise OSError("Prometheus down")
+
+    monkeypatch.setattr("httpx.get", unreachable)
+    watchdog.cycle(db, {"alert_records"})
+    assert db.query(OperationalEvent).filter_by(key="drift").one().status == "firing"
