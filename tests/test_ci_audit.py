@@ -399,3 +399,6 @@ def test_build_runs_the_ci_checks_itself_when_github_could_not():
     assert script.startswith("#!/usr/bin/env bash") and "set -euo pipefail" in script
     scan = steps["scan-built-images"]["args"][-1]
     assert "cloud-ci-required" in scan and "gitleaks:v8.30.1@sha256:" in scan and " dir /repo " in scan
+    # The file scan honours the same reviewed, expiring exceptions as the history scan (build 4f8409d0 failed
+    # closed on two of them before the ignore file was passed explicitly).
+    assert "--gitleaks-ignore-path /repo/.gitleaksignore" in scan
