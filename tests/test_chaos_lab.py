@@ -186,7 +186,7 @@ def test_config_drift_is_an_out_of_band_price_edit_healed_by_rollback_not_gitops
     assert "chaos" not in application["spec"]["source"]["directory"]["include"]
 
 
-def test_the_lab_app_answers_from_its_price_and_serves_only_the_baseline_probe_path(monkeypatch):
+def test_the_lab_app_answers_from_its_price_and_serves_only_the_baseline_probe_path(monkeypatch, tmp_path):
     """config-drift needs PRICE to matter outside bad-env; probe-failure needs /healthz to be unserved."""
     import yaml
 
@@ -194,7 +194,9 @@ def test_the_lab_app_answers_from_its_price_and_serves_only_the_baseline_probe_p
     container = docs[("Deployment", "chaos-shop")]["spec"]["template"]["spec"]["containers"][0]
     lab = load("chaos_lab")
     assert container["readinessProbe"]["httpGet"]["path"] == container["livenessProbe"]["httpGet"]["path"] == lab.HEALTH_PATH
-    code = compile(docs[("ConfigMap", "chaos-shop-code")]["data"]["shop.py"], "shop.py", "exec")
+    # Loaded as a module from a file (the repository's AST gate forbids exec()).
+    source = tmp_path / "shop.py"
+    source.write_text(docs[("ConfigMap", "chaos-shop-code")]["data"]["shop.py"])
     answers = {}
     for price in (None, "12"):
         monkeypatch.setenv("CHAOS_MODE", "none")
@@ -202,10 +204,11 @@ def test_the_lab_app_answers_from_its_price_and_serves_only_the_baseline_probe_p
             monkeypatch.delenv("PRICE", raising=False)
         else:
             monkeypatch.setenv("PRICE", price)
-        shop = {"__name__": "shop"}
-        exec(code, shop)
-        answers[price] = shop["quote"](2)["total"]
-        paths = {route.path for route in shop["app"].routes}
+        spec = importlib.util.spec_from_file_location("chaos_shop_under_test", source)
+        shop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shop)
+        answers[price] = shop.quote(2)["total"]
+        paths = {route.path for route in shop.app.routes}
         assert lab.HEALTH_PATH in paths and "/healthz" not in paths
     assert answers == {None: 20, "12": 24}
 
