@@ -1,8 +1,8 @@
 # NEXORA — Project Audit, Gap Analysis and Requirement Traceability
 
-Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16. Code audited: `main` at `c22ffc8`, then `35b8342`. Live evidence from the deployed system (VM `nexora-vm`,
-`sha256:1c9370d2…`), plus open PR #13. Live evidence was collected on the deployed system (VM `nexora-vm`,
-c3-standard-8, K3s, asia-south1-b).
+Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16. Code
+audited: `main` at `c22ffc8`, then `35b8342`. Live evidence was collected on the deployed system (VM
+`nexora-vm`, c3-standard-8, K3s, asia-south1-b).
 
 Statuses follow the specification:
 
