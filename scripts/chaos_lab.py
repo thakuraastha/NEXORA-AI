@@ -7,7 +7,7 @@ collect evidence and diagnose, grade the diagnosis and the planned remediation, 
 measure recovery, verify the business answer after recovery, restore the baseline, verify the cleanup,
 and write a JSON report (--report) with per-experiment results and mean / median / stdev / p90.
 
-Safety: faults only ever touch Deployment nexora-chaos/chaos-shop (restricted Pod Security, quota,
+Safety: faults only ever touch the pod template of Deployment nexora-chaos/chaos-shop (restricted Pod Security, quota,
 no-egress NetworkPolicy, CPU and memory limits). Nothing is injected without --confirm (the explicit
 approval for a disruptive run). One experiment run at a time (file lock shared with failure_matrix.py).
 SIGTERM, SIGHUP and Ctrl-C restore the baseline before exiting. Every wait is bounded.
@@ -31,6 +31,9 @@ import urllib.request
 
 NAMESPACE, NAME = "nexora-chaos", "chaos-shop"
 BUSINESS_PATH, BUSINESS_EXPECT = "quote/2", r'"total":\s*20\b'
+HEALTH_PATH = "/health"  # the path chaos-shop serves for its probes (kubernetes/chaos/lab.yaml)
+PROBES = ("readinessProbe", "livenessProbe", "startupProbe")
+FAULT_ENV = ("MEMORY_MB", "PRICE", "DELAY_MS")  # variables only faults set; the baseline never carries them
 TERMINAL = {"awaiting_approval", "validation_failed", "needs_human", "failed", "healed", "redeploy_failed", "rejected",
             "cleared", "superseded"}
 LOCK = os.environ.get("NEXORA_CHAOS_LOCK", "/var/lock/nexora-chaos.lock")
@@ -113,6 +116,36 @@ def validate_environment():
     return problems
 
 
+def probe_failure(template):
+    """A rollout that moves the health probes to /healthz, a path chaos-shop does not serve (a common slip when a
+    probe is copied from another chart). The business endpoint stays correct, but the kubelet gets HTTP 404:
+    readiness keeps the new pod out of the Service (the old ReplicaSet keeps serving, unavailable replicas stay
+    above 0) and liveness restarts it. A broken release, so the expected remediation is a rollback to the last
+    verified revision."""
+    container = template["spec"]["containers"][0]
+    broken = [name for name in PROBES if "httpGet" in (container.get(name) or {})]
+    if not broken:
+        raise ValueError("chaos-shop declares no HTTP probe to break")
+    for name in broken:
+        container[name]["httpGet"]["path"] = "/healthz"
+    return template
+
+
+def config_drift(template):
+    """An out-of-band edit of the live configuration, not a release: someone runs `kubectl set env` (or
+    `kubectl edit`) on the Deployment and changes the unit PRICE from 10 to 12. Same image, pods Ready, HTTP 200,
+    but /quote/2 answers 24 instead of 20.
+
+    Why NEXORA heals it by rollback rather than by GitOps revert: Argo CD's application nexora-cluster-config
+    (kubernetes/gitops/application.yaml) deliberately excludes the chaos lab (its image is substituted at deploy
+    time), so NexoraConfigDrift cannot see this change and nothing reverts it to Git. What does see it is the
+    business probe: NexoraLabAppIncorrect fires, a functional alert, and self-healing restores the pod template of
+    the last verified revision (nexora.ai/verified-revision), the same path as wrong output. The edit is made to
+    the Deployment rather than to the ConfigMap holding the code on purpose: a ConfigMap edit is not part of any
+    pod template, so a template rollback could not undo it, and NEXORA may only read ConfigMaps here."""
+    return with_env(template, PRICE="12")
+
+
 def inject(kind, baseline):
     template = json.loads(json.dumps(baseline))
     if kind == "oom":
@@ -128,6 +161,10 @@ def inject(kind, baseline):
         with_env(template, CHAOS_MODE="cpu")
     elif kind == "slow-response":
         with_env(template, CHAOS_MODE="slow", DELAY_MS="12000")
+    elif kind == "probe-failure":
+        probe_failure(template)
+    elif kind == "config-drift":
+        config_drift(template)
     else:
         raise ValueError(kind)
     set_template(template)
@@ -141,7 +178,21 @@ EXPECTED = {
     "bad-env": ("rollback", ("environment", "variable", "price")),
     "cpu-throttle": ("increase_cpu", ("cpu", "throttl")),
     "slow-response": ("rollback", ("timed out", "time limit", "timeout", "slow", "latency")),
+    "probe-failure": ("rollback", ("probe", "health", "readiness", "liveness", "404")),
+    "config-drift": ("rollback", ("incorrect", "wrong", "unexpected", "price", "environment", "configuration")),
 }
+
+
+def baseline_of(template):
+    """The healthy reference template: no fault mode, no fault-only variables and probes on the served health
+    path, so a fault left behind by an interrupted earlier run never becomes the baseline."""
+    template = with_env(json.loads(json.dumps(template)), CHAOS_MODE="none")
+    container = template["spec"]["containers"][0]
+    container["env"] = [e for e in container["env"] if e["name"] not in FAULT_ENV]
+    for name in PROBES:
+        if "httpGet" in (container.get(name) or {}):
+            container[name]["httpGet"]["path"] = HEALTH_PATH
+    return template
 
 
 def stamp(value):
@@ -272,10 +323,7 @@ def main(argv=None):
     problems = validate_environment()
     if problems:
         raise SystemExit("not the isolated lab: " + "; ".join(problems))
-    baseline = deployment()["spec"]["template"]
-    baseline = with_env(baseline, CHAOS_MODE="none")
-    for env in ("MEMORY_MB", "PRICE", "DELAY_MS"):
-        baseline["spec"]["containers"][0]["env"] = [e for e in baseline["spec"]["containers"][0]["env"] if e["name"] != env]
+    baseline = baseline_of(deployment()["spec"]["template"])
     set_template(baseline)
     correct, body = business_answer()
     if not healthy() or not correct:

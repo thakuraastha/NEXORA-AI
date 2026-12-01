@@ -31,7 +31,8 @@ metadata: {name: chaos-shop-code, namespace: nexora-chaos}
 data:
   shop.py: |
     """Chaos lab test application. CHAOS_MODE selects an injected failure: crash, oom, http503, wrong-output,
-    bad-env (invalid PRICE), cpu (CPU burn under the limit), slow (business answer after DELAY_MS)."""
+    bad-env (invalid PRICE), cpu (CPU burn under the limit), slow (business answer after DELAY_MS). PRICE (default
+    10) is the shop's live configuration: an out-of-band edit of it is the config-drift fault."""
     import os
     import sys
     import threading
@@ -49,7 +50,7 @@ data:
         for i in range(0, len(ballast), 4096):
             ballast[i] = 1
         print(f"Loaded {len(ballast) // (1024 * 1024)} MiB product cache", flush=True)
-    raw_price = os.environ.get("PRICE", "10") if mode == "bad-env" else "10"
+    raw_price = os.environ.get("PRICE", "10")
     try:
         PRICE = int(raw_price)
     except ValueError:

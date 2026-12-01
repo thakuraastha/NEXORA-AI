@@ -401,3 +401,62 @@ def test_without_a_specific_measurement_the_model_headline_stands(monkeypatch):
     result = rag_service.model_diagnosis(log)
     assert result["summary"] == "The container exits during start-up" and result["headline_source"] == "model"
     assert result["possible_causes"] == ["bad start command"] and result["confidence"] == "probable"
+
+
+def probe_evidence(liveness_restarts=2):
+    """A rollout moved the probes to /healthz: the new pod is unready (and restarted by liveness), the old one
+    keeps serving the correct answer. Probe fields as the API server returns them (with timeoutSeconds)."""
+    def probed(path):
+        item = template()
+        probe = {"httpGet": {"path": path, "port": "http", "scheme": "HTTP"}, "timeoutSeconds": 1, "periodSeconds": 3}
+        item["spec"]["containers"][0].update(readinessProbe=probe, livenessProbe=dict(probe, periodSeconds=10))
+        return item
+
+    before, after = probed("/health"), probed("/healthz")
+    old = pod(pod="shop-1", waiting_reason="", restarts=0, ready=True, last_terminated_reason="")
+    new = pod(pod="shop-2", waiting_reason="", restarts=liveness_restarts, ready=False, last_terminated_reason="")
+    item = evidence([old, new], [{"revision": 7, "template": before}, {"revision": 8, "template": after}], after)
+    item["verified_revision"] = 7
+    item["alert"] = "NexoraHealingUnavailable"
+    item["events"] = [{"type": "Warning", "reason": "Unhealthy", "object": "shop-2",
+                       "message": "Readiness probe failed: HTTP probe failed with statuscode: 404"}]
+    if liveness_restarts:
+        item["events"].append({"type": "Normal", "reason": "Killing", "object": "shop-2",
+                               "message": "Container app failed liveness probe, will be restarted"})
+    item["logs"] = [{"pod": "shop-2", "previous": False, "text": 'INFO: "GET /healthz HTTP/1.1" 404 Not Found'}]
+    item["business_check"] = {"path": "quote/2", "expect": '"total":\\s*20\\b', "status": 200,
+                              "body": '{"quantity":2,"total":20}', "matches": True}
+    return item
+
+
+@pytest.mark.parametrize("liveness_restarts", [2, 0])
+def test_a_probe_on_a_path_the_app_does_not_serve_is_a_specific_cause_and_rolled_back(liveness_restarts):
+    """Chaos fault probe-failure: the business answer stays correct, so only the kubelet's 404 names the cause.
+    With readiness alone wrong there are no restarts and no waiting reason, yet the release is still broken."""
+    from backend.services import healing_service
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    item = probe_evidence(liveness_restarts)
+    log = evidence_log(item)
+    assert "readinessProbe" in log and "/healthz" in log and "answer matches" in log
+    result = deterministic_diagnosis(log)
+    assert result["confidence"] == "confirmed" and "probe_path_missing" in result["signals"]
+    assert "probe" in result["summary"].lower() and "404" in result["summary"]
+    plan = healing_service.plan_remediation(item, result)
+    assert plan["kind"] == "rollback" and plan["verified_target"] is True
+    restored = plan["template"]["spec"]["containers"][0]
+    assert restored["readinessProbe"]["httpGet"]["path"] == restored["livenessProbe"]["httpGet"]["path"] == "/health"
+
+
+def test_a_probe_failure_without_a_404_stays_generic_and_unready_pods_alone_plan_nothing():
+    from backend.services import healing_service
+    from backend.services.rag_service import deterministic_diagnosis, grade
+
+    refused = deterministic_diagnosis('Readiness probe failed: Get "http://10.0.0.7:8000/health": connect: connection refused')
+    assert "probe_path_missing" not in refused["signals"] and refused["confidence"] == "probable"
+    item = probe_evidence(liveness_restarts=0)
+    assert healing_service.plan_remediation(item, {"summary": "x", "signals": {}}) is None, "no signal, no restarts: a human decides"
+    assert grade({"summary": "The readiness probe asks for a path the app does not serve"},
+                 {"probe_path_missing": "x"}, "model") == "confirmed"
+    assert grade({"summary": "The pod keeps restarting"}, {"probe_path_missing": "x"}, "model") == "probable"
