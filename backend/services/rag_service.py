@@ -158,7 +158,9 @@ def grade(result, found, engine):
     """confirmed: a specific deterministic signature corroborates the cause; probable: the diagnosis
     cites real log lines or a generic signature; insufficient_evidence: neither."""
     specific = {name for name, *_rest, is_specific in SIGNATURES if is_specific} & set(found)
-    text = (result.get("summary", "") + " " + " ".join(result.get("possible_causes", []))).lower()
+    # The headline must name the measured cause: a wrong summary with the right cause buried in the
+    # list of possibilities is not a confirmed diagnosis (observed live on 1 Dec for wrong output).
+    text = result.get("summary", "").lower()
     keywords = {"oom_killed": ("memory", "oom"), "image_pull": ("image", "pull"), "missing_module": ("module", "import"),
                 "undefined_name": ("name", "undefined", "defined"), "syntax_error": ("syntax",),
                 "config_error": ("secret", "configmap", "config"), "disk_full": ("disk", "space", "storage"),

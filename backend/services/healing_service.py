@@ -35,7 +35,10 @@ OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
 CRASH_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError",
                  "CreateContainerError", "RunContainerError", "InvalidImageName", "Error"}
 FUNCTIONAL_ALERTS = {"NexoraLabAppIncorrect", "NexoraEndpointDown", "NexoraFunctionalCheckFailing"}
+# Resource saturation with Ready pods: pod state alone never proves these cleared.
+RESOURCE_ALERTS = {"NexoraHealingCPUThrottled"}
 MAX_MEMORY_MI = 1024
+MAX_CPU_M = 1000
 VERIFY_SECONDS = 60
 LOG = logging.getLogger("nexora.healing")
 OUTCOMES = Counter("nexora_healing_outcomes_total", "Self-healing run outcomes", ["outcome"])
@@ -149,8 +152,9 @@ class Cluster:
             status = getattr(exc, "status", None)
             body = (getattr(exc, "body", None) or "")
             body = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
+            name = type(exc).__name__
             return {"path": path, "expect": expect, "status": status, "body": redact(body)[:300], "matches": False,
-                    "error": type(exc).__name__}
+                    "error": "timed out" if "timeout" in name.lower() else name}
 
     def run_clone(self, run_id, namespace, template, seconds):
         """Run the remediated template once in the isolated validation namespace and observe it."""
@@ -215,8 +219,23 @@ class Cluster:
                     LOG.warning("Validation clone cleanup incomplete for run %s", run_id)
 
     def replace_template(self, namespace, name, template):
+        """Apply the template; returns the Deployment generation it produced (to detect later edits)."""
         patch = [{"op": "replace", "path": "/spec/template", "value": template}]
-        self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
+        result = self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
+        return getattr(getattr(result, "metadata", None), "generation", None)
+
+    def generation(self, namespace, name):
+        return self.deployment(namespace, name)["metadata"].get("generation")
+
+    def current_pod_hash(self, namespace, name, deployment):
+        """pod-template-hash of the Deployment's current ReplicaSet (the one at its current revision)."""
+        revision = (deployment["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision")
+        selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        for rs in self.serialize(self.apps.list_namespaced_replica_set(namespace, label_selector=selector, _request_timeout=10))["items"]:
+            owned = any(o.get("name") == name for o in rs["metadata"].get("ownerReferences") or [])
+            if owned and (rs["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision") == revision:
+                return (rs["metadata"].get("labels") or {}).get("pod-template-hash")
+        return None
 
     def verify(self, namespace, name, template, seconds=60):
         """Correctness, not just a running container: the app's own health answer through its Service,
@@ -227,9 +246,13 @@ class Cluster:
         deployment = self.deployment(namespace, name)
         selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
         checks, restarts, started = {}, None, time.monotonic()
+        # Judge only the new release: a crash-looping pod of the old ReplicaSet that has not been
+        # removed yet must not fail a correct fix (observed live on 1 Dec: a healed OOM was reverted).
+        current = self.current_pod_hash(namespace, name, deployment)
         while True:
             pods = [p for p in self.serialize(self.core.list_namespaced_pod(namespace, label_selector=selector, _request_timeout=10))["items"]
-                    if not p["metadata"].get("deletionTimestamp") and p.get("status", {}).get("phase") == "Running"]
+                    if not p["metadata"].get("deletionTimestamp") and p.get("status", {}).get("phase") == "Running"
+                    and (current is None or (p["metadata"].get("labels") or {}).get("pod-template-hash") == current)]
             statuses = [s for p in pods for s in (p.get("status", {}).get("containerStatuses") or [])]
             running_images = sorted(c["image"] for p in pods for c in p["spec"]["containers"])
             checks["approved_images_running"] = bool(pods) and all(i in images for i in running_images)
@@ -349,8 +372,8 @@ def template_change(evidence):
 def already_healthy(k, run, evidence):
     from backend.services.kubernetes_service import healthy
 
-    if evidence.get("alert") in FUNCTIONAL_ALERTS:
-        return False  # wrong output can coexist with ready pods; never auto-clear a functional failure
+    if evidence.get("alert") in FUNCTIONAL_ALERTS | RESOURCE_ALERTS:
+        return False  # wrong output or CPU starvation coexist with ready pods; never auto-clear them
     pods = evidence["pods"]
     failing = any(p["waiting_reason"] or not p["ready"] for p in pods)
     try:
@@ -373,7 +396,7 @@ def evidence_log(evidence):
         verdict = ("answer matches" if business["matches"] else
                    "returned an unexpected answer" if business["status"] == 200 else "failed")
         lines.append(f"business check GET /{business['path']}: HTTP {business['status']}; expected /{business['expect']}/;"
-                     f" {verdict}: {business['body'][:200]}")
+                     f" {verdict}: {business['body'][:200]}" + (f" (error: {business['error']})" if business.get("error") else ""))
     metrics = evidence.get("metrics") or {}
     if metrics:
         lines.append("metrics (Prometheus): " + " ".join(f"{k}={v}" for k, v in metrics.items()))
@@ -391,6 +414,13 @@ def evidence_log(evidence):
         lines.append(f"--- logs of {item['pod']}{' (previous instance)' if item['previous'] else ''} ---")
         lines.extend(item["text"].splitlines()[-25:])
     return redact("\n".join(lines))[:30000]
+
+
+def cpu_m(value):
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)(m)?", str(value or ""))
+    if not match:
+        return None
+    return float(match.group(1)) if match.group(2) else float(match.group(1)) * 1000
 
 
 def memory_mi(value):
@@ -424,6 +454,22 @@ def plan_remediation(evidence, diagnosis):
             changes.append({"container": container["name"], "memory_limit": [f"{int(current)}Mi", f"{target}Mi"]})
         return {"kind": "increase_memory", "level": 2, "summary": "Raise the memory limit of " + ", ".join(
                     f"{c['container']} from {c['memory_limit'][0]} to {c['memory_limit'][1]}" for c in changes),
+                "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
+    throttled = evidence.get("alert") in RESOURCE_ALERTS or "cpu_throttled" in (diagnosis.get("signals") or {})
+    if throttled:
+        new, changes = copy.deepcopy(template), []
+        for container in new["spec"]["containers"]:
+            limits = container.setdefault("resources", {}).setdefault("limits", {})
+            current = cpu_m(limits.get("cpu"))
+            if current is None:
+                return None
+            target = min(int(current * 2), MAX_CPU_M)
+            if target <= current:
+                return None  # already at the ceiling: more CPU is not a bounded fix
+            limits["cpu"] = f"{target}m"
+            changes.append({"container": container["name"], "cpu_limit": [f"{int(current)}m", f"{target}m"]})
+        return {"kind": "increase_cpu", "level": 2, "summary": "Raise the CPU limit of " + ", ".join(
+                    f"{c['container']} from {c['cpu_limit'][0]} to {c['cpu_limit'][1]}" for c in changes),
                 "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
     # A functional probe failure (HTTP 503, or a wrong answer with HTTP 200) after a rollout is as much a
     # broken release as a crash loop: restore the previous revision.
@@ -603,7 +649,7 @@ def approve(db, run, content_hash, actor, cluster=None):
     run.status, run.approved_by, run.message = "approved", actor, "Approved; redeploying the validated template"
     db.commit()
     incident = db.get(Incident, run.incident_id) if run.incident_id else None
-    k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
+    applied = k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
     verification = {"passed": False, "checks": {"rollout_healthy": False}}
     if k.wait_healthy(run.namespace, run.deployment, 180):
         verification = k.verify(run.namespace, run.deployment, run.plan_json["template"], VERIFY_SECONDS)
@@ -616,10 +662,16 @@ def approve(db, run, content_hash, actor, cluster=None):
             # Only a verified outcome becomes trusted remediation knowledge.
             incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
     else:
-        k.replace_template(run.namespace, run.deployment, before)
         failed = sorted(name for name, ok in verification["checks"].items() if not ok)
         run.status = "redeploy_failed"
-        run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
+        if applied is not None and k.generation(run.namespace, run.deployment) != applied:
+            # Someone else changed the Deployment while it was verified: reverting would overwrite their
+            # change with the old (failing) template (observed live on 1 Dec). Leave it to them.
+            run.message = ("Post-deploy verification failed (" + ", ".join(failed) + "); the Deployment was changed by "
+                           "another actor meanwhile, so it was not reverted")
+        else:
+            k.replace_template(run.namespace, run.deployment, before)
+            run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
         if incident:
             incident_service.update(db, incident, deployment_status="rolled_back")
     OUTCOMES.labels(run.status).inc()

@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from tests.test_self_healing import evidence, pod, template
+from tests.test_self_healing import evidence, healing, pod, template  # noqa: F401 (healing is a fixture)
 
 
 def lab_evidence(mode_before="none", mode_after="wrong-output", business=None, metrics=None):
@@ -182,3 +182,121 @@ def test_model_summary_that_misses_a_measured_cause_is_flagged(monkeypatch):
     assert len(lines) > 1 and result["confidence"] == "probable"
     assert result["deterministic_findings"] == ["The application returns an incorrect business result while its containers are running"]
     assert "not cited by the model" in result["uncertainty"]
+
+
+def test_cpu_throttling_plans_a_bounded_cpu_increase_and_is_never_auto_cleared():
+    from backend.services import healing_service
+
+    item = lab_evidence(business=None, metrics={"cpu_throttled_ratio": 0.7})
+    item["alert"] = "NexoraHealingCPUThrottled"
+    plan = healing_service.plan_remediation(item, {"summary": "throttled", "signals": {}})
+    assert plan["kind"] == "increase_cpu" and plan["level"] == 2
+    assert plan["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"] == "400m"  # 200m x2
+    at_ceiling = copy.deepcopy(item)
+    at_ceiling["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"] = "1"
+    assert healing_service.plan_remediation(at_ceiling, {"summary": "x"}) is None, "1 CPU is the bounded ceiling"
+
+    class Ready:
+        def deployment(self, namespace, name):
+            raise AssertionError("pod state must not be consulted for a resource alert")
+
+    run = type("Run", (), {"namespace": "nexora-chaos", "deployment": "shop"})()
+    assert healing_service.already_healthy(Ready(), run, item) is False
+
+
+def test_a_business_check_timeout_is_named_as_a_timeout():
+    from backend.services.healing_service import evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    slow = {"path": "quote/2", "expect": "x", "status": None, "body": "", "matches": False, "error": "timed out"}
+    log = evidence_log(lab_evidence(mode_after="slow", business=slow))
+    assert "failed:  (error: timed out)" in log
+    assert "time limit" in deterministic_diagnosis(log)["summary"]
+
+
+def test_a_wrong_headline_is_not_confirmed_even_if_a_listed_cause_is_right(monkeypatch):
+    """Live 1 Dec: summary 'repeated restarts' for a wrong-output failure was graded confirmed."""
+    from backend.services import rag_service
+    from backend.services.healing_service import evidence_log
+
+    log = evidence_log(lab_evidence(business=WRONG))
+    monkeypatch.setattr(rag_service, "retrieve", lambda q: [])
+    draft = {"summary": "The chaos-shop pod is experiencing repeated restarts",
+             "possible_causes": ["The application returns a wrong business output"],
+             "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"}
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: draft)
+    result = rag_service.model_diagnosis(log)
+    assert result["confidence"] == "probable" and result["deterministic_findings"]
+    right = {**draft, "summary": "The application returns an incorrect business result (total 19, expected 20)"}
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: right)
+    assert rag_service.model_diagnosis(log)["confidence"] == "confirmed"
+
+
+class _Api:
+    """Kubernetes API double for Cluster.verify: dicts in, dicts out."""
+
+    def __init__(self, pods, replica_sets, deployment):
+        self.pods, self.replica_sets, self.deployment_doc = pods, replica_sets, deployment
+
+    def read_namespaced_deployment(self, name, namespace, **kwargs):
+        return self.deployment_doc
+
+    def list_namespaced_replica_set(self, namespace, **kwargs):
+        return {"items": self.replica_sets}
+
+    def list_namespaced_pod(self, namespace, **kwargs):
+        return {"items": self.pods}
+
+    def connect_get_namespaced_service_proxy_with_path(self, name, namespace, path, **kwargs):
+        body = b'{"status": "ok"}' if path == "health" else b'{"quantity":2,"total":20}'
+        return type("R", (), {"status": 200, "data": body})()
+
+
+def _pod(hash_, ready, waiting=""):
+    return {"metadata": {"name": f"shop-{hash_}-x", "labels": {"app": "shop", "pod-template-hash": hash_}},
+            "spec": {"containers": [{"image": "img@sha256:" + "a" * 64}]},
+            "status": {"phase": "Running", "containerStatuses": [{"ready": ready, "restartCount": 3 if waiting else 0,
+                                                                  "state": {"waiting": {"reason": waiting}} if waiting else {}}]}}
+
+
+def test_verification_judges_the_new_release_not_a_leftover_crashing_pod():
+    """Live 1 Dec: a correct OOM fix was reverted because the old ReplicaSet's crash-looping pod still ran."""
+    from backend.services.healing_service import Cluster
+
+    deployment = {"metadata": {"annotations": {"deployment.kubernetes.io/revision": "3",
+                                               "nexora.ai/functional-path": "quote/2",
+                                               "nexora.ai/functional-expect": '"total":\\s*20\\b'}},
+                  "spec": {"selector": {"matchLabels": {"app": "shop"}}}}
+    owner = [{"name": "shop"}]
+    replica_sets = [{"metadata": {"labels": {"pod-template-hash": "new"}, "ownerReferences": owner,
+                                  "annotations": {"deployment.kubernetes.io/revision": "3"}}},
+                    {"metadata": {"labels": {"pod-template-hash": "old"}, "ownerReferences": owner,
+                                  "annotations": {"deployment.kubernetes.io/revision": "2"}}}]
+    api = _Api([_pod("new", True), _pod("old", False, "CrashLoopBackOff")], replica_sets, deployment)
+    cluster = Cluster.__new__(Cluster)
+    cluster.apps, cluster.core, cluster.serialize = api, api, lambda value: value
+    template = {"spec": {"containers": [{"image": "img@sha256:" + "a" * 64}]}}
+    result = cluster.verify("nexora-chaos", "shop", template, seconds=0)
+    assert result["passed"] and result["checks"]["all_ready"] and result["checks"]["failure_cleared"]
+    api.pods = [_pod("new", False, "CrashLoopBackOff")]
+    assert not cluster.verify("nexora-chaos", "shop", template, seconds=0)["passed"], "the new release itself failing still fails"
+
+
+def test_a_failed_verification_never_overwrites_someone_elses_later_change(client, healing):  # noqa: F811
+    """Live 1 Dec: the revert restored the faulty pre-approval template over the operator's baseline."""
+    from tests.test_self_healing import AUTH, FakeCluster, evidence, pod, run_to_validation
+
+    class Contended(FakeCluster):
+        def replace_template(self, namespace, name, template):
+            super().replace_template(namespace, name, template)
+            return 5
+
+        def generation(self, namespace, name):
+            return 6  # changed by another actor after NEXORA applied its fix
+
+    cluster = Contended(evidence([pod(last_terminated_reason="OOMKilled")]), verification_passes=False)
+    db, run = run_to_validation(client, healing, cluster)
+    healing.Cluster = lambda: cluster
+    result = client.post(f"/api/healing/runs/{run.id}/approve", json={"content_hash": run.content_hash}, headers=AUTH).json()
+    assert result["status"] == "redeploy_failed" and "not reverted" in result["message"]
+    assert len(cluster.patches) == 1, "only NEXORA's own fix was applied; no revert over the other change"

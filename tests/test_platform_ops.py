@@ -110,10 +110,9 @@ def test_chaos_lab_is_isolated_and_self_healing_is_least_privileged():
     assert "--from-literal=token" not in deploy and "HEALING_WEBHOOK_TOKEN=" not in deploy
 
 
-def test_chaos_runner_always_restores_the_baseline():
+def test_chaos_runner_targets_only_the_lab():
     source = (ROOT / "scripts/chaos_lab.py").read_text()
-    assert "finally:\n                set_template(baseline)" in source
-    assert 'NAMESPACE, NAME = "nexora-chaos", "chaos-shop"' in source
+    assert 'NAMESPACE, NAME = "nexora-chaos", "chaos-shop"' in source  # behaviour: tests/test_chaos_lab.py
 
 
 def test_infrastructure_is_code_without_secret_values():

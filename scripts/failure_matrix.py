@@ -8,8 +8,10 @@ approving validated self-healing plans. Prints one JSON line per scenario and a 
 """
 import argparse
 from datetime import datetime, timedelta, timezone
+import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -17,6 +19,15 @@ import urllib.error
 import urllib.request
 
 CHAOS, SHOP = "nexora-chaos", "chaos-shop"
+LOCK = os.environ.get("NEXORA_CHAOS_LOCK", "/var/lock/nexora-chaos.lock")  # shared with chaos_lab.py
+
+
+class Interrupted(SystemExit):
+    """Raised from SIGTERM/SIGHUP so every scenario's `finally` (restore and cleanup) still runs."""
+
+
+def on_signal(signum, _frame):
+    raise Interrupted(128 + signum)
 
 
 def kubectl(*args, stdin=None, check=True, timeout=90):
@@ -48,9 +59,9 @@ def wait(predicate, timeout, every=5):
 
 def open_event(kind):
     for group in api("GET", "/api/operations/overview").get("incidents", []):
-        for signal in group["signals"]:
-            if signal["kind"] == kind:
-                return {**signal, "correlation_key": group["correlation_key"], "incident_id": group["incident_id"]}
+        for item in group["signals"]:
+            if item["kind"] == kind:
+                return {**item, "correlation_key": group["correlation_key"], "incident_id": group["incident_id"]}
     return None
 
 
@@ -190,10 +201,19 @@ def main():
     parser.add_argument("--scenarios", default=",".join(SCENARIOS))
     parser.add_argument("--approve", action="store_true")
     args = parser.parse_args()
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another chaos experiment holds " + LOCK + "; refusing to overlap")
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
     results = {}
     for name in args.scenarios.split(","):
         try:
             results[name] = SCENARIOS[name](args)
+        except Interrupted:
+            raise
         except Exception as exc:
             results[name] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
         print(json.dumps({"scenario": name, **results[name]}), flush=True)
