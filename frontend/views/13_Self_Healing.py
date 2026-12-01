@@ -2,6 +2,7 @@ import json
 
 import streamlit as st
 from client import setup, api, authorized, need_admin
+import status
 
 setup("Self-healing")
 st.caption(
@@ -22,8 +23,9 @@ runs = api("GET", "/api/healing/runs") or []
 if not runs:
     st.info("No self-healing runs yet. Inject a fault with scripts/chaos_lab.py or start a run manually.")
 for run in runs:
-    with st.expander(f"#{run['id']} · {run['namespace']}/{run['deployment']} · {run['status']} · {run['alert']}",
-                     expanded=run["status"] == "awaiting_approval"):
+    with st.expander(f"#{run['id']} · {run['namespace']}/{run['deployment']} · {status.label(run['status'])} · {run['alert']}",
+                     expanded=run["status"] == "awaiting_approval", icon=status.icon(run["status"])):
+        status.show(run["status"])
         st.text(run["message"])
         cols = st.columns(4)
         for col, (label, key) in zip(cols, [("Detected", "detected_at"), ("Diagnosed", "diagnosed_at"),

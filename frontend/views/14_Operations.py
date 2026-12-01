@@ -1,5 +1,6 @@
 import streamlit as st
 from client import setup, api, authorized, need_admin
+import status
 
 
 def duration(seconds):
@@ -45,7 +46,8 @@ for group in incidents:
             st.caption(f"Incident #{group['incident_id']}" + (f" · self-healing run #{group['healing_run_id']}"
                                                                if group.get("healing_run_id") else ""))
         for signal in group["signals"]:
-            st.text(f"[{signal['source']}] {signal['kind']} ({signal['status']}, x{signal['occurrences']}, "
+            status.show(signal["status"])
+            st.text(f"[{signal['source']}] {signal['kind']} (x{signal['occurrences']}, "
                     f"{signal['attempts']} recovery attempt(s)): {signal['summary']}")
             for attempt in signal.get("recovery_log", []):
                 st.caption(f"  L{attempt['level']} attempt {attempt['attempt']}: {attempt['outcome']} - {attempt['result']}")
@@ -67,8 +69,12 @@ if unattached:
 st.subheader("Heartbeats")
 beats = data.get("heartbeats", [])
 if beats:
-    st.dataframe([{"activity": b["name"], "status": b["status"], "seconds since": b["age_seconds"],
-                   "deadline (s)": b["deadline_seconds"], "overdue": b["age_seconds"] > b["deadline_seconds"]} for b in beats],
+    # An overdue heartbeat is degraded even if its last report was ok: silence is not success.
+    st.dataframe([{"activity": b["name"],
+                   "state": status.label("overdue" if b["status"] == "ok" and b["age_seconds"] > b["deadline_seconds"]
+                                         else b["status"]),
+                   "seconds since": b["age_seconds"], "deadline (s)": b["deadline_seconds"],
+                   "overdue": b["age_seconds"] > b["deadline_seconds"]} for b in beats],
                  hide_index=True)
 else:
     st.caption("No heartbeats recorded yet.")
