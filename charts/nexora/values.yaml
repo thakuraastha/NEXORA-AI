@@ -1,0 +1,34 @@
+# Production values. Rendered with the real image digest, this chart is equivalent to
+# kubernetes/platform/platform.yaml (tests/test_helm_chart.py compares them object by object).
+# Production is still deployed by deploy/gcp/deploy_on_vm.sh from platform.yaml; this chart is not
+# on that path yet.
+namespace:
+  name: nexora
+  # kubernetes/namespace.yaml owns the production namespace.
+  create: false
+image:
+  # The tested image is supplied at render time: --set image.repository=... --set image.digest=sha256:...
+  # The placeholder below never resolves, so an unset digest cannot pull an unreviewed image.
+  repository: registry.invalid/nexora/platform
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+appArmorProfile: nexora-workload
+backend:
+  # One SQLite writer on a ReadWriteOnce volume: the template refuses more than one replica.
+  replicas: 1
+  serviceAccount:
+    name: nexora-deployer
+    # kubernetes/rbac.yaml owns the production service account and its permissions.
+    create: false
+  storage: 8Gi
+  tmpSizeLimit: 1Gi
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {cpu: '2', memory: 2Gi}
+frontend:
+  replicas: 1
+  tmpSizeLimit: 256Mi
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: '1', memory: 512Mi}
+serviceMonitor:
+  enabled: true

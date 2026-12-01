@@ -1,0 +1,28 @@
+# Staging overrides, layered over values.yaml. Used by kubernetes/gitops/platform-chart-application.yaml,
+# whose Argo CD project admits only the nexora-staging namespace.
+# Prerequisites in nexora-staging before the first sync: Secret and ConfigMap "nexora-settings",
+# and image.repository/image.digest set to a tested image (the placeholder digest never pulls).
+namespace:
+  name: nexora-staging
+  create: true
+backend:
+  replicas: 1
+  serviceAccount:
+    name: nexora-staging-backend
+    # A bare service account with no RBAC: staging cannot act on the cluster.
+    create: true
+  storage: 2Gi
+  tmpSizeLimit: 512Mi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: '1', memory: 1Gi}
+frontend:
+  # Kept at one: staging exists to prove a revision, not to carry load.
+  replicas: 1
+  tmpSizeLimit: 128Mi
+  resources:
+    requests: {cpu: 25m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+serviceMonitor:
+  # Staging is not scraped into the production dashboards and alerts.
+  enabled: false

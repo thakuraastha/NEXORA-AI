@@ -1,0 +1,20 @@
+{{- if .Values.namespace.create }}
+{{- if eq .Values.namespace.name "nexora" }}
+{{- fail "the production namespace is owned by kubernetes/namespace.yaml; namespace.create must be false for nexora" }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ include "nexora.namespace" . }}
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+{{- end }}
+{{- if .Values.backend.serviceAccount.create }}
+---
+# No Role or RoleBinding: this account cannot call the Kubernetes API for anything.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.backend.serviceAccount.name }}
+  namespace: {{ include "nexora.namespace" . }}
+{{- end }}
