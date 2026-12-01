@@ -77,6 +77,17 @@ jobs:
           # No credentials and no backend: provider schemas only, pinned by the committed lock file.
           python scripts/ci/run.py --name terraform-validate --timeout 300 -- docker run --rm -e TF_DATA_DIR=/tmp/tf -v "$PWD/deploy:/deploy:ro" -w /deploy/terraform --entrypoint sh "$TF" -c 'terraform init -backend=false -lockfile=readonly -input=false >/dev/null && terraform validate'
         fi
+    - name: Helm chart lint and render (production and staging values)
+      run: |-
+        if [ -d charts/nexora ]; then
+          # Entrypoint is helm; offline and read-only. The rendered manifests are kept as evidence.
+          HELM="docker run --rm --network=none -v $PWD/charts:/charts:ro docker.io/alpine/helm:4.3.1@sha256:e3f8d5c462d75470fbb1fce79ad5c20063657096d1f98c0fcea869e2600e2e5e"
+          DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000001
+          python scripts/ci/run.py --name helm-lint --timeout 120 -- $HELM lint --strict /charts/nexora
+          python scripts/ci/run.py --name helm-lint-staging --timeout 120 -- $HELM lint --strict /charts/nexora -f /charts/nexora/values-staging.yaml
+          $HELM template nexora /charts/nexora --set image.digest=$DIGEST > .ci-evidence/helm-production.yaml
+          $HELM template nexora /charts/nexora -f /charts/nexora/values-staging.yaml --set image.digest=$DIGEST > .ci-evidence/helm-staging.yaml
+        fi
     - name: Select immutable image
       id: image
       env:

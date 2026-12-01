@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexora-frontend
+  namespace: {{ include "nexora.namespace" . }}
+spec:
+  replicas: {{ int .Values.frontend.replicas }}
+  selector:
+    matchLabels:
+      app: nexora-frontend
+  template:
+    metadata:
+      labels:
+        app: nexora-frontend
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: ui
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        image: {{ include "nexora.image" . }}
+        command: [streamlit, run, frontend/app.py, --server.address, '0.0.0.0', --server.port, '8501', --browser.gatherUsageStats, 'false']
+        env:
+        - name: BACKEND_URL
+          value: 'http://nexora-backend:8000'
+        - name: HOME
+          value: /tmp
+        ports:
+        - name: http
+          containerPort: 8501
+        resources:
+          {{- toYaml .Values.frontend.resources | nindent 10 }}
+        readinessProbe:
+          httpGet: {path: /_stcore/health, port: http}
+          periodSeconds: 5
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: {{ .Values.frontend.tmpSizeLimit }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexora-frontend
+  namespace: {{ include "nexora.namespace" . }}
+spec:
+  selector:
+    app: nexora-frontend
+  ports:
+  - name: http
+    port: 8501
+    targetPort: http

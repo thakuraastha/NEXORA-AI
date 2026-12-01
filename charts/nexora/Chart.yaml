@@ -1,0 +1,7 @@
+apiVersion: v2
+name: nexora
+description: NEXORA platform services (backend API, Streamlit frontend) as one Helm chart.
+type: application
+# Chart version; bump when templates change. appVersion is informational: the image is pinned by digest.
+version: 0.1.0
+appVersion: "platform"
