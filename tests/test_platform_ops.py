@@ -87,6 +87,10 @@ def test_chaos_lab_is_isolated_and_self_healing_is_least_privileged():
     healing = lab[("Role", "self-healing", "nexora-chaos")]["rules"]
     assert {"patch"} <= set(healing[0]["verbs"]) and "delete" not in healing[0]["verbs"]
     assert all("secrets" not in rule["resources"] for rule in healing)
+    # Post-recovery business checks and verified-release recording go through the Service proxy: without
+    # GET on services/proxy every functional check fails and no release is ever recorded as verified.
+    proxy = [rule for rule in healing if "services/proxy" in rule["resources"]]
+    assert proxy and all(rule["verbs"] == ["get"] for rule in proxy)
     validation = lab[("Role", "healing-validation", "nexora-validation")]["rules"]
     assert "patch" not in validation[0]["verbs"] and "secrets" not in validation[1]["resources"]
     # Routing is global (every alert, severity-routed, with recovery notices), not per namespace.
