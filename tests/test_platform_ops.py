@@ -128,8 +128,17 @@ def test_infrastructure_is_code_without_secret_values():
                      "google_cloudbuild_trigger", "google_service_account", "google_secret_manager_secret"]:
         assert f'resource "{resource}"' in code, resource
     imports = (terraform / "imports.tf").read_text()
+    # Everything that existed before Terraform is adopted by import; only the read-only CI plan identity
+    # is created by Terraform itself (it did not exist before).
+    created_by_terraform = {
+        "google_iam_workload_identity_pool.github", "google_iam_workload_identity_pool_provider.github",
+        "google_service_account.tf_plan", "google_service_account_iam_member.tf_plan_federation",
+        "google_project_iam_member.tf_plan", "google_storage_bucket_iam_member.tf_plan_state",
+        "google_billing_account_iam_member.tf_plan_budget_reader"}
     for name in re.findall(r'resource "(google_[a-z0-9_]+)" "([a-z_]+)"', code):
-        assert ".".join(name) in imports, f"{'.'.join(name)} is not adopted from the live project"
+        if ".".join(name) not in created_by_terraform:
+            assert ".".join(name) in imports, f"{'.'.join(name)} is not adopted from the live project"
+    assert not [n for n in created_by_terraform if n in imports]
     assert 'backend "gcs"' in code and "public_access_prevention    = \"enforced\"" in code
     ignored = (ROOT / ".gitignore").read_text()
     assert "deploy/terraform/terraform.tfvars" in ignored and "deploy/terraform/*.tfstate*" in ignored
