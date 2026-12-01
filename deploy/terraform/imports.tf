@@ -7,7 +7,8 @@ locals {
 }
 
 import {
-  for_each = toset(local.apis)
+  # Adopt only APIs that were enabled before Terraform; the ones added later are enabled by Terraform.
+  for_each = setsubtract(toset(local.apis), ["sts.googleapis.com"])
   to       = google_project_service.apis[each.value]
   id       = "${local.p}/${each.value}"
 }
