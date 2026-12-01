@@ -1,5 +1,6 @@
 import streamlit as st
 from client import setup, api, authorized, need_admin
+import status
 
 setup("Incident memory")
 st.caption(
@@ -19,11 +20,11 @@ for row in rows:
     title = f"#{row['incident_id']} · {row['summary'][:90]}"
     if "relevance" in row:
         title += f" · similarity {row['relevance']:.2f}"
-    with st.expander(title):
-        cols = st.columns(3)
-        cols[0].metric("Outcome", row["outcome"].split(":")[0])
-        cols[1].metric("Occurrences", row["occurrences"])
-        cols[2].metric("Source", row["source"])
+    with st.expander(title, icon=status.icon(row["outcome"])):
+        status.show(row["outcome"])
+        cols = st.columns(2)
+        cols[0].metric("Occurrences", row["occurrences"])
+        cols[1].metric("Source", row["source"])
         st.markdown("**Root cause**")
         st.text(row["root_cause"] or "Not recorded")
         if row["fix"]:

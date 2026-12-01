@@ -887,3 +887,125 @@ def test_developer_assistant_keeps_inference_locked_in_browsing_mode(ui):
     field(view, "Workspace token").input("test-secret").run()
     assert not view.chat_input[0].disabled
     clean(view)
+
+
+def mock_get(monkeypatch, ui, responses):
+    """Serve extra GET payloads in front of the UI test backend; everything else passes through."""
+    def request(method, url, **kwargs):
+        path = urlsplit(url).path
+        if method == "GET" and path in responses:
+            ui.calls.append((method, path, copy.deepcopy(kwargs)))
+            return httpx.Response(200, json=responses[path], request=httpx.Request(method, url))
+        return ui.request(method, url, **kwargs)
+
+    monkeypatch.setattr(httpx, "request", request)
+
+
+def badges(view):
+    return [item.value for item in view.markdown if "-badge[" in item.value]
+
+
+def healing_run(identifier, state):
+    return {"id": identifier, "namespace": "nexora-chaos", "deployment": "chaos-shop", "status": state,
+            "alert": "KubePodCrashLooping", "message": "Recorded message", "detected_at": "2026-12-01T10:00:00",
+            "diagnosed_at": None, "validated_at": None, "resolved_at": None, "plan": None, "validation": None,
+            "content_hash": "h"}
+
+
+def test_self_healing_runs_show_canonical_badges_and_remediation(ui, monkeypatch):
+    runs = [healing_run(1, "redeploy_failed"), healing_run(2, "healed"), healing_run(3, "needs_human"),
+            healing_run(4, "brand_new_state")]
+    mock_get(monkeypatch, ui, {"/api/healing/runs": runs, **{f"/api/healing/runs/{r['id']}": {} for r in runs}})
+    view = page("13_Self_Healing.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    labels = [item.label for item in view.expander]
+    assert any("Failed (redeploy_failed)" in label for label in labels)
+    assert any("Recovered (healed)" in label for label in labels)
+    assert any("Unknown (brand_new_state)" in label for label in labels)
+    shown = badges(view)
+    assert ":red-badge[:material/error: Failed] `redeploy_failed`" in shown
+    assert ":orange-badge[:material/block: Blocked] `needs_human`" in shown
+    assert ":gray-badge[:material/help: Unknown] `brand_new_state`" in shown
+    assert not any("green-badge" in value for value in shown)
+    captions = [item.value for item in view.caption]
+    assert any("Post-deploy verification failed" in text for text in captions)
+    assert any("does not recognise" in text for text in captions)
+
+
+def test_pipelines_and_releases_use_the_shared_status_badges(ui):
+    ui.runs = [{**ui.runs[0], "conclusion": "failure"},
+               {**ui.runs[0], "run_id": 43, "status": "in_progress", "conclusion": None}]
+    view = page("16_Pipelines.py")
+    clean(view)
+    labels = [item.label for item in view.expander]
+    assert any(label.endswith("· Failed (failure)") for label in labels)
+    assert any(label.endswith("· Running (in_progress)") for label in labels)
+    assert ":red-badge[:material/error: Failed] `failure`" in badges(view)
+    view = page("4_CI_CD.py")
+    button(view, "Load / refresh project release evidence").click().run()
+    clean(view)
+    assert any(item.label.endswith("· Failed (failure)") for item in view.expander)
+
+
+def test_incident_outcomes_are_canonical_states(ui, monkeypatch):
+    rows = [{"incident_id": n, "summary": "Crash loop", "outcome": outcome, "occurrences": 1, "source": "self-healing",
+             "root_cause": "Bad image", "fix": "", "fix_file": "", "resolution": "", "seen_at": ""}
+            for n, outcome in enumerate(["resolved: validated fix deployed", "fix deployed then rolled back",
+                                         "unresolved"], 1)]
+    mock_get(monkeypatch, ui, {"/api/incidents": rows})
+    view = page("12_Incident_Memory.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    shown = badges(view)
+    assert any(value.startswith(":violet-badge[:material/healing: Recovered]") for value in shown)
+    assert any(value.startswith(":red-badge[:material/error: Failed]") for value in shown)
+    assert any(value.startswith(":yellow-badge[:material/warning: Degraded]") for value in shown)
+
+
+def test_watchdog_signals_and_overdue_heartbeats_are_not_shown_as_healthy(ui, monkeypatch):
+    overview = {"reliability": {}, "incidents": [{"correlation_key": "chaos/chaos-shop", "severity": "critical",
+                                                  "signals": [{"source": "watchdog", "kind": "crashloop",
+                                                               "status": "escalated", "occurrences": 3,
+                                                               "attempts": 3, "summary": "Crash loop",
+                                                               "recovery_log": []}]}],
+                "heartbeats": [{"name": "backup", "status": "ok", "age_seconds": 9000, "deadline_seconds": 600}]}
+    mock_get(monkeypatch, ui, {"/api/operations/overview": overview, "/api/selftest": {}})
+    view = page("14_Operations.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    assert ":orange-badge[:material/block: Blocked] `escalated`" in badges(view)
+    assert view.dataframe[-1].value["state"].tolist() == ["Degraded (overdue)"]
+
+
+def test_rollouts_show_controller_phase_and_integration_state(ui, monkeypatch):
+    item = {"kind": "Rollout", "name": "nexora-canary", "namespace": "nexora-delivery",
+            "status": {"phase": "Degraded", "message": "ProgressDeadlineExceeded"}}
+    mock_get(monkeypatch, ui, {"/api/studio/integrations/rollouts": {"status": "Connected", "items": [item],
+                                                                      "detail": "Read-only observation."}})
+    view = page("18_Rollouts.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    shown = badges(view)
+    assert ":green-badge[:material/check_circle: Successful] `Connected` integration" in shown
+    assert ":yellow-badge[:material/warning: Degraded] controller phase" in shown
+    assert "nexora-canary · Degraded" in [e.label for e in view.main.expander]
+
+
+def test_chaos_and_benchmarks_show_not_measured_instead_of_numbers(ui, monkeypatch):
+    mock_get(monkeypatch, ui, {
+        "/api/healing/runs": [healing_run(7, "cleared")],
+        "/api/operations/overview": {"reliability": {"window_days": 7, "healing_runs": 0, "healed": 0,
+                                                     "healing_success_rate": None, "healing_mttr_seconds": None}},
+    })
+    view = page("24_Chaos.py")
+    field(view, "Workspace token").input("test-secret").run()
+    clean(view)
+    assert view.dataframe[0].value["state"].tolist() == ["Recovered (cleared)"]
+    assert [m.value for m in view.metric][1:] == ["not measured yet", "not measured yet"]
+    assert any("Not measured yet" in item.value for item in view.caption)
+    view = page("26_Benchmarks.py")
+    clean(view)
+    assert any(item.value.startswith("Not measured yet") for item in view.info)
+    assert badges(view) == [":gray-badge[:material/schedule: Pending] `not_run` ablation experiment"]
+    assert not view.dataframe

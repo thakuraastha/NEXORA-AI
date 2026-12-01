@@ -1,13 +1,15 @@
 import re
 import streamlit as st
 from client import setup, api, snapshot, snapshot_note, authorized, need_admin
+import status
 
 setup("Recovery and rollback history")
 refresh = st.button("Refresh rollback history")
 record = snapshot("rollback.history", "/api/rollback-history", refresh)
 snapshot_note(record)
 if record["value"]:
-    st.dataframe(record["value"], width="stretch", hide_index=True)
+    st.dataframe([{"state": status.label(row.get("status")), **row} for row in record["value"]], width="stretch",
+                 hide_index=True)
 elif record["value"] == []:
     st.info("No rollback attempts recorded.")
 name = st.text_input("Deployment name", "nexora-app", key="rollback.name", max_chars=63)

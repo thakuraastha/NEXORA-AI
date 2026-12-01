@@ -1,6 +1,7 @@
 """Compact evidence workspaces backed by existing APIs; no simulated operations."""
 import streamlit as st
 from client import setup, api, authorized, project_flow, cached_get
+import status
 
 
 def operator():
@@ -27,7 +28,9 @@ def pipelines():
     if not rows:
         st.info("No workflow runs returned.")
     for row in rows[:20]:
-        with st.expander(f"{row['workflow']} · {row['run_id']} · {row.get('conclusion') or row['status']}"):
+        state = row.get('conclusion') or row['status']
+        with st.expander(f"{row['workflow']} · {row['run_id']} · {status.label(state)}", icon=status.icon(state)):
+            status.show(state)
             st.caption(f"Commit {row['commit_sha']} · branch {row.get('branch', 'Unavailable')}")
             st.link_button("Open workflow, logs and artifacts", row['url'])
             if st.button("Load job evidence", key=f"pipeline.jobs.{row['run_id']}"):
@@ -64,7 +67,7 @@ def security(vulnerabilities=False):
     rows = cached_get("security.runs", "/api/pipelines")
     if rows:
         by_id = {r['run_id']: r for r in rows[:30]}
-        rid = st.selectbox("Workflow run", list(by_id), format_func=lambda r: f"{r} · {by_id[r].get('conclusion') or by_id[r]['status']}")
+        rid = st.selectbox("Workflow run", list(by_id), format_func=lambda r: f"{r} · {status.label(by_id[r].get('conclusion') or by_id[r]['status'])}")
         st.link_button("Open actual Gitleaks, Bandit and Trivy results / artifacts", by_id[rid]['url'])
         if st.button("Retrieve security job results"):
             st.session_state['security.jobs'] = {'run': rid, 'data': api("GET", f"/api/pipelines/{rid}")}
@@ -105,11 +108,16 @@ def integrations(name, title):
         return
     value = evidence('/api/studio/integrations/' + name, 'integration.' + name)
     if value:
-        st.metric("Integration", value['status'])
+        status.show(value['status'], "integration")
         st.caption(value.get('detail', ''))
         if value.get('items'):
             for item in value['items']:
-                with st.expander(item['name'], expanded=True):
+                phase = (item.get('status') or {}).get('phase')
+                title = item['name'] + (" · " + status.label(phase) if name == 'rollouts' else "")
+                with st.expander(title, expanded=True):
+                    if name == 'rollouts':
+                        status.show(phase, "controller phase")
+                        st.caption((item.get('status') or {}).get('message') or "No controller message recorded.")
                     st.json(item)
         else:
             st.info("No live resources were returned." if value['status'] == 'Connected' else value.get('detail', 'Unavailable'))
@@ -219,7 +227,13 @@ def benchmarks():
             import json
             st.download_button('Download observed results', json.dumps(data, indent=2), file_name='nexora-observed-results.json', mime='application/json')
         else:
-            st.info(data.get('detail', 'No observed run recorded.'))
+            status.show(data.get('status'), "ablation experiment")
+            st.info('Not measured yet: ' + data.get('detail', 'No observed run recorded.') + '. An operator produces this '
+                    'evidence by running scripts/run_ablations.py against the dedicated nexora-ablation namespace; '
+                    'no table is shown until that run has completed.')
+    st.caption('Model coding benchmarks (scripts/benchmark_models.py) and controller rollout trials '
+               '(scripts/measure_rollout_trials.py) are recorded only as local files; no API serves them, so they are '
+               'not shown here rather than shown as estimates.')
     st.caption('No draft or estimated research values are presented as measured outcomes. Recovery timings from live operational events remain in Watchdog.')
     st.page_link('views/14_Operations.py', label='Inspect observed MTTD and MTTR')
 
@@ -266,8 +280,21 @@ def chaos():
     if operator():
         data = evidence('/api/healing/runs', 'chaos.runs', 'Retrieve lab recovery runs')
         if data is not None:
-            st.dataframe([{k: r.get(k) for k in ('id', 'namespace', 'deployment', 'status', 'detected_at', 'resolved_at')} for r in data], hide_index=True)
+            st.dataframe([{'id': r.get('id'), 'state': status.label(r.get('status')),
+                           **{k: r.get(k) for k in ('namespace', 'deployment', 'detected_at', 'resolved_at')}} for r in data], hide_index=True)
             if not data:
                 st.info('No lab recovery runs returned.')
+        overview = cached_get('chaos.reliability', '/api/operations/overview')
+        figures = (overview or {}).get('reliability') or {}
+        if overview is not None:
+            st.subheader(f"Recovery outcomes ({figures.get('window_days', 7)} days, recorded)")
+            mttr, rate = figures.get('healing_mttr_seconds'), figures.get('healing_success_rate')
+            cols = st.columns(3)
+            cols[0].metric('Self-healing runs', figures.get('healing_runs', 0))
+            cols[1].metric('Healed', 'not measured yet' if rate is None else f"{figures.get('healed', 0)} ({rate:.0%})")
+            cols[2].metric('Detection to verified heal', 'not measured yet' if mttr is None else f"{mttr} s")
+            if rate is None or mttr is None:
+                st.caption('Not measured yet: these figures appear once a lab fault is injected with scripts/chaos_lab.py '
+                           'and a self-healing run reaches a verified heal in this window. Nothing is estimated.')
         st.caption('Fault injection remains an explicit operator CLI action using scripts/chaos_lab.py. No unrestricted fault-injection API is exposed.')
         st.page_link('views/13_Self_Healing.py', label='Review exact remediation, validation and approval')

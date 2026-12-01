@@ -1,5 +1,6 @@
 import streamlit as st
 from client import setup, api, snapshot, snapshot_note, authorized, need_admin, project_flow
+import status
 
 STAGE_LABELS = {"review": "Review", "ci": "CI", "release": "Release", "monitoring": "Monitoring"}
 
@@ -107,7 +108,9 @@ if deliveries:
         st.dataframe(deliveries, width="stretch", hide_index=True)
 for delivery in deliveries:
     if delivery.get("local_status"):
-        with st.expander(f"Release {delivery['delivery_id']} · {delivery.get('stage', delivery['local_status'])}"):
+        stage = delivery.get("stage", delivery["local_status"])
+        with st.expander(f"Release {delivery['delivery_id']} · {status.label(stage)}", icon=status.icon(stage)):
+            status.show(stage)
             st.write("CI passed → awaiting approval → deploying → " + delivery.get("stage", delivery["local_status"]))
             st.code(delivery["image"], language="text")
             if delivery.get("result"):
@@ -142,7 +145,9 @@ if any(run["workflow"] == "NEXORA CD" and run.get("conclusion") == "failure" for
     )
 for run in runs or []:
     run_id = run["run_id"]
-    with st.expander(f"{run['workflow']} · {run_id} · {run['conclusion'] or run['status']}"):
+    state = run["conclusion"] or run["status"]
+    with st.expander(f"{run['workflow']} · {run_id} · {status.label(state)}", icon=status.icon(state)):
+        status.show(state)
         st.json(run)
         st.link_button("Open GitHub Actions", run["url"])
         if st.button("Read actual job results", key=f"ci.jobs.{run_id}"):
