@@ -28,7 +28,7 @@ from prometheus_client import Counter
 from backend.core.config import settings
 from backend.core.security import redact
 from backend.models.tables import HealingRun, Incident
-from backend.services import incident_service
+from backend.services import incident_service, research
 from backend.services.rag_service import diagnose
 
 OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
@@ -96,7 +96,8 @@ class Cluster:
                         return owner.name
         return None
 
-    def evidence(self, namespace, name):
+    def evidence(self, namespace, name, metrics=True, business_check=True):
+        """metrics / business_check False (research baselines C and D): those sources are not even queried."""
         deployment = self.deployment(namespace, name)
         selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
         pods, logs = [], []
@@ -132,8 +133,9 @@ class Cluster:
         return {"namespace": namespace, "deployment": name, "template": deployment["spec"]["template"],
                 "verified_revision": int(verified) if verified and verified.isdigit() else None,
                 "replicas": deployment["spec"].get("replicas", 1), "pods": pods, "events": events, "logs": logs,
-                "revisions": revisions[-4:], "business_check": self.business_check(namespace, name, deployment),
-                "metrics": prometheus_evidence(namespace, name)}
+                "revisions": revisions[-4:],
+                "business_check": self.business_check(namespace, name, deployment) if business_check else None,
+                "metrics": prometheus_evidence(namespace, name) if metrics else {}}
 
     def business_check(self, namespace, name, deployment):
         """The workload's declared business request and whether it returned the declared answer; None when
@@ -647,11 +649,27 @@ def _process(run_id, factory=None, cluster=None):
 
     with (factory or SessionLocal)() as db:
         run = db.get(HealingRun, run_id)
+        # Read per run, never cached: the operator switches baselines between experiments without a redeploy.
+        baseline = research.current(db)
+        features = research.profile(baseline)
+        run.evidence_json = {"research_baseline": baseline}
+        if not features["self_healing"]:
+            # Baseline B (conventional automation): NEXORA neither diagnoses nor changes anything; only
+            # Kubernetes' own mechanisms can recover the workload.
+            run.status, run.resolved_at = "skipped_baseline", now()
+            run.message = "Research baseline B: self-healing disabled; no diagnosis, no change (Kubernetes only)"
+            OUTCOMES.labels("skipped_baseline").inc()
+            db.commit()
+            return
         try:
             k = cluster or Cluster()
             run.status, run.message = "diagnosing", "Collecting pod status, events and logs"
             db.commit()
-            evidence = k.evidence(run.namespace, run.deployment)
+            if features["metrics"] and features["business_check"]:
+                evidence = k.evidence(run.namespace, run.deployment)
+            else:
+                evidence = k.evidence(run.namespace, run.deployment, metrics=features["metrics"],
+                                      business_check=features["business_check"])
             evidence["alert"] = run.alert
             if already_healthy(k, run, evidence):
                 # The failure cleared before evidence was collected (e.g. a late alert for a replaced
@@ -662,12 +680,15 @@ def _process(run_id, factory=None, cluster=None):
                 db.commit()
                 return
             log = evidence_log(evidence)
-            _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
+            diagnose_fn = diagnose if baseline == "E" else (lambda text, past: diagnose(text, past, baseline=baseline))
+            _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose_fn, source="self-healing",
+                                                                           recall=features["memory"])
             run.incident_id, run.diagnosed_at = incident.id, now()
             incident_service.enrich(db, incident, **incident_record(run, evidence, diagnosis))
             link_events(db, run, incident)
             run.evidence_json = {k: v for k, v in evidence.items() if k != "revisions"} | {
-                "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis}
+                "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis,
+                "research_baseline": baseline}
             plan = plan_remediation(evidence, diagnosis)
             if plan is None:
                 run.status = "needs_human"
@@ -760,6 +781,7 @@ def view(run, detail=False):
             "alert": run.alert, "status": run.status, "message": run.message, "incident_id": run.incident_id,
             "plan": {k: v for k, v in (run.plan_json or {}).items() if k != "template"},
             "validation": run.validation_json, "content_hash": run.content_hash, "approved_by": run.approved_by,
+            "research_baseline": (run.evidence_json or {}).get("research_baseline"),
             **{f: getattr(run, f).isoformat() if getattr(run, f) else None
                for f in ["detected_at", "diagnosed_at", "validated_at", "resolved_at"]}}
     if detail:

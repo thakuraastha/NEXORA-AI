@@ -171,6 +171,16 @@ class Heartbeat(Base):
     last_seen: Mapped[datetime] = mapped_column(default=now)
 
 
+
+class PlatformSetting(Base):
+    """An operator-set runtime setting that must survive a backend restart (e.g. the research baseline)."""
+
+    __tablename__ = "platform_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(200))
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
 class VulnerabilityScan(Base):
     """Summary of one image vulnerability scan (counts by severity and the top finding IDs).
 

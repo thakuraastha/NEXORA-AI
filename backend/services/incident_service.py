@@ -226,8 +226,10 @@ def similar(db, signal, k=3, exclude=None, where=None):
     return found[:k]
 
 
-def diagnose_with_memory(db, log, diagnose_fn, project_id=None, source="diagnosis", call=lambda fn: fn()):
+def diagnose_with_memory(db, log, diagnose_fn, project_id=None, source="diagnosis", call=lambda fn: fn(), recall=True):
     """Diagnose a failure with recall of similar past incidents, then remember it.
+
+    recall=False (research baseline C) skips the memory lookup entirely: nothing is recalled.
 
     Returns (diagnosis row, incident, diagnosis). call wraps the AI invocation (the API maps
     model/retrieval outages to 503 through it).
@@ -237,7 +239,7 @@ def diagnose_with_memory(db, log, diagnose_fn, project_id=None, source="diagnosi
     from backend.services.rag_service import retrieval_query
 
     signal = retrieval_query(redact(log))
-    past = similar(db, signal)
+    past = similar(db, signal) if recall else []
     result = call(lambda: diagnose_fn(log, past))
     row = Diagnosis(project_id=project_id, error_summary=result["summary"], evidence_json=result)
     db.add(row)

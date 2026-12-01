@@ -23,7 +23,7 @@ def admin(request: Request, authorization: str = Header(default="")):
     actor, role = identity(authorization)
     required = (
         "operator"
-        if any(part in request.url.path for part in ["/deployments/", "/deliveries/", "/backups", "/audit", "/healing/"])
+        if any(part in request.url.path for part in ["/deployments/", "/deliveries/", "/backups", "/audit", "/healing/", "/research/"])
         else "developer"
     )
     if {"viewer": 0, "developer": 1, "operator": 2}.get(role, -1) < {"developer": 1, "operator": 2}[required]:

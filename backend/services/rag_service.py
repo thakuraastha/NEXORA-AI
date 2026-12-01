@@ -151,10 +151,13 @@ SIGNATURES = [
 ]
 
 
-def signals(lines):
-    """Deterministic signatures present in the log, with the first matching line for each."""
+def signals(lines, exclude=()):
+    """Deterministic signatures present in the log, with the first matching line for each.
+    exclude: signature names a research baseline (C, D) predates; they are never reported."""
     found = {}
     for name, pattern, *_ in SIGNATURES:
+        if name in exclude:
+            continue
         for line in lines:
             if re.search(pattern, line, re.I):
                 found[name] = line.strip()[:300]
@@ -184,11 +187,11 @@ def grade(result, found, engine):
     return "insufficient_evidence"
 
 
-def deterministic_diagnosis(log, reason=""):
+def deterministic_diagnosis(log, reason="", exclude=()):
     """Rule-based diagnosis from the evidence alone; used whenever the model or retrieval is unavailable."""
     clean = redact(log)
     lines = clean.splitlines()
-    found = signals(lines)
+    found = signals(lines, exclude)
     by_name = {name: (summary, action) for name, _, summary, action, _ in SIGNATURES}
     ordered = [n for n, *_ in SIGNATURES if n in found]
     if ordered:
@@ -209,26 +212,43 @@ def deterministic_diagnosis(log, reason=""):
             "references": [], "redacted_log": clean}
 
 
-def diagnose(log, past_incidents=()):
-    """Model diagnosis grounded in runbooks and incident memory; deterministic when either is down."""
+def baseline_features(baseline):
+    from backend.services import research
+
+    features = research.profile(baseline)
+    exclude = () if features["later_signatures"] else research.LATER_SIGNATURES
+    return features, exclude
+
+
+def diagnose(log, past_incidents=(), baseline="E"):
+    """Model diagnosis grounded in runbooks and incident memory; deterministic when either is down.
+    baseline: the research configuration (services.research); E is the complete NEXORA."""
+    features, exclude = baseline_features(baseline)
+    if not features["memory"]:
+        past_incidents = ()
     try:
-        return model_diagnosis(log, past_incidents)
+        return model_diagnosis(log, past_incidents, baseline)
     except Exception as exc:  # model, circuit, retrieval or schema failure: never leave the operator blind
         import logging
 
         logging.getLogger("nexora.rag").warning("Model diagnosis unavailable, using deterministic rules: %s", type(exc).__name__)
-        result = deterministic_diagnosis(log, reason=f"model diagnosis unavailable: {type(exc).__name__}")
-        return {**result, "similar_incidents": list(past_incidents)}
+        result = deterministic_diagnosis(log, reason=f"model diagnosis unavailable: {type(exc).__name__}", exclude=exclude)
+        return {**result, "similar_incidents": list(past_incidents), "research_baseline": baseline}
 
 
-def model_diagnosis(log, past_incidents=()):
+def model_diagnosis(log, past_incidents=(), baseline="E"):
     """past_incidents: similar earlier failures from incident memory, with their verified outcomes."""
     from backend.core.telemetry import operation
 
+    features, exclude = baseline_features(baseline)
+    if not features["memory"]:
+        past_incidents = ()  # C: no incident memory reaches the model
     clean = redact(log)
     lines = clean.splitlines()
-    with operation("rag_retrieval"):
-        docs = retrieve(retrieval_query(clean))
+    docs = []
+    if features["runbooks"]:
+        with operation("rag_retrieval"):
+            docs = retrieve(retrieval_query(clean))
     references = [{"source": d.metadata["source"], "excerpt": d.page_content} for d in docs]
     schema = DiagnosisDraft.model_json_schema()
     schema["properties"]["evidence_line_numbers"]["items"] = {"type": "integer", "minimum": 1, "maximum": len(lines)}
@@ -264,10 +284,12 @@ def model_diagnosis(log, past_incidents=()):
         raise ValueError("Diagnosis referenced a nonexistent log line")
     evidence = [lines[i - 1] for i in dict.fromkeys(indices)]
     result = DiagnosisResult.model_validate({**draft, "evidence": evidence}).model_dump()
-    found = signals(lines)
+    found = signals(lines, exclude)
     confidence = grade(result, found, "model")
     by_name = {name: summary for name, _, summary, _, is_specific in SIGNATURES if is_specific}
     missed = [by_name[n] for n, *_ in SIGNATURES if n in found and n in by_name] if confidence != "confirmed" else []
+    if not features["measured_headline"]:
+        missed = []  # C, D: the model's headline stands, as before the measured-cause override existed
     headline_source = "model"
     if missed:
         # A specific cause the platform measured outranks a model headline that does not name it (live 1 Dec:
@@ -281,4 +303,4 @@ def model_diagnosis(log, past_incidents=()):
         confidence = grade(result, found, "model")
     return {**result, "engine": "model", "headline_source": headline_source, "signals": found,
             "confidence": confidence, "deterministic_findings": missed, "references": references,
-            "similar_incidents": list(past_incidents), "redacted_log": clean}
+            "similar_incidents": list(past_incidents), "redacted_log": clean, "research_baseline": baseline}
