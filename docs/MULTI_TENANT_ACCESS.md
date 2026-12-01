@@ -75,6 +75,14 @@ the API stays internal and is used through Studio, as before.
 device flow bound to its user and never using a client secret, migration of an existing database, and the
 published API surface. Removing the data-layer filter or the GitHub guard makes the corresponding tests fail.
 
+## Live verification (1 Dec, build `ac588de2`)
+
+Over the public URL with the CLI: owner sign-in on a laptop profile, developer self-registration (own workspace,
+admin), token create / list / revoke, GitHub device flow start, sign-out revoking the token (then 401). Inside the
+VM with both tokens: projects isolated in both directions (404 by id), platform routes 403 for the developer,
+anonymous callers see no projects. Not verified live: completing a GitHub device authorization (needs a person
+to approve on github.com) and the browser Account page with real users.
+
 ## Phase 2 (not done yet)
 
 - A namespace per workspace with RBAC, service account, ResourceQuota, LimitRange, NetworkPolicy, secrets,
