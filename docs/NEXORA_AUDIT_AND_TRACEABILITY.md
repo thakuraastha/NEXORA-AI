@@ -29,7 +29,7 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
-| Implemented but failing | Prometheus metrics in self-healing evidence: every query was rejected by Prometheus (HTTP 400, invalid escape in the pod pattern), found in all 18 chaos experiments; fix in PR #23. Stalled-generation watchdog (live). The canary script does not record traffic weights. (The leftover-pod verification bug and the revert overwrite, both found on 1 Dec, are fixed in PR #19 and did not recur in 18 live experiments.) |
+| Implemented but failing | The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23); leftover-pod verification and revert overwrite (PR #19). Fixed in PR #24, not yet verified live: slow responses never diagnosed, two incidents per self-healed failure |
 | Missing | SBOM; staging environment; blue-green; placeholder-output detection; distinct probe-failure and drift chaos faults; Baselines A–D (only complete NEXORA has repeated trials) |
 | Redundant or conflicting | `kubernetes/platform/cloudbuild.yaml` (unreferenced, unpinned); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
@@ -41,7 +41,7 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 |---|---|---|---|---|
 | G1 | Self-healing could not verify a recovered app (RBAC) | Correct rollbacks were reported as failed | **Done**: PR #13 merged and deployed; HTTP 503 and wrong output now heal live | — |
 | G2 | Cached images never removed on the node (55 GB) | Disk grew 7 GB in a day | **Done**: PR #13; the deploy removed 12 unreferenced images, and disk fell from 63,731 to 55,558 MiB | — |
-| G3 | Healing evidence had no metrics, business-check answer or change history | Evidence-grounded RCA | Business check and change history **done** (PR #15, live). Metrics **failed live**: every query returned HTTP 400; fix in PR #23. Stricter confirmed grade merged (PR #19) | Merge #23 |
+| G3 | Healing evidence had no metrics, business-check answer or change history | Evidence-grounded RCA | **Done**: business check and change history (PR #15); metrics (PR #23, verified live 1 Dec 11:10: 5 of 5 values in 4 of 4 runs). Stricter confirmed grade (PR #19). Slow-response signature in PR #24 | Merge #24 |
 | G4 | Incident record lacked the spec 11 fields, retention and metadata filtering | Spec 11 field list | **Done**: PR #20 merged and deployed; 17 of 17 self-healing records in the chaos run carry category, severity, commit or digest, recovery time and lessons | — |
 | G5 | No SBOM; exceptions have no expiry; thresholds hardcoded; Policies page broken; security dashboard has no CVE data | Spec 7 | Trivy CycloneDX SBOM in Cloud Build and CI, `expired_at` enforced in CI, one threshold file, CRD fix, dashboard from stored scan results | Merge |
 | G6 | Chaos lab: no report file, no SIGTERM cleanup, no overlap lock, missing CPU / env / latency / probe / drift faults | Spec 12 protocol and safety | **Done** except probe and drift faults: PR #19 merged; 6 fault types × 3 rounds ran live with a JSON report | Probe and drift faults: merge |
@@ -88,6 +88,10 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | 1 Dec 09:30 | Incident records from that run | 23 new records: 17 from self-healing, each with category, severity, commit or digest, recovery time and lessons; 5 from Alertmanager and 1 from the diagnosis path, with category `unknown`. One CPU-throttling failure was merged into an earlier record (`occurrences` 2) because its evidence held no pod name |
 | 1 Dec 09:35 | Prometheus metrics in healing evidence | **VERIFIED AND FAILING**: all 5 metrics read `unavailable` in all 18 runs. Reproduced from the backend pod: the pod pattern `chaos\-shop-…` gets HTTP 400 `unknown escape sequence`. The fixed pattern gets HTTP 200 (PR #23) |
 | 1 Dec | Exceptions check in CI (`main`, b32b8d9) | Runs in `verify`: 2 Trivy and 1 Gitleaks exception, 0 problems |
+| 1 Dec 11:09 (f791561) | Deploy of #22 and #23 (build `ad72f67d`, approved) | Success; digest verified, HTTP and functional self-test passed. Image cleanup: kept 16, removed 0; one removal timed out (non-fatal, retried next deploy) |
+| 1 Dec 11:10–11:33 (f791561) | Chaos re-run after PR #23: CPU throttling and OOM, 2 rounds | 4 of 4 detected, correct plan, healed, cleaned up. **5 of 5 metrics measured in all 4 runs** (were 0 in 18). CPU incidents filed as `cpu_throttled` (throttled ratio 0.81–0.87). "Confirmed" 2 of 4. Detect mean 139.5 s, recover mean 341.2 s (n = 4). Report `chaos-f791561.json` |
+| 1 Dec 11:40 | Stalled generation (re-check) | **Correction of the 30 Nov result.** A stale `running` row is marked `interrupted` by the idle generation worker in **1.0 s**, before the 30 s watchdog cycle; that is why the watchdog never cancelled it. The stalled job is recovered; the watchdog cancel is the backstop for a dead worker thread and stays unit-tested only. The experiment now reports which mechanism recovered the job (PR #24) |
+| 1 Dec 11:40 | Slow-response diagnosis (root cause) | The business check's read timeout is wrapped in urllib3 `MaxRetryError`, so the evidence said `error: MaxRetryError` and never mentioned time; the model guessed "restarts" (0 of 3). Fix and `slow_response` signature in PR #24 |
 
 ## 4a. Chaos experiments: 18 runs on complete NEXORA
 
@@ -115,7 +119,8 @@ Findings, failures included:
 
 - **Recovery is reliable on these faults.** Every plan was correct and every fix healed. Neither of the two NEXORA bugs found that morning (leftover-pod verification, revert overwriting a newer change) recurred.
 - **Diagnosis wording is weaker than remediation.** The cause appears in the diagnosis in 15 of 18 runs. In all three slow-response runs the model said "repeated restarts", which is wrong. Only 2 diagnoses met the stricter "confirmed" grade.
-- **Metrics were missing from every diagnosis** (G3, PR #23). The three CPU-throttling incidents were therefore filed as `recent_change` or `unavailable`, never `cpu_throttled`, whose signature needs the measured ratio. The report's old `metrics: true` only meant the metrics line existed; PR #23 counts measured values instead.
+- **Metrics were missing from every diagnosis** (G3, PR #23). The three CPU-throttling incidents were therefore filed as `recent_change` or `unavailable`, never `cpu_throttled`, whose signature needs the measured ratio. After PR #23 the re-run filed both CPU failures as `cpu_throttled` with 5 of 5 metrics measured (section 4).
+- **Slow responses were never diagnosed** because the timeout reached the evidence as `MaxRetryError` (PR #24). The report's old `metrics: true` only meant the metrics line existed; PR #23 counts measured values instead.
 - **Memory recall did not separate the rounds.** Each run recalled 3 earlier incidents, round 1 included, because the store already held incidents from earlier days. This run does not measure a learning effect.
 - **Detection time is mostly the alert rules' `for:` windows**, not NEXORA's code: 30 s for CrashLoopBackOff and ImagePullBackOff, 2 m for unavailable replicas and for CPU throttling (over a 2 m rate). Add Prometheus scrape and evaluation intervals and the Alertmanager group wait.
 
@@ -261,7 +266,7 @@ Expected output is the requirement itself.
 |---|---|---|---|
 | F1-1 | Continuous monitoring and detection | VERIFIED AND PASSING | Detection in all live scenarios above |
 | F1-2 | Events and logs collected | VERIFIED AND PASSING | `healing_service.Cluster.evidence` |
-| F1-3 | Prometheus metrics retrieved as evidence | VERIFIED AND FAILING (live) → PR #23 | All 5 queries got HTTP 400 in all 18 chaos runs (invalid PromQL escape); fixed pattern verified against live Prometheus; end-to-end re-run pending deploy |
+| F1-3 | Prometheus metrics retrieved as evidence | VERIFIED AND PASSING | After PR #23: 5 of 5 metrics measured in 4 of 4 live runs (1 Dec 11:10); before it, every query got HTTP 400 |
 | F1-4 | Correlate metrics, logs and deploy history | PARTIALLY IMPLEMENTED | Revisions only |
 | F1-5 | Severity classification | PARTIALLY IMPLEMENTED | Alert labels only |
 | F1-6 | RAG over historical incidents | VERIFIED AND PASSING | `incident_service.similar` |
@@ -280,8 +285,8 @@ Expected output is the requirement itself.
 | HTTP 503 | yes (live) | business-check 5xx signature (unit-tested) | rollback (live, healed) |
 | Readiness / liveness | default rules | generic | heuristic |
 | OOMKilled | yes (live ×3) | specific | memory ×2 (live, healed ×3) |
-| CPU throttling | yes (live ×3, `NexoraHealingCPUThrottled`) | rule needs the metric (failing until PR #23) | CPU ×2, cap 1000m (live, healed ×3) |
-| Slow responses | yes (live ×3, functional check) | **not named** (model said restarts) | rollback (live, healed ×3) |
+| CPU throttling | yes (live ×5, `NexoraHealingCPUThrottled`) | specific, from the measured throttled ratio (live ×2 after PR #23) | CPU ×2, cap 1000m (live, healed ×5) |
+| Slow responses | yes (live ×3, functional check) | **not named** live (timeout hidden as `MaxRetryError`); `slow_response` signature in PR #24 | rollback (live, healed ×3) |
 | Invalid env vars | yes (live ×3) | specific | rollback (live, healed ×3) |
 | Dependency install | CI | specific | manual code fix |
 | Database connectivity | no | generic | no |
@@ -347,7 +352,7 @@ Expected output is the requirement itself.
 | F6-1 | Structured incident record (all spec fields) | VERIFIED AND PASSING (self-healing path) / PARTIALLY IMPLEMENTED (alert path) | PR #20 deployed; 17 of 17 self-healing records complete; alert-path records stay `unknown`. Severity was `warning` in all 17; the `critical` path (no Ready pod) was not observed live |
 | F6-2 | Chunking, embeddings, persistent vectors, semantic search | VERIFIED AND PASSING | Chroma, MiniLM; RAG top-1 14/14 (`OBSERVED_RESULTS.md`) |
 | F6-3 | Only verified fixes trusted; failed ones labelled | IMPLEMENTED BUT UNVERIFIED (live) | `incident_service.py:120`; unit-tested |
-| F6-4 | Deduplication | PARTIALLY IMPLEMENTED | Two incidents per failure (alert and healing path). The signature includes the evidence text, so failures merge only when no pod name appears (1 of 18 chaos failures merged) |
+| F6-4 | Deduplication | PARTIALLY IMPLEMENTED → PR #24 | Live: two incidents per self-healed failure (alert and healing path). PR #24 links alerts and watchdog events to the run's incident. Recurrences of one signature merge only when no pod name appears in the evidence |
 | F6-5 | Metadata filtering, retention, versioning, retrieval evaluation | PARTIALLY IMPLEMENTED | Filtering and retention merged (PR #20, unit-tested; a live retention removal has not been observed yet). Versioning and retrieval evaluation still missing |
 | F6-6 | Redaction | VERIFIED AND PASSING | `security.redact`; `test_redaction` |
 
@@ -365,7 +370,7 @@ Expected output is the requirement itself.
 | ID | Requirement | Status | Evidence / limitation |
 |---|---|---|---|
 | F8-1 | Watchdog: heartbeats, deadlines, retries, backoff, breakers, escalation | VERIFIED AND PASSING | Heartbeat escalation 35 s; circuit 120 s |
-| F8-2 | Watchdog: stalled generation | VERIFIED AND FAILING (live) | Not cancelled within 180 s |
+| F8-2 | Watchdog: stalled generation | VERIFIED AND PASSING (stalled job recovered in 1.0 s by the worker) / IMPLEMENTED BUT UNVERIFIED (watchdog cancel, needs a dead worker thread) | The 30 Nov "failure" was the test: the idle worker interrupts the injected row before the watchdog cycle |
 | F8-3 | Watchdog: CI failed and CI stuck | VERIFIED AND PASSING (failed) / IMPLEMENTED BUT UNVERIFIED (stuck) | `ci_stuck` has no test |
 | F8-4 | Blackbox HTTP/HTTPS/TLS/TCP/DNS, allowlisted | VERIFIED AND PASSING | 8 Probe objects, 9 series succeeding |
 | F8-5 | Synthetic business tests | VERIFIED AND PASSING | `/api/selftest`, shop quote check |
@@ -399,4 +404,4 @@ Expected output is the requirement itself.
 - **Platform rollouts cause downtime.** Backend rollouts use `Recreate` because SQLite lives on a ReadWriteOnce volume.
 - **Canary traffic is split by replica count.** There is no traffic router, so no precise percentages are claimed.
 - **Unit-test-only scenarios.** ChromaDB outage and repeated recovery failure are verified only by unit tests, because faking them on the single production backend would break it.
-- **Stalled-generation watchdog path.** Unit-tested, but failing live (F8-2).
+- **Stalled-generation watchdog path.** The watchdog cancels a stalled job only when the worker thread has died, which cannot be induced live without restarting the backend; unit-tested only (F8-2). A stalled row with a live worker is recovered by the worker in about 1 s.
