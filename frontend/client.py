@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import re
+import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import httpx
@@ -43,6 +44,22 @@ def error_detail(response):
     return detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)
 
 
+def action_id():
+    """One X-Request-ID per Streamlit script run, so every backend call made for one UI action shares it."""
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    ctx = get_script_run_ctx(suppress_warning=True)
+    # The run context gets a fresh cursor map on every rerun; holding it keeps identity checks exact.
+    run = getattr(ctx, "cursors", None)
+    if run is None:
+        return uuid.uuid4().hex
+    current = getattr(ctx, "_nexora_action", None)
+    if current is None or current[0] is not run:
+        current = (run, uuid.uuid4().hex)
+        ctx._nexora_action = current
+    return current[1]
+
+
 def request_error(message):
     st.session_state["api.last_error"] = message
     st.error(message)
@@ -56,6 +73,7 @@ def api(method, path, **kwargs):
         request_error("The admin token must be a single-line token. Paste only the value from ADMIN_TOKEN.")
         return None
     headers = {"Authorization": "Bearer " + token} if token else {}
+    headers["X-Request-ID"] = action_id()
     timeout = kwargs.pop("timeout", 300 if method != "GET" else 30)
     try:
         with st.spinner("Loading workspace data..."):

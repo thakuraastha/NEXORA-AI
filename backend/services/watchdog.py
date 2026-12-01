@@ -434,16 +434,23 @@ def run_forever(factory=None):
     except BlockingIOError:
         LOG.info("Watchdog not started: another process is the leader")
         return
-    last = {}
+    from backend.core.telemetry import request_id
+
+    last, cycles = {}, 0
     while True:
         moment = time.monotonic()
         due = {n for n, (_, period) in CHECKS.items() if moment - last.get(n, -1e9) >= period}
+        cycles += 1
+        # Cycle number plus start time stays unique across leader restarts.
+        token = request_id.set(f"watchdog-{cycles}-{int(time.time())}")
         try:
             with (factory or SessionLocal)() as db:
                 cycle(db, due)
                 heartbeat(db, "watchdog", detail={"checks": sorted(due)}, deadline_seconds=180)
         except Exception as exc:
             LOG.warning("Watchdog cycle failed: %s", type(exc).__name__)
+        finally:
+            request_id.reset(token)
         last.update({n: moment for n in due})
         time.sleep(30)
 

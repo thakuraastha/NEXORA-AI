@@ -50,12 +50,12 @@ class KubernetesService:
             self.core = client.CoreV1Api(api_client)
             self.coordination = client.CoordinationV1Api(api_client)
             self.api_client = api_client
-            from backend.core.telemetry import request_id
+            from backend.core.telemetry import request_id, traceparent
             import uuid
 
             trace = request_id.get() or uuid.uuid4().hex
             api_client.set_default_header("X-Request-ID", trace)
-            api_client.set_default_header("traceparent", f"00-{trace}-{uuid.uuid4().hex[:16]}-01")
+            api_client.set_default_header("traceparent", traceparent(trace))
             self.namespace = cfg.kube_namespace
         except Exception as exc:
             raise HTTPException(503, "Kubernetes configuration unavailable") from exc

@@ -1,6 +1,6 @@
 import httpx
 import streamlit as st
-from client import setup, api, authorized, need_admin, BASE, invalidate, cached_get
+from client import setup, api, authorized, need_admin, BASE, invalidate, cached_get, action_id
 
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
@@ -30,7 +30,8 @@ if item:
         try:
             response = httpx.get(
                 BASE + f"/api/backups/{item['id']}/download",
-                headers={"Authorization": "Bearer " + st.session_state.get("admin_token", "").strip()},
+                headers={"Authorization": "Bearer " + st.session_state.get("admin_token", "").strip(),
+                         "X-Request-ID": action_id()},
                 timeout=30,
             )
             if response.status_code == 200:

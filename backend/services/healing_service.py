@@ -630,6 +630,16 @@ def schedule(run_id):
 
 
 def process(run_id, factory=None, cluster=None):
+    from backend.core.telemetry import request_id
+
+    token = request_id.set(f"healing-{run_id}")
+    try:
+        _process(run_id, factory, cluster)
+    finally:
+        request_id.reset(token)
+
+
+def _process(run_id, factory=None, cluster=None):
     from backend.core.database import SessionLocal
 
     with (factory or SessionLocal)() as db:

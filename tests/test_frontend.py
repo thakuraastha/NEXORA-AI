@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -233,7 +234,20 @@ def clean(view):
 @pytest.mark.parametrize("name", [p.name for p in sorted((FRONTEND / "views").glob("*.py"))])
 def test_every_page_loads_without_auth_or_error_banners(ui, name):
     clean(page("3_AST_Review.py" if name == "10_Dead_Code.py" else name))
-    assert all(c[2].get("headers") == {} for c in ui.calls)
+    # Without a token only the correlation ID is sent; no credential header of any kind.
+    assert all(set(c[2].get("headers", {})) == {"X-Request-ID"} for c in ui.calls)
+
+
+def test_each_ui_action_sends_one_request_id_to_the_backend(ui):
+    view = page("1_Overview.py")
+    clean(view)
+    loaded = [call[2]["headers"]["X-Request-ID"] for call in ui.calls]
+    assert loaded and all(re.fullmatch(r"[0-9a-f]{32}", value) for value in loaded)
+    ui.calls.clear()
+    view.run()
+    rerun = [call[2]["headers"]["X-Request-ID"] for call in ui.calls]
+    # Every backend call made for one action shares an ID; the next action gets a new one.
+    assert rerun and len(set(rerun)) == 1 and rerun[0] not in loaded
 
 
 def test_empty_database_pages_have_empty_states(ui):

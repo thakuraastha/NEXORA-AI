@@ -80,7 +80,7 @@ class GitHubService:
         self.headers = {"Authorization": "Bearer " + token, **API_HEADERS}
 
     def request(self, method, path, **kwargs):
-        from backend.core.telemetry import operation, request_id
+        from backend.core.telemetry import operation, request_id, traceparent
 
         with operation("github"):
             try:
@@ -90,7 +90,7 @@ class GitHubService:
                         self.base_url.rstrip("/") if not path else path,
                         headers={
                             "X-Request-ID": request_id.get(),
-                            "traceparent": f"00-{request_id.get() or __import__('uuid').uuid4().hex}-{__import__('uuid').uuid4().hex[:16]}-01",
+                            "traceparent": traceparent(),
                         },
                         **kwargs,
                     )
