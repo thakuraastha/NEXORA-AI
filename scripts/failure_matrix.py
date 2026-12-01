@@ -116,7 +116,8 @@ def _circuit_open():
 
 
 def stalled_generation(args):
-    """A generation job that stopped heart-beating: the watchdog must cancel it (Level 1) and clear."""
+    """A generation job that stopped heart-beating must be recovered. An idle worker interrupts it first (in about
+    1 s, live 1 Dec); the watchdog cancels it only when the worker thread itself is gone. Report which one did."""
     job_id = "f" * 28 + str(int(time.time()))[-4:]
     old = (datetime.now(timezone.utc) - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S.%f")
     insert = ("import sqlite3; c=sqlite3.connect('/app/data/nexora.db', timeout=30); "
@@ -127,9 +128,11 @@ def stalled_generation(args):
     kubectl("-n", "nexora", "exec", pod, "--", "python", "-c", insert)
     status = ("import sqlite3; print(sqlite3.connect('/app/data/nexora.db', timeout=30).execute("
               f"\"select status from generation_jobs where id='{job_id}'\").fetchone()[0])")
-    cancelled, took = wait(lambda: kubectl("-n", "nexora", "exec", pod, "--", "python", "-c", status).strip() == "cancelled", 180)
-    return {"detected": bool(cancelled), "recovered": bool(cancelled), "recovery_level": 1, "time_to_recover_s": took,
-            "total_s": round(time.time() - started)}
+    final, took = wait(lambda: (lambda s: s if s != "running" else None)(
+        kubectl("-n", "nexora", "exec", pod, "--", "python", "-c", status).strip()), 180)
+    recovered_by = {"cancelled": "watchdog", "interrupted": "worker sweep"}.get(final)
+    return {"detected": bool(recovered_by), "recovered": bool(recovered_by), "recovered_by": recovered_by,
+            "final_status": final, "recovery_level": 1, "time_to_recover_s": took, "total_s": round(time.time() - started)}
 
 
 def chaos_mode(mode, expected_kind, args):

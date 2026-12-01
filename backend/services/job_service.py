@@ -52,7 +52,12 @@ HEARTBEAT_SECONDS = 30
 
 
 def heartbeat(job_id, stop):
-    """While a generation runs, refresh its updated_at so the watchdog can tell slow from stuck."""
+    """While a generation runs, refresh its updated_at so the watchdog can tell a live worker from a dead one.
+
+    This proves the process is alive, not that inference progresses: a hung model call is bounded by
+    ollama_timeout_seconds and the watchdog's generation deadline instead. An idle worker marks any
+    running row it does not own as interrupted within about a second (live, 1 Dec), so the watchdog's
+    heartbeat check is the backstop for a worker thread that died mid-job."""
     from sqlalchemy import update
 
     while not stop.wait(HEARTBEAT_SECONDS):

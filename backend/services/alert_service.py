@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import hashlib
 import re
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from backend.models.tables import OperationalEvent
 
@@ -81,19 +81,29 @@ def ingest(db, alerts):
         db.flush()
         report["created"].append(event.id)
         peer = db.scalar(select(OperationalEvent).where(OperationalEvent.correlation_key == event.correlation_key,
-                                                        OperationalEvent.incident_id.is_not(None),
+                                                        or_(OperationalEvent.incident_id.is_not(None),
+                                                            OperationalEvent.healing_run_id.is_not(None)),
                                                         OperationalEvent.status != "resolved", OperationalEvent.id != event.id))
         if peer is not None:
             event.incident_id, event.healing_run_id = peer.incident_id, peer.healing_run_id
             continue
-        log = f"Alert {name} ({event.severity}) on {event.correlation_key}: {summary}\n" + \
-            "\n".join(f"{k}={v}" for k, v in sorted(labels.items()))
-        incident = incident_service.record(db, signal=log, diagnosis=deterministic_diagnosis(log, reason="alert correlation"),
-                                           source="alertmanager")
-        event.incident_id = incident.id
         runs = healing_service.detect(db, [alert], trigger="alert")
         if runs:
+            # Self-healing records the incident from its full evidence and links this alert to it
+            # (healing_service.link_events). A second record from the alert text alone was a duplicate
+            # with category and severity "unknown" (live, 1 Dec).
             event.healing_run_id = runs[0].id
             report["healing_runs"].append(runs[0].id)
+            continue
+        log = f"Alert {name} ({event.severity}) on {event.correlation_key}: {summary}\n" + \
+            "\n".join(f"{k}={v}" for k, v in sorted(labels.items()))
+        diagnosis = deterministic_diagnosis(log, reason="alert correlation")
+        incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="alertmanager")
+        found = incident_service.category(diagnosis)
+        incident_service.enrich(db, incident, application=event.correlation_key,
+                                severity=event.severity if event.severity in incident_service.SEVERITIES else "warning",
+                                category=found if found != "unknown" else f"alert:{name}"[:64],
+                                confidence=diagnosis.get("confidence", ""))
+        event.incident_id = incident.id
     db.commit()
     return report

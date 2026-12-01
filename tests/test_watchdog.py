@@ -227,6 +227,10 @@ def test_kubernetes_cleanups_are_bounded_and_stuck_deployments_go_to_self_healin
     assert cluster.leases_removed == ["u"]
     run = db.query(HealingRun).one()
     assert (run.namespace, run.deployment, run.trigger) == ("nexora-chaos", "chaos-shop", "watchdog")
+    from backend.models.tables import Incident, OperationalEvent
+
+    stuck = db.query(OperationalEvent).filter_by(healing_run_id=run.id).one()
+    assert stuck.incident_id is None and db.query(Incident).count() == 0, "the run records the one incident"
 
 
 def test_unreachable_ollama_is_reported_and_clears(client):
@@ -357,3 +361,45 @@ def test_ci_monitoring_uses_a_read_only_client_and_reports_failed_branches(clien
     watchdog.cycle(db, {"ci"}, github=github)
     db.refresh(event)
     assert event.status == "resolved", "a later green run on the branch clears the failure"
+
+
+def test_an_alert_handed_to_self_healing_shares_the_runs_incident_instead_of_a_second_one(client, monkeypatch):
+    """Live 1 Dec: every chaos failure produced two incidents; the alert one had category and severity 'unknown'."""
+    from backend.core.config import settings
+    from backend.models.tables import HealingRun, Incident, OperationalEvent
+    from backend.services import healing_service, incident_service
+
+    monkeypatch.setattr(settings(), "healing_webhook_token", "hook")
+    monkeypatch.setattr(healing_service, "schedule", lambda run_id: None)
+    monkeypatch.setattr(healing_service, "exists", lambda cluster, namespace, deployment: True)
+    hook = {"Authorization": "Bearer hook"}
+    oom = alert("NexoraHealingOOMKilled", fingerprint="o", namespace="nexora-chaos", deployment="chaos-shop")
+    report = client.post("/api/alerts", json={"alerts": [oom]}, headers=hook).json()
+    assert len(report["healing_runs"]) == 1
+    db = db_session()
+    assert db.query(Incident).count() == 0, "the run records the incident once it has evidence"
+    # A second alert for the same workload joins the open run, still without an incident of its own.
+    crash = alert("NexoraHealingCrashLoop", fingerprint="c", namespace="nexora-chaos", pod="chaos-shop-7d9f4c6b8d-x2k9p")
+    client.post("/api/alerts", json={"alerts": [crash]}, headers=hook)
+    db.expire_all()
+    run = db.query(HealingRun).one()
+    events = db.query(OperationalEvent).all()
+    assert len(events) == 2 and {e.healing_run_id for e in events} == {run.id} and db.query(Incident).count() == 0
+    # The run's diagnosis records the incident; both alerts now point at it.
+    incident = incident_service.record(db, signal="OOMKilled", diagnosis={"summary": "oom"}, source="self-healing")
+    healing_service.link_events(db, run, incident)
+    db.expire_all()
+    assert {e.incident_id for e in db.query(OperationalEvent).all()} == {incident.id}
+
+
+def test_an_alert_without_self_healing_gets_a_complete_record(client, monkeypatch):
+    from backend.core.config import settings
+    from backend.models.tables import Incident
+
+    monkeypatch.setattr(settings(), "healing_webhook_token", "hook")
+    hook = {"Authorization": "Bearer hook"}
+    down = alert("NexoraEndpointDown", fingerprint="d", namespace="nexora", deployment="nexora-frontend")
+    client.post("/api/alerts", json={"alerts": [down]}, headers=hook)
+    row = db_session().query(Incident).one()
+    assert (row.source, row.severity, row.application) == ("alertmanager", "critical", "nexora/nexora-frontend")
+    assert row.category == "alert:NexoraEndpointDown", "no log signature: the alert name is the category"
