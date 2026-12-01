@@ -157,14 +157,10 @@ def test_monitoring_compares_live_values_with_the_configured_targets(ui, monkeyp
     assert kpis["Generation P95 vs target"].value == "No samples"
     assert kpis["Generation P95 vs target"].delta == f"target ≤ {targets['generation_p95_seconds']:,.1f} s"
 
-    next(b for b in view.button if b.label == "Load last 30 minutes").click().run()
-    clean(view)
-    (cpu,) = chart_frames(view)
+    cpu = chart_frames(view)[0]  # the last 30 minutes and the alerts load with the page
     assert sorted(cpu.select_dtypes("number").stack().tolist()) == [0.5, 0.75]  # the NaN sample is not drawn
     assert any(c.value == "No samples in this window: Memory (MiB)" for c in view.caption)
 
-    next(b for b in view.button if b.label == "Read active alerts").click().run()
-    clean(view)
     shown = metrics(view)
     assert shown["Active alerts"].value == str(len(alerts))
     assert shown["Firing"].value == str(sum(a["state"] == "firing" for a in alerts))
@@ -177,7 +173,6 @@ def test_monitoring_history_without_samples_says_so(ui, monkeypatch):
     serve(monkeypatch, ui, {"/api/monitoring/history": (200, {"metrics": {"cpu_cores": [], "error_rate": []},
                                                               "failures": {}, "retrieved_at": "now"})})
     view = page("6_Monitoring.py")
-    next(b for b in view.button if b.label == "Load last 30 minutes").click().run()
     clean(view)
     assert not view.get("vega_lite_chart")
     assert any("No samples in this window" in item.value for item in view.info)
