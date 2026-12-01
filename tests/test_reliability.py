@@ -26,10 +26,10 @@ def test_queued_job_survives_poll_and_cancel(client):
     response = client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"})
     assert response.status_code == 202
     job = response.json()["job_id"]
-    assert client.get("/api/generation-jobs/" + job).json()["status"] == "queued"
+    assert client.get("/api/generation-jobs/" + job, headers=AUTH).json()["status"] == "queued"
     assert client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"}).json()["status"] == "cancelled"
     assert client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"}).json()["status"] == "cancelled"
-    assert client.get("/api/projects").json() == []
+    assert client.get("/api/projects", headers=AUTH).json() == []
 
 
 def test_generation_result_and_job_receipt_commit_together(client, monkeypatch):
@@ -190,7 +190,7 @@ def test_service_smoke_reads_raw_json_and_explicit_named_port():
 
 def test_unpublished_journey_does_not_invent_ci(client):
     project = client.post("/api/projects", json={"project_name": "journey-demo"}, headers={"Authorization": "Bearer test-secret"}).json()
-    response = client.get(f"/api/projects/{project['id']}/journey")
+    response = client.get(f"/api/projects/{project['id']}/journey", headers=AUTH)
     assert response.status_code == 200
     assert response.json()["ci"].startswith("not started · publish a GitHub pull request")
     assert response.json()["review"] == "review required"

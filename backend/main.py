@@ -22,6 +22,7 @@ from backend.api import (
     repositories,
     github_account,
     security_scans,
+    auth,
 )
 
 
@@ -65,6 +66,7 @@ async def lifespan(app):
 app = FastAPI(title="NEXORA AI", version="1.0.0", lifespan=lifespan)
 
 instrument(app)
+app.include_router(auth.router)
 app.include_router(projects.router)
 
 

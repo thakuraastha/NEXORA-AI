@@ -20,6 +20,7 @@ class Project(Base):
     files: Mapped[dict] = mapped_column(JSON, default=dict)
     approved_hash: Mapped[str] = mapped_column(default="")
     created_at: Mapped[datetime] = mapped_column(default=now)
+    workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
 
 
 class CodeReview(Base):
@@ -225,6 +226,7 @@ class GenerationJob(Base):
     message: Mapped[str] = mapped_column(default="Queued")
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
+    workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
 
 
 class GenerationPlan(Base):
@@ -233,6 +235,7 @@ class GenerationPlan(Base):
     request_json: Mapped[dict] = mapped_column(JSON)
     plan: Mapped[dict] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(default=now)
+    workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
 
 
 class ArtifactCheck(Base):
@@ -388,3 +391,57 @@ class DeadCodeRepositoryPublication(Base):
     __tablename__ = "dead_code_repository_publications"
     patch_id: Mapped[str] = mapped_column(ForeignKey("dead_patches.id"), primary_key=True)
     change_id: Mapped[str] = mapped_column(ForeignKey("repository_changes.id"))
+
+
+class User(Base):
+    """A NEXORA account. The platform owner is the pre-existing ``local-admin`` identity."""
+
+    __tablename__ = "users"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(40), unique=True)
+    platform_owner: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    disabled_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    slug: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(100))
+    owner_user_id: Mapped[int | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class WorkspaceMember(Base):
+    __tablename__ = "workspace_members"
+    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_member"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(index=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    role: Mapped[str] = mapped_column(String(16))  # admin / developer / viewer
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class AccessToken(Base):
+    """Personal access token. Only its SHA-256 is stored; the value is shown once at creation."""
+
+    __tablename__ = "access_tokens"
+    __table_args__ = {"sqlite_autoincrement": True}
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(index=True)
+    workspace_id: Mapped[int] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    prefix: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scope: Mapped[str] = mapped_column(String(16), default="full")  # full / read
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_used_at: Mapped[datetime | None] = mapped_column(default=None)
+    revoked_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+# Rows owned by a workspace: every ORM query on these is limited to the request's workspace.
+TENANT_MODELS = (Project, GenerationJob, GenerationPlan)

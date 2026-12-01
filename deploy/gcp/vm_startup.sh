@@ -40,8 +40,10 @@ if [ -f /etc/apparmor.d/nexora-workload ]; then
 fi
 
 # Public HTTPS website: Caddy obtains and renews a free Let's Encrypt certificate for the
-# domain in the instance metadata (nexora-domain) and proxies Studio and Grafana. Only
-# Studio and Grafana are published; the backend API, Prometheus and Ollama stay internal.
+# domain in the instance metadata (nexora-domain) and proxies Studio and Grafana. Of the
+# backend API only the account routes are published (register, tokens, whoami, logout and
+# GitHub linking, used by the `nexora` CLI); the rest of the API, Prometheus and Ollama stay
+# internal and are reached through Studio.
 meta() { curl -sf -H Metadata-Flavor:Google "http://metadata.google.internal/computeMetadata/v1/instance/$1"; }
 DOMAIN=$(meta attributes/nexora-domain || true)
 if [ -n "$DOMAIN" ]; then
@@ -51,7 +53,13 @@ if [ -n "$DOMAIN" ]; then
 $DOMAIN {
 	encode gzip
 	header Strict-Transport-Security "max-age=31536000"
-	reverse_proxy $NODE_IP:30501
+	@account path /api/auth/* /api/github/account /api/github/account/*
+	handle @account {
+		reverse_proxy $NODE_IP:30800
+	}
+	handle {
+		reverse_proxy $NODE_IP:30501
+	}
 }
 
 grafana.$DOMAIN {

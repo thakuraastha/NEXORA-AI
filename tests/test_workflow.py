@@ -49,12 +49,12 @@ def test_plan_requires_explicit_unchanged_approval(client, artifact):
 def test_source_auto_review_zip_and_exact_version(client, artifact):
     output, request = artifact
     pid = output["project_id"]
-    review = client.get(f"/api/projects/{pid}/review").json()
+    review = client.get(f"/api/projects/{pid}/review", headers=AUTH).json()
     assert review["project"]["files"] == output["files"]
     assert review["reviews"] and review["checks"]
     scans = client.get("/api/dead-code/scans", headers=AUTH).json()
     assert any(scan["configuration"].get("project_id") == pid for scan in scans)
-    response = client.get(f"/api/projects/{pid}/bundle")
+    response = client.get(f"/api/projects/{pid}/bundle", headers=AUTH)
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         assert archive.read("workflow-app/app/main.py").decode() == output["files"]["app/main.py"]
         assert "workflow-app/tests/test_main.py" in archive.namelist()
@@ -131,7 +131,7 @@ def test_chat_retrieves_only_project_and_never_mutates(client, artifact, monkeyp
      headers={"Authorization": "Bearer test-secret"})
     assert result.status_code == 200
     assert result.json()["read_only"] and result.json()["references"]
-    assert client.get(f"/api/projects/{pid}").json()["files"] == output["files"]
+    assert client.get(f"/api/projects/{pid}", headers=AUTH).json()["files"] == output["files"]
     assert (
         client.post(f"/api/projects/{pid}/chat", json={"question": "Explain", "content_hash": "a" * 64}, headers={"Authorization": "Bearer test-secret"}).status_code
         == 409
@@ -269,7 +269,7 @@ def test_deadcode_approval_changes_only_exact_project_and_requires_revalidation(
         p = db.get(Project, pid)
         p.files = {"app/main.py": 'def _unused():\n    """Unused helper."""\n    return 4\n'}
         db.commit()
-    project = client.get(f"/api/projects/{pid}").json()
+    project = client.get(f"/api/projects/{pid}", headers=AUTH).json()
     sid = client.post(
         "/api/dead-code/scans", json={"mode": "project", "project_id": pid, "public_api": False}, headers=AUTH
     ).json()["scan_id"]
@@ -288,7 +288,7 @@ def test_deadcode_approval_changes_only_exact_project_and_requires_revalidation(
     assert client.post(endpoint, json={**body, "patch_hash": "a" * 64}, headers=AUTH).status_code == 409
     response = client.post(endpoint, json=body, headers=AUTH)
     assert response.status_code == 200, response.text
-    after = client.get(f"/api/projects/{pid}").json()
+    after = client.get(f"/api/projects/{pid}", headers=AUTH).json()
     assert "def _unused" not in after["files"]["app/main.py"]
     assert not after["approved_hash"] and not after["repository_url"]
     assert response.json()["github_changed"] is False

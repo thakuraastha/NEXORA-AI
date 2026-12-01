@@ -167,6 +167,7 @@ kubectl -n nexora create configmap nexora-settings --dry-run=client -o yaml \
   --from-literal=DATABASE_URL=sqlite:////app/data/nexora.db \
   --from-literal=GITHUB_AUTH_MODE=token \
   --from-literal=GITHUB_REPOSITORY=thakuraastha/NEXORA-AI \
+  --from-literal=GITHUB_OAUTH_CLIENT_ID=Ov23likWrQMadJqffuJR \
   --from-literal=OLLAMA_URL=http://ollama:11434 \
   --from-literal=OLLAMA_MODEL=qwen2.5-coder:7b \
   --from-literal=OLLAMA_NUM_CTX=8192 \
