@@ -358,3 +358,44 @@ def test_published_manifest_retries_only_verified_visibility_response(outputs, e
                                stdout=('ERROR: ' + image + ': ' + output) if output != 'ready' else 'Name: ' + image)
     assert inspect(image, run=run, sleep=delays.append) == expected
     assert delays == sleeps and len(attempts) == len(sleeps) + 1
+
+
+def test_gate_falls_back_to_build_verification_only_when_github_started_no_job():
+    """1 Dec: an exhausted Actions allowance completed every run as 'failure' without starting a job. That is
+    'not run', verified by the build itself; a run in which any step executed and failed is still rejected."""
+    from scripts.ci.github_gate import never_started
+
+    record = {"id": 11, "head_sha": SHA, "event": "push", "head_branch": "main", "path": ".github/workflows/ci.yml",
+              "head_repository": {"full_name": "owner/repo"}, "repository": {"full_name": "owner/repo"},
+              "status": "completed", "conclusion": "failure", "run_number": 3}
+    blocked = {"jobs": [{"name": "verify", "conclusion": "failure", "steps": []},
+                        {"name": "secrets", "conclusion": "failure", "steps": []}]}
+    result = wait_for_ci(lambda: {"workflow_runs": [record]}, "owner/repo", SHA, fetch_jobs=lambda run_id: blocked)
+    assert result["conclusion"] == "not_run" and result["ci_run_id"] == 11
+    real_failure = {"jobs": [{"name": "verify", "conclusion": "failure", "steps": [
+        {"name": "Set up job", "conclusion": "success"}, {"name": "Pytest", "conclusion": "failure"}]},
+        {"name": "secrets", "conclusion": "failure", "steps": []}]}
+    assert not never_started(real_failure)
+    with pytest.raises(ValueError, match="rejected"):
+        wait_for_ci(lambda: {"workflow_runs": [record]}, "owner/repo", SHA, fetch_jobs=lambda run_id: real_failure)
+    assert not never_started({"jobs": []}), "no jobs at all is not evidence that GitHub could not run them"
+    for conclusion in ("cancelled", "timed_out", "startup_failure"):
+        with pytest.raises(ValueError, match="rejected"):
+            wait_for_ci(lambda: {"workflow_runs": [{**record, "conclusion": conclusion}]}, "owner/repo", SHA,
+                        fetch_jobs=lambda run_id: blocked)
+
+
+def test_build_runs_the_ci_checks_itself_when_github_could_not():
+    import yaml
+
+    build = yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())
+    steps = {step["id"]: step for step in build["steps"]}
+    gate = steps["trusted-ci"]["args"][-1]
+    assert gate.index("github_gate.py admit") < gate.index("cloud-ci-required") < gate.index("scripts/ci/cloud_ci.sh")
+    script = (ROOT / "scripts/ci/cloud_ci.sh").read_text()
+    for check in ("--require-hashes -r requirements-ci.lock", "exceptions_check.py", "ast_check.py", "ruff check .",
+                  "pytest -m 'not integration'", "bandit -q -r backend rag scripts", "security-policy.env"):
+        assert check in script, check
+    assert script.startswith("#!/usr/bin/env bash") and "set -euo pipefail" in script
+    scan = steps["scan-built-images"]["args"][-1]
+    assert "cloud-ci-required" in scan and "gitleaks:v8.30.1@sha256:" in scan and " dir /repo " in scan
