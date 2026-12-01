@@ -257,4 +257,8 @@ kubectl -n nexora rollout status deployment/nexora-frontend --timeout=10m
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-backend "$PLATFORM_IMAGE" api
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-frontend "$PLATFORM_IMAGE" ui
 kubectl -n nexora get deployments -o wide
+# Bounded image retention, only after the release verified: drop cached NEXORA images that no workload
+# references any more. Rollback targets (old ReplicaSets) stay; a cleanup problem never fails the release.
+python3 "$SRC/deploy/gcp/prune_images.py" "$PLATFORM_IMAGE" "$VALIDATION_IMAGE" ||
+  echo 'Image cleanup incomplete; the verified release is unaffected' >&2
 echo "Deployed $PLATFORM_IMAGE"

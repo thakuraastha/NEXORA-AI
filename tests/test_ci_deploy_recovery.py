@@ -78,6 +78,10 @@ case "$1" in
   [ "$AUDIT_ROLLBACK_FAILS" != 1 ]
   exit $?
   ;;
+ */deploy/gcp/prune_images.py)
+  printf 'PRUNE %s\\n' "$2" >> "$AUDIT_VERIFICATIONS"
+  exit 0
+  ;;
 esac
 exec "$AUDIT_PYTHON" "$@"
 ''')
@@ -112,6 +116,7 @@ def test_failed_rollout_restores_templates_and_never_reports_success(tmp_path, r
         assert patch[0]['path'] == '/spec/template'
         assert patch[0]['value']['spec']['containers'][0]['image'] == OLD
     assert (tmp_path / 'verified').read_text().count(OLD) == 2
+    assert 'PRUNE' not in (tmp_path / 'verified').read_text()  # a failed release never removes images
     assert any('delete' in a and 'lease' in a for a in actions)
 
 

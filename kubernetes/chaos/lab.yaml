@@ -135,6 +135,11 @@ rules:
 - apiGroups: ['']
   resources: [pods, pods/log, events, configmaps]
   verbs: [get, list, watch]
+# Functional verification and verified-release recording call the app's declared business check through
+# the API server's Service proxy. Read-only (GET), lab namespace only.
+- apiGroups: ['']
+  resources: [services/proxy]
+  verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
