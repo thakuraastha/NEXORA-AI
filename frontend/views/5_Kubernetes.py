@@ -33,9 +33,16 @@ for dep in rows:
     st.code("\n".join(dep["images"]), language="text")
     with st.expander("Deployment details and conditions"):
         st.json(dep)
-    if st.button("Read pod status", key=f"kube.pods.{name}"):
-        st.session_state[f"kube.pods.result.{name}"] = api("GET", f"/api/deployments/{name}/pods")
-    pods = st.session_state.get(f"kube.pods.result.{name}")
+    import insights
+
+    if refresh:
+        from client import invalidate
+
+        invalidate(f"kube.pods.{name}")
+    fetched = insights.fetch(f"kube.pods.{name}", f"/api/deployments/{name}/pods")
+    pods = fetched["value"]
+    if pods is None:
+        st.caption("Pod status unavailable: " + (fetched["error"] or "no response"))
     if pods is not None:
         if pods:
             st.dataframe(
@@ -57,11 +64,33 @@ for dep in rows:
             st.info("No pods returned for this deployment.")
 st.subheader("Authorized release")
 st.caption("Only an exact SHA-tagged image with successful trusted main CI can be released.")
-with st.expander("Staging release target"):
-    if st.button("Load staging deployments"):
-        st.session_state["kube.staging"] = api("GET", "/api/deployments", params={"environment": "staging"})
-    if st.session_state.get("kube.staging") is not None:
-        st.dataframe(st.session_state["kube.staging"], width="stretch", hide_index=True)
+
+
+def running_releases():
+    """What the release controller targets run now, in both environments (read on page load)."""
+    import insights
+
+    rows = []
+    for env in ("staging", "production"):
+        found = insights.fetch(f"kube.release_target.{env}", f"/api/deployments?environment={env}")["value"] or []
+        for dep in found:
+            if dep.get("name") != "nexora-app":
+                continue
+            ready = dep.get("ready_replicas") or 0
+            rows.append({"environment": env, "namespace": dep.get("namespace"),
+                         "health": "Healthy" if ready and ready == dep.get("desired_replicas") else "Not ready",
+                         "ready": f"{ready}/{dep.get('desired_replicas')}", "revision": dep.get("revision"),
+                         "image": ", ".join(dep.get("images") or []),
+                         "conditions": ", ".join(f"{c.get('type')}={c.get('status')}" for c in dep.get("conditions") or [])})
+    return rows
+
+
+current = running_releases()
+st.markdown("**Running releases**")
+if current:
+    st.dataframe(current, width="stretch", hide_index=True)
+else:
+    st.caption("No release target is running in staging or production.")
 environment = st.radio("Release environment", ["staging", "production"], horizontal=True, key="kube.environment")
 st.caption(
     "Release to staging first. Production accepts only an image whose exact digest passed staging's post-deploy checks."
@@ -71,7 +100,14 @@ image = st.text_input(
 )
 valid_image = bool(re.fullmatch(IMAGE_PATTERN, image))
 if image and not valid_image:
-    st.warning("Enter a lowercase GHCR image reference with its full 40-character commit SHA.")
+    if "@sha256:" in image:
+        st.info("That is an image digest, such as the running image above. A release takes the image tagged with the "
+                "40-character commit SHA that trusted CI built, for example ghcr.io/owner/repository:<commit>.")
+    else:
+        st.warning("Enter a lowercase GHCR image reference with its full 40-character commit SHA.")
+st.caption("Release verification checks the image's successful GitHub Actions CI run on main. While GitHub Actions "
+           "cannot run on this account (until 1 January), new application images cannot be released; the running "
+           "releases above are unchanged.")
 need_admin()
 if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image and active)):
     response = api(
@@ -83,9 +119,9 @@ if st.button("Deploy and verify; recover on failure", disabled=not (authorized("
     st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("kube.deployments", "/api/deployments", True)
     snapshot("kube.history", "/api/deployment-history", True)
-    for key in list(st.session_state):
-        if key.startswith("kube.pods.result."):
-            del st.session_state[key]
+    from client import invalidate
+
+    invalidate(*[f"kube.pods.{dep['name']}" for dep in rows])
     st.rerun()
 if st.session_state.get("kube.release_error"):
     st.error("Last release request failed: " + st.session_state["kube.release_error"])
@@ -94,7 +130,7 @@ if st.session_state.get("kube.release"):
     if response.get("status") == "healthy":
         st.success("Release verified healthy by Kubernetes readiness checks.")
     st.json(response)
-refresh_history = st.button("Load deployment history")
+refresh_history = st.button("Refresh deployment history")
 history = snapshot("kube.history", "/api/deployment-history", refresh_history)
 snapshot_note(history)
 if history["value"]:
@@ -110,4 +146,5 @@ if history["value"]:
     else:
         st.dataframe(records, width="stretch", hide_index=True)
 elif history["value"] == []:
-    st.info("No deployment events recorded yet.")
+    st.caption("No release has gone through NEXORA's release controller yet; the running releases above were "
+               "placed directly. Each controlled release, verification and recovery is recorded here.")

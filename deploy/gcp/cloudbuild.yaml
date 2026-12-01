@@ -74,9 +74,8 @@ steps:
           convert --format cyclonedx --output /evidence/cloud-$$name-sbom.cdx.json /evidence/cloud-$$name-trivy.json
         cat /workspace/.ci-evidence/cloud-$$name-sbom.cdx.json
       fi
-      # CVE history plug-in point: scripts/ci/trivy_summary.py turns the scan report into the body that
-      # POST /api/security/scans records. Posting it from here needs an operator credential that this
-      # build does not hold, so it is deliberately not wired; add it only with a scoped Secret Manager token.
+      # CVE history: the report travels with the release bundle and deploy_on_vm.sh records it (on the VM,
+      # where the operator credential already is) under the exact pushed digest, after the release verified.
       test "$$code" = 0
     done
   waitFor: [platform, validation]
@@ -123,7 +122,9 @@ steps:
       echo "Deploy not attempted: ${_VM} is $$state (scheduled hours 08:00-02:00 IST). Nothing changed; re-run this build when the VM is RUNNING." >&2
       exit 1
     fi
-    tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp scripts/ci
+    # This build's Trivy reports travel with the release, so the VM can record them in the CVE history.
+    reports=$$(ls .ci-evidence/cloud-*-trivy.json 2>/dev/null || true)
+    tar czf /workspace/nexora-deploy.tgz kubernetes monitoring deploy/gcp scripts/ci $$reports
     gcloud compute scp --zone ${_ZONE} --tunnel-through-iap --quiet /workspace/nexora-deploy.tgz ${_VM}:/tmp/nexora-deploy-$BUILD_ID.tgz
     gcloud compute ssh ${_VM} --zone ${_ZONE} --tunnel-through-iap --quiet --command \
       "sudo mkdir -p /opt/nexora/releases/$BUILD_ID && sudo tar xzf /tmp/nexora-deploy-$BUILD_ID.tgz -C /opt/nexora/releases/$BUILD_ID && rm -f /tmp/nexora-deploy-$BUILD_ID.tgz && sudo timeout --signal=TERM --kill-after=900 2400 bash /opt/nexora/releases/$BUILD_ID/deploy/gcp/deploy_on_vm.sh $$(cat /workspace/platform.digest) $$(cat /workspace/validation.digest) $COMMIT_SHA"

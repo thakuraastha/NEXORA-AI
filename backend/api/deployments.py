@@ -118,6 +118,9 @@ def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
 @router.post("/api/deliveries/{delivery_id}/approve", dependencies=[Depends(admin)])
 def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Depends(get_db)):
     import fcntl
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.forget("deliveries")  # the listing must show this action's outcome at once
     from backend.core.config import ROOT
     from backend.models.tables import PipelineRun
     from backend.services.delivery_service import verify_delivery, report
@@ -210,6 +213,9 @@ def inspect_preflight(name: str, body: DeployRequest):
 @router.post("/api/deliveries/{delivery_id}/reconcile", dependencies=[Depends(admin)])
 def reconcile_delivery(delivery_id: int, db: Session = Depends(get_db)):
     import fcntl
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.forget("deliveries")  # the listing must show this action's outcome at once
     from backend.core.config import ROOT
     from backend.models.tables import PipelineRun
     from backend.services.delivery_service import report

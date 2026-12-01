@@ -48,10 +48,14 @@ with st.expander("Interrupted operation recovery"):
     st.caption(
         "Inspect the current lock and expected healthy image before clearing a lock left by this installation. Active local operations are protected."
     )
-    if st.button("Inspect operation lock", disabled=not authorized("operator")):
-        st.session_state["recovery.lock"] = api("GET", f"/api/deployments/{name}/operation-lock")
-    details = st.session_state.get("recovery.lock")
-    if details:
+    details = None
+    if authorized("operator") and name_valid:
+        import insights
+
+        details = insights.fetch(f"recovery.lock.{name}", f"/api/deployments/{name}/operation-lock")["value"]
+    if details and not details.get("uid"):
+        st.success(details.get("message", "No operation lock exists") + ": nothing is interrupted.")
+    elif details:
         st.json(details)
     expected_image = st.text_input("Expected currently healthy image")
     confirm_lock = st.checkbox("I have checked that the previous operation was interrupted")

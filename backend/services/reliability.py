@@ -1,4 +1,5 @@
 """Reliability figures computed from recorded timestamps only (never estimated or simulated)."""
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from prometheus_client import Gauge
@@ -26,6 +27,13 @@ def aware(value):
     return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+# Healing runs that never reached a healing decision: replaced by a newer run for the same failure, ended
+# because the failure stopped on its own, a research baseline that deliberately does not heal, or still in
+# progress. They are reported, but not counted as failed heals.
+NOT_DECIDED = {"superseded", "cleared", "skipped_baseline", "detected", "diagnosing", "validating",
+               "awaiting_approval", "approved"}
+
+
 def reliability(db, days=7):
     """MTTD and MTTR from recorded timestamps (never estimated). Alerts: detection = NEXORA receipt minus
     the alert's own start; recovery = resolution minus start. Healing: detection to verified heal."""
@@ -34,6 +42,7 @@ def reliability(db, days=7):
     runs = [r for r in db.scalars(select(HealingRun).where(HealingRun.detected_at >= since))]
     alert_events = [e for e in events if e.source == "alertmanager"]
     healed = [r for r in runs if r.status == "healed"]
+    decided = [r for r in runs if r.status not in NOT_DECIDED]
     return {
         "window_days": days,
         "events": len(events), "open_events": sum(e.status != "resolved" for e in events),
@@ -41,8 +50,10 @@ def reliability(db, days=7):
         # Correlation signals resolve by ageing out of their window, not by recovery: not part of MTTR.
         "mttr_seconds": mean_seconds([(aware(e.started_at), aware(e.resolved_at)) for e in events
                                       if e.resolved_at and e.kind not in SIGNAL_KINDS]),
-        "healing_runs": len(runs), "healed": len(healed),
-        "healing_success_rate": round(len(healed) / len(runs), 3) if runs else None,
+        # Success = healed / runs that reached a decision (healed, failed, needs a person, rejected...).
+        "healing_runs": len(decided), "healed": len(healed), "healing_runs_total": len(runs),
+        "healing_not_decided": dict(Counter(r.status for r in runs if r.status in NOT_DECIDED)),
+        "healing_success_rate": round(len(healed) / len(decided), 3) if decided else None,
         "healing_mttr_seconds": mean_seconds([(aware(r.detected_at), aware(r.resolved_at)) for r in healed]),
         "recovery_attempts": sum(len(e.recovery_log or []) for e in events),
         "escalations": sum(e.status == "escalated" for e in events),

@@ -68,10 +68,11 @@ if ops is None:
 else:
     rate, total = figures.get("healing_success_rate"), figures.get("healing_runs")
     note = ("Not reported" if total is None else "No runs in the window" if not total
-            else f"{figures.get('healed')} healed of {total} runs")
+            else f"{figures.get('healed')} healed of {total} decided runs")
     tile(health_cols[3], f"Self-healing success ({figures.get('window_days', 7)} days)", insights.percent(rate),
          None if rate is None else "healed" if rate == 1 else "degraded", note,
-         help="Share of self-healing runs verified healed (operations overview).")
+         help="Healed runs out of runs that reached a decision. Superseded, cleared, baseline and in-progress "
+              "runs are not counted as failures (operations overview).")
     tile(health_cols[4], f"Mean time to heal ({figures.get('window_days', 7)} days)",
          insights.duration(figures.get("healing_mttr_seconds")), None,
          "Detection to verified heal", help="Mean of recorded detection-to-heal times; nothing is estimated.")

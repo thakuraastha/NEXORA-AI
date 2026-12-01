@@ -1,6 +1,7 @@
 import httpx
 import streamlit as st
 from client import setup, api, authorized, need_admin, BASE, invalidate, cached_get, action_id
+import insights
 
 setup("Workspace operations")
 st.caption("Back up projects and release history, review access events, or inspect a request trace.")
@@ -46,10 +47,17 @@ if item:
             st.session_state["operations.backup_bytes"],
             file_name=f"nexora-{item['id']}.sqlite",
         )
-if st.button("Read audit history", disabled=not authorized("operator")):
-    st.session_state["operations.audit"] = api("GET", "/api/audit")
-if st.session_state.get("operations.audit") is not None:
-    st.dataframe(st.session_state["operations.audit"], hide_index=True)
+if st.button("Refresh audit, operations and topology", icon=":material/refresh:"):
+    from client import invalidate
+
+    invalidate("operations.audit", "operations.slow", "operations.ablation", "operations.topology")
+if authorized("operator"):
+    st.markdown("**Audit history**")
+    audit = insights.fetch("operations.audit", "/api/audit")["value"]
+    if audit:
+        st.dataframe(audit, hide_index=True)
+    elif audit == []:
+        st.caption("No audited actions recorded yet.")
 trace = st.text_input("Request trace ID", value=st.query_params.get("trace_id", ""), max_chars=32)
 if st.button("Inspect trace", disabled=len(trace) != 32):
     result = api("GET", f"/api/traces/{trace}")
@@ -62,14 +70,11 @@ st.info(
     "Restore is an offline operation. Follow docs/OPERATIONS.md after stopping the backend and preserving the current database."
 )
 
-if st.button("Load slow operations for this time window"):
-    params = {}
-    for source, target in [("from", "start_ms"), ("to", "end_ms")]:
-        value = st.query_params.get(source, "")
-        if value.isdigit():
-            params[target] = int(value)
-    st.session_state["operations.slow"] = api("GET", "/api/traces", params=params)
-for span in (st.session_state.get("operations.slow") or [])[:8]:
+window = "&".join(f"{target}={st.query_params[source]}" for source, target in [("from", "start_ms"), ("to", "end_ms")]
+                  if st.query_params.get(source, "").isdigit())
+st.markdown("**Slowest operations" + (" in the selected time window**" if window else " recently**"))
+slow = insights.fetch("operations.slow." + window, "/api/traces" + ("?" + window if window else ""))["value"] or []
+for span in slow[:8]:
     st.link_button(
         f"Investigate {span['operation']} · {span['duration_seconds']:.2f}s",
         "/Workspace_Operations?trace_id=" + span["trace_id"],
@@ -87,9 +92,7 @@ with st.expander("Observed ablation experiments — Table V"):
     st.caption(
         "Controlled, isolated Kubernetes experiments. These counts are not estimates of production failure probability."
     )
-    if st.button("Load observed ablation report"):
-        st.session_state["operations.ablation"] = api("GET", "/api/experiments/latest")
-    observed = st.session_state.get("operations.ablation")
+    observed = insights.fetch("operations.ablation", "/api/experiments/latest")["value"]
     if observed and observed.get("status") == "observed":
         st.caption("Run: " + observed["run_id"] + " · namespace: " + observed["namespace"])
         st.dataframe(observed["table"], hide_index=True, width="stretch")
@@ -106,16 +109,15 @@ with st.expander("Observed ablation experiments — Table V"):
         st.info(observed.get("detail", "No completed run is available."))
 
 with st.expander("Verified runtime topology and service links"):
-    if st.button("Refresh Kubernetes topology"):
-        st.session_state["operations.topology"] = api("GET", "/api/operations/topology")
-    topology = st.session_state.get("operations.topology")
+    topology = insights.fetch("operations.topology", "/api/operations/topology")["value"]
     if topology:
-        st.caption("Observed at " + topology["observed_at"] + " · " + topology["execution"])
-        st.dataframe(topology["components"], hide_index=True)
-        st.dataframe(topology["nodes"], hide_index=True)
+        st.caption("Observed at " + str(topology.get("observed_at", "")) + (" · " + topology["execution"] if topology.get("execution") else ""))
+        st.dataframe(topology.get("components", []), hide_index=True)
+        if topology.get("nodes"):
+            st.dataframe(topology["nodes"], hide_index=True)
         if topology.get("cluster_error"):
             st.warning(topology["cluster_error"])
-        for label, url in topology["links"].items():
+        for label, url in (topology.get("links") or {}).items():
             st.link_button(label, url)
 
 with st.expander("Workspace, GitHub and Grafana access guide"):

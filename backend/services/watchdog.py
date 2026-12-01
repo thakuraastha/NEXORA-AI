@@ -581,6 +581,26 @@ def cycle(db, due=None, **dependencies):
     return summary
 
 
+def retire_heartbeat(db, name):
+    """Stop supervising an activity: its heartbeat record and gauges go, and its open events resolve.
+    For activities that ended for good, such as the heartbeat a failure-injection test registers."""
+    beat = db.scalar(select(Heartbeat).where(Heartbeat.name == name))
+    if beat is None:
+        return False
+    db.delete(beat)
+    for event in db.scalars(select(OperationalEvent).where(OperationalEvent.correlation_key == f"heartbeat/{name}",
+                                                           OperationalEvent.kind.in_({"heartbeat_missed", "heartbeat_failed"}),
+                                                           OperationalEvent.status != "resolved")):
+        event.status, event.resolved_at = "resolved", now()
+    db.commit()
+    for gauge in (HEARTBEAT_AGE, HEARTBEAT_LATE):
+        try:
+            gauge.remove(name)
+        except KeyError:
+            pass
+    return True
+
+
 def heartbeat(db, name, status="ok", detail=None, deadline_seconds=None):
     beat = db.get(Heartbeat, name) or Heartbeat(name=name)
     beat.status, beat.detail, beat.last_seen = status, detail or {}, now()
