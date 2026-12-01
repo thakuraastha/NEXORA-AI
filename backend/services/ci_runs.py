@@ -51,39 +51,99 @@ def executed(runs):
     return [r for r in runs if r.get("conclusion") not in {"not_run", "skipped"}]
 
 
-def cloud_builds(request, branch="main", commits=10):
-    """Cloud Build's CI/CD result for each recent commit of ``branch`` it built (newest first). Commits it did
-    not build (documentation-only pushes) and builds still waiting or running are not listed."""
+def commit_checks(request, branch="main", commits=10):
+    """[(commit, check runs)] for the newest ``commits`` commits of ``branch``; the per-commit look-ups run in
+    parallel (one GitHub request each), so the whole read costs about one round trip."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    history = request("GET", "commits", params={"sha": branch, "per_page": commits})
+
+    def checks(commit):
+        return request("GET", f"commits/{commit['sha']}/check-runs", params={"per_page": 100}).get("check_runs", [])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return list(zip(history, pool.map(checks, history)))
+
+
+def _summary(commit, check, branch):
+    return {"branch": branch, "commit_sha": commit["sha"], "conclusion": check["conclusion"],
+            "url": check.get("details_url") or check.get("html_url"), "completed_at": check.get("completed_at"),
+            "check": check.get("name"), "message": (commit.get("commit") or {}).get("message", "").splitlines()[0][:120]}
+
+
+def _decisive(check, app):
+    return ((check.get("app") or {}).get("slug") == app and check.get("status") == "completed"
+            and check.get("conclusion") in DECISIVE)
+
+
+def cloud_builds(pairs, branch="main"):
+    """Cloud Build's CI/CD result for each commit it built (newest first). Commits it did not build
+    (documentation-only pushes) and builds still waiting or running are not listed."""
     results = []
-    for commit in request("GET", "commits", params={"sha": branch, "per_page": commits}):
-        checks = request("GET", f"commits/{commit['sha']}/check-runs", params={"per_page": 100}).get("check_runs", [])
-        for check in checks:
-            if (check.get("app") or {}).get("slug") == CLOUD_BUILD_APP and check.get("status") == "completed" \
-                    and check.get("conclusion") in DECISIVE:
-                results.append({"commit_sha": commit["sha"], "branch": branch, "conclusion": check["conclusion"],
-                                "workflow": "Cloud Build CI/CD", "url": check.get("details_url") or check.get("html_url"),
-                                "completed_at": check.get("completed_at"),
-                                "message": (commit.get("commit") or {}).get("message", "").splitlines()[0][:120]})
-                break
+    for commit, checks in pairs:
+        check = next((c for c in checks if _decisive(c, CLOUD_BUILD_APP)), None)
+        if check:
+            results.append({**_summary(commit, check, branch), "workflow": "Cloud Build CI/CD"})
     return results
 
 
-def verified_ci(request, branch="main", commits=15):
-    """The newest decisive CI result on ``branch``: Cloud Build's check run, or an executed NEXORA CI run.
-
-    Commits whose build was not needed (documentation-only pushes start no build) are skipped, not counted.
-    Returns None when no decisive result is found in the last ``commits`` commits."""
-    history = request("GET", "commits", params={"sha": branch, "per_page": commits})
-    for commit in history:
-        sha = commit["sha"]
-        checks = request("GET", f"commits/{sha}/check-runs", params={"per_page": 100}).get("check_runs", [])
-        for check in checks:
-            app = (check.get("app") or {}).get("slug")
-            executed = app == CLOUD_BUILD_APP or (app == "github-actions" and check.get("name") == "verify")
-            if executed and check.get("status") == "completed" and check.get("conclusion") in DECISIVE:
-                return {"branch": branch, "commit_sha": sha, "conclusion": check["conclusion"],
-                        "source": "Cloud Build" if app == CLOUD_BUILD_APP else "GitHub Actions",
-                        "check": check.get("name"), "url": check.get("details_url") or check.get("html_url"),
-                        "completed_at": check.get("completed_at"),
-                        "message": (commit.get("commit") or {}).get("message", "").splitlines()[0][:120]}
+def verified_ci(pairs, job_executed, branch="main"):
+    """The newest decisive CI result on ``branch``: Cloud Build's check run, else GitHub Actions' verify job
+    when it actually ran (``job_executed(check id)``; a check run's id is its job's id). A verify job GitHub
+    never started is not a result. Commits nothing verified (documentation-only pushes) are skipped."""
+    for commit, checks in pairs:
+        cloud = next((c for c in checks if _decisive(c, CLOUD_BUILD_APP)), None)
+        if cloud:
+            return {**_summary(commit, cloud, branch), "source": "Cloud Build"}
+        actions = next((c for c in checks if c.get("name") == "verify" and _decisive(c, "github-actions")), None)
+        if actions and (actions["conclusion"] == "success" or job_executed(actions["id"])):
+            return {**_summary(commit, actions, branch), "source": "GitHub Actions"}
     return None
+
+
+class Snapshot:
+    """A value recomputed at most every ``ttl`` seconds. A stale value is served at once while one background
+    thread refreshes it, so readers never wait on GitHub after the first read; a failed refresh keeps the last
+    good value. Only the first read of a key (or after clear()) computes inline."""
+
+    def __init__(self, ttl):
+        self.ttl, self.lock, self.values, self.refreshing = ttl, threading.Lock(), {}, set()
+
+    def clear(self):
+        with self.lock:
+            self.values.clear()
+
+    def get(self, key, compute):
+        import time
+
+        with self.lock:
+            entry = self.values.get(key)
+            stale = entry is not None and time.monotonic() - entry[0] > self.ttl
+            start = stale and key not in self.refreshing
+            if start:
+                self.refreshing.add(key)
+        if entry is None:
+            value = compute()
+            with self.lock:
+                self.values[key] = (time.monotonic(), value)
+            return value
+        if start:
+            threading.Thread(target=self._refresh, args=(key, compute), daemon=True).start()
+        return entry[1]
+
+    def _refresh(self, key, compute):
+        import logging
+        import time
+
+        try:
+            value = compute()
+            with self.lock:
+                self.values[key] = (time.monotonic(), value)
+        except Exception as exc:
+            logging.getLogger("nexora.ci").warning("CI snapshot %s not refreshed: %s", key[0], type(exc).__name__)
+        finally:
+            with self.lock:
+                self.refreshing.discard(key)
+
+
+SNAPSHOTS = Snapshot(ttl=60)

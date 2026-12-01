@@ -17,8 +17,10 @@ def runs(include_not_run: bool = False, db: Session = Depends(get_db)):
     them) have no result and are left out unless include_not_run=true."""
     from backend.services.ci_runs import executed
 
+    from backend.services.ci_runs import SNAPSHOTS
+
     gh = GitHubService()
-    found = gh.runs()
+    found = SNAPSHOTS.get(("runs", getattr(gh, "repo", None), type(gh).__qualname__), gh.runs)
     return [gh.normalize(run) for run in (found if include_not_run else executed(found))]
 
 

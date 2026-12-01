@@ -58,30 +58,35 @@ def check(name, app, conclusion, status="completed"):
             "details_url": f"https://ci/{name}", "completed_at": "2026-12-01T20:10:00Z"}
 
 
+def pairs_for(checks, order, messages=None):
+    def request(method, path, params=None):
+        if path == "commits":
+            return [commit(sha, (messages or {}).get(sha, "change")) for sha in order]
+        return {"check_runs": checks[path.split("/")[1]]}
+
+    return ci_runs.commit_checks(request)
+
+
 def test_verified_ci_is_the_newest_decisive_result_skipping_docs_only_and_pending_builds():
     checks = {
         "c3": [check("prepare-delivery", "github-actions", "skipped")],            # docs-only push: no build
         "c2": [check("nexora-deploy (p)", "google-cloud-build", None, "queued")],  # awaiting approval
         "c1": [check("nexora-deploy (p)", "google-cloud-build", "success")],
     }
-
-    def request(method, path, params=None):
-        if path == "commits":
-            return [commit("c3"), commit("c2"), commit("c1", "Ship it")]
-        return {"check_runs": checks[path.split("/")[1]]}
-
-    result = ci_runs.verified_ci(request)
+    result = ci_runs.verified_ci(pairs_for(checks, ["c3", "c2", "c1"], {"c1": "Ship it"}), lambda job: True)
     assert result["commit_sha"] == "c1" and result["conclusion"] == "success"
     assert result["source"] == "Cloud Build" and result["message"] == "Ship it"
 
 
-def test_verified_ci_reports_a_real_failure():
-    def request(method, path, params=None):
-        if path == "commits":
-            return [commit("c1")]
-        return {"check_runs": [check("verify", "github-actions", "failure")]}
-
-    assert ci_runs.verified_ci(request)["conclusion"] == "failure"
+def test_verified_ci_reports_a_real_failure_but_not_a_verify_job_github_never_started():
+    ran = {**check("verify", "github-actions", "failure"), "id": 11}
+    never = {**check("verify", "github-actions", "failure"), "id": 12}
+    executed = {11: True, 12: False}
+    assert ci_runs.verified_ci(pairs_for({"c1": [ran]}, ["c1"]), executed.get)["conclusion"] == "failure"
+    # GitHub lists the never-started verify job first; Cloud Build's real result on the same commit wins.
+    both = {"c1": [never, check("nexora-deploy (p)", "google-cloud-build", "success")]}
+    assert ci_runs.verified_ci(pairs_for(both, ["c1"]), executed.get)["source"] == "Cloud Build"
+    assert ci_runs.verified_ci(pairs_for({"c1": [never]}, ["c1"]), executed.get) is None
 
 
 def test_watchdog_does_not_open_a_ci_incident_for_a_run_github_never_started(client):
@@ -129,12 +134,45 @@ def test_cloud_builds_lists_each_built_commit_once_newest_first():
               "c2": [check("nexora-deploy (p)", "google-cloud-build", "success")],
               "c1": [check("nexora-deploy (p)", "google-cloud-build", "failure"),
                      check("nexora-deploy (p)", "google-cloud-build", "success")]}
-
-    def request(method, path, params=None):
-        if path == "commits":
-            return [commit("c3"), commit("c2", "Ship"), commit("c1")]
-        return {"check_runs": checks[path.split("/")[1]]}
-
-    builds = ci_runs.cloud_builds(request)
+    builds = ci_runs.cloud_builds(pairs_for(checks, ["c3", "c2", "c1"], {"c2": "Ship"}))
     assert [(b["commit_sha"], b["conclusion"]) for b in builds] == [("c2", "success"), ("c1", "failure")]
     assert builds[0]["workflow"] == "Cloud Build CI/CD" and builds[0]["message"] == "Ship"
+
+
+def test_snapshot_serves_the_last_value_at_once_and_refreshes_in_the_background():
+    import threading
+    import time
+
+    snapshot = ci_runs.Snapshot(ttl=0)
+    calls, release = [], threading.Event()
+
+    def compute():
+        calls.append(1)
+        if len(calls) > 1:
+            release.wait(2)  # a slow GitHub
+        return len(calls)
+
+    assert snapshot.get("k", compute) == 1                 # first read computes inline
+    started = time.monotonic()
+    assert snapshot.get("k", compute) == 1                 # stale: served at once, refresh started
+    assert time.monotonic() - started < 0.5
+    release.set()
+    for _ in range(50):
+        if snapshot.get("k", lambda: 99) == 2:
+            break
+        time.sleep(0.02)
+    assert snapshot.get("k", lambda: 99) in {2, 99} and len(calls) == 2
+
+
+def test_a_failed_refresh_keeps_the_last_good_value():
+    import time
+
+    snapshot = ci_runs.Snapshot(ttl=0)
+    assert snapshot.get("k", lambda: "good") == "good"
+
+    def broken():
+        raise RuntimeError("GitHub down")
+
+    snapshot.get("k", broken)
+    time.sleep(0.1)
+    assert snapshot.values["k"][1] == "good" and not snapshot.refreshing

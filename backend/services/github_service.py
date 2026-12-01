@@ -104,20 +104,24 @@ class GitHubService:
         runs = self.request("GET", "actions/runs", params={"per_page": 20})["workflow_runs"]
         return classify(runs, lambda run_id: self.request("GET", f"actions/runs/{run_id}/jobs"))
 
+    def commit_checks(self, branch="main"):
+        """Check runs of the recent commits of ``branch``, shared by the CI views (60 s snapshot)."""
+        from backend.services.ci_runs import SNAPSHOTS, commit_checks
+
+        return SNAPSHOTS.get(("checks", self.repo, branch), lambda: commit_checks(self.request, branch))
+
     def cloud_builds(self, branch="main"):
         from backend.services.ci_runs import cloud_builds
 
-        return cloud_builds(self.request, branch)
+        return cloud_builds(self.commit_checks(branch), branch)
 
     def verified_ci(self, branch="main"):
-        from backend.services.ci_runs import verified_ci
+        from backend.services.ci_runs import never_started, verified_ci
 
-        return verified_ci(self.request, branch)
+        def executed(job_id):
+            return not never_started({"jobs": [self.request("GET", f"actions/jobs/{job_id}")]})
 
-    def run(self, run_id):
-        run = self.request("GET", f"actions/runs/{run_id}")
-        jobs = self.request("GET", f"actions/runs/{run_id}/jobs")["jobs"]
-        return {**self.normalize(run), "jobs": jobs}
+        return verified_ci(self.commit_checks(branch), executed, branch)
 
     def normalize(self, run):
         trusted = (
