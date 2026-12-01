@@ -31,7 +31,9 @@ def preflight(gh, kube, name, image):
     def registry():
         repository = image.split("ghcr.io/", 1)[1].rsplit(":", 1)[0]
         sha = image.rsplit(":", 1)[1]
-        credential = gh.client.headers["Authorization"].removeprefix("Bearer ")
+        # GitHubService keeps its request headers on .headers (it has no .client); reading .client raised
+        # AttributeError, so this check failed and every release was refused (found live, 2 Dec).
+        credential = gh.headers["Authorization"].removeprefix("Bearer ")
         with httpx.Client(timeout=15) as transport:
             auth = transport.get(
                 "https://ghcr.io/token",
