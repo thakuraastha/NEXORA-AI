@@ -315,7 +315,9 @@ def test_selftest_database_case_checks_the_migrated_schema(tmp_path, monkeypatch
     upgrade(engine)
     monkeypatch.setattr("backend.core.database.SessionLocal", sessionmaker(engine))
     passed, detail = selftest.database()
-    assert passed and detail["schema"].startswith("0004")
+    from backend.core.migrations import HEAD
+
+    assert passed and detail["schema"] == HEAD
     engine.dispose()
 
 

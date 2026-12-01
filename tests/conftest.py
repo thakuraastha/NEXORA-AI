@@ -92,6 +92,14 @@ def incident_memory(monkeypatch, request):
             def _select_relevance_score_fn(self):
                 return lambda similarity: similarity  # scores are already cosine similarities
 
+            def similarity_search_with_relevance_scores(self, query, k=4, filter=None, **kwargs):
+                # Chroma's dict filter ({"field": value} or {"$and": [...]}) on metadata, as in production.
+                if isinstance(filter, dict):
+                    clauses = filter.get("$and", [filter])
+                    wanted = {k: v for clause in clauses for k, v in clause.items()}
+                    filter = lambda doc: all(doc.metadata.get(k) == v for k, v in wanted.items())  # noqa: E731
+                return super().similarity_search_with_relevance_scores(query, k=k, filter=filter, **kwargs)
+
         return CosineStore(TokenEmbeddings())
 
     monkeypatch.setattr(incident_service, "store", store)

@@ -369,6 +369,24 @@ def template_change(evidence):
 # --------------------------------------------------------------------------- planning
 
 
+def as_utc(moment):
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def incident_record(run, evidence, diagnosis):
+    """Structured incident fields from measured evidence (spec 11). Severity is observed, not guessed:
+    critical when no replica of the workload is Ready (an outage), warning when it is degraded."""
+    pods = evidence.get("pods") or []
+    current = next((r["revision"] for r in reversed(evidence.get("revisions") or [])
+                    if r["template"].get("spec") == evidence["template"].get("spec")), None)
+    return {"application": f"{run.namespace}/{run.deployment}",
+            "severity": "critical" if pods and not any(p["ready"] for p in pods) else "warning",
+            "category": incident_service.category(diagnosis), "confidence": diagnosis.get("confidence", ""),
+            "image_digest": ",".join(sorted({c["image"] for c in evidence["template"]["spec"]["containers"]})),
+            "deployment_version": f"revision {current}" if current is not None else None,
+            "metrics": evidence.get("metrics") or {}, "events": evidence.get("events") or []}
+
+
 def already_healthy(k, run, evidence):
     from backend.services.kubernetes_service import healthy
 
@@ -609,6 +627,7 @@ def process(run_id, factory=None, cluster=None):
             log = evidence_log(evidence)
             _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
             run.incident_id, run.diagnosed_at = incident.id, now()
+            incident_service.enrich(db, incident, **incident_record(run, evidence, diagnosis))
             run.evidence_json = {k: v for k, v in evidence.items() if k != "revisions"} | {
                 "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis}
             plan = plan_remediation(evidence, diagnosis)
@@ -661,6 +680,10 @@ def approve(db, run, content_hash, actor, cluster=None):
         if incident:
             # Only a verified outcome becomes trusted remediation knowledge.
             incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
+            passed = ", ".join(sorted(verification["checks"]))
+            incident_service.enrich(db, incident, recovery_seconds=round((run.resolved_at - as_utc(run.detected_at)).total_seconds(), 1),
+                                    lessons_learned=f"{incident.category}: '{run.plan_json['summary']}' restored the "
+                                                    f"service; verified by {passed}.")
     else:
         failed = sorted(name for name, ok in verification["checks"].items() if not ok)
         run.status = "redeploy_failed"
@@ -674,6 +697,9 @@ def approve(db, run, content_hash, actor, cluster=None):
             run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
         if incident:
             incident_service.update(db, incident, deployment_status="rolled_back")
+            # A failed fix is remembered, labelled as failed, and never becomes trusted knowledge.
+            incident_service.enrich(db, incident, lessons_learned=f"{incident.category}: '{run.plan_json['summary']}' did not "
+                                                                  f"restore the service (failed: {', '.join(failed)}).")
     OUTCOMES.labels(run.status).inc()
     db.commit()
     return run

@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     watchdog_job_heartbeat_seconds: int = 180
     watchdog_generation_deadline_seconds: int = 2700
     watchdog_ci_deadline_seconds: int = 3600
+    # Incident memory retention: unverified records age out sooner than verified (trusted) knowledge.
+    incident_retention_untrusted_days: int = 90
+    incident_retention_trusted_days: int = 365
     # Read-only credential used only by the watchdog to read GitHub Actions run results (CI/CD
     # reliability metrics, failed and stuck runs). Never used to write to GitHub.
     github_ci_read_token: str = ""

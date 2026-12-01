@@ -14,6 +14,9 @@ from sqlalchemy import select
 from backend.models.tables import Incident
 
 VALIDATION_STATES = {"not_run", "passed", "failed"}
+SEVERITIES = {"unknown", "info", "warning", "critical"}
+RECORD_FIELDS = {"application", "severity", "category", "confidence", "commit_sha", "image_digest",
+                 "deployment_version", "metrics", "events", "recovery_seconds", "lessons_learned"}
 DEPLOYMENT_STATES = {"not_deployed", "awaiting_approval", "deployed", "rolled_back", "rejected"}
 # Cosine relevance (0..1) below which a past incident is not "similar"; tuned on the chaos lab set.
 MIN_RELEVANCE = 0.55
@@ -47,6 +50,7 @@ def store():
 def document(row):
     fix = row.fix_json or {}
     return "\n".join(filter(None, [
+        f"Category: {row.category}" if row.category and row.category != "unknown" else "",
         row.signal,
         "Diagnosis: " + row.summary,
         "Root cause: " + row.root_cause if row.root_cause else "",
@@ -54,13 +58,23 @@ def document(row):
     ]))
 
 
+def trusted(row):
+    """Only a fix that passed isolated validation and was deployed and verified is trusted knowledge."""
+    return row.validation_status == "passed" and row.deployment_status == "deployed"
+
+
+def metadata(row):
+    """Filterable vector metadata (Chroma accepts scalars only)."""
+    return {"incident_id": row.id, "category": row.category or "unknown", "severity": row.severity or "unknown",
+            "application": row.application or "", "source": row.source, "trusted": trusted(row)}
+
+
 def index(row):
     """Upsert the incident into the vector index. Failure to index never loses the SQL record."""
     try:
         from langchain_core.documents import Document
 
-        store().add_documents([Document(page_content=document(row), metadata={"incident_id": row.id})],
-                              ids=[f"incident-{row.id}"])
+        store().add_documents([Document(page_content=document(row), metadata=metadata(row))], ids=[f"incident-{row.id}"])
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident %s not indexed: %s", row.id, type(exc).__name__)
 
@@ -100,6 +114,67 @@ def update(db, row, *, fix=None, validation_status=None, deployment_status=None,
     return row
 
 
+def enrich(db, row, **fields):
+    """Fill the structured record (spec 11). Unknown fields are refused; evidence is bounded and redacted."""
+    from backend.core.security import redact
+
+    unknown = set(fields) - RECORD_FIELDS
+    if unknown:
+        raise ValueError(f"unknown incident fields: {sorted(unknown)}")
+    if fields.get("severity") is not None and fields["severity"] not in SEVERITIES:
+        raise ValueError(f"severity must be one of {sorted(SEVERITIES)}")
+    for name, value in fields.items():
+        if value is None:
+            continue
+        if name == "metrics":
+            row.metrics_json = {k: v for k, v in dict(value).items()}
+        elif name == "events":
+            row.events_json = [{k: redact(str(v))[:300] for k, v in e.items()} for e in list(value)[-10:]]
+        elif name in {"lessons_learned"}:
+            row.lessons_learned = redact(str(value))[:2000]
+        else:
+            setattr(row, name, value if name == "recovery_seconds" else str(value)[:300])
+    db.flush()
+    index(row)
+    return row
+
+
+def category(diagnosis):
+    """The failure class: the first specific deterministic signature found, else the first found."""
+    from backend.services.rag_service import SIGNATURES
+
+    found = diagnosis.get("signals") or {}
+    specific = [name for name, *_rest, is_specific in SIGNATURES if is_specific and name in found]
+    generic = [name for name, *_ in SIGNATURES if name in found]
+    return (specific or generic or ["unknown"])[0]
+
+
+def prune(db, now=None, untrusted_days=None, trusted_days=None):
+    """Retention: unverified incidents older than untrusted_days and verified ones older than trusted_days
+    leave both SQLite and the vector index. Returns the number removed."""
+    from datetime import timedelta
+
+    from backend.core.config import settings
+    from backend.models.tables import now as utcnow
+
+    cfg, moment = settings(), now or utcnow()
+    untrusted_cutoff = moment - timedelta(days=untrusted_days or cfg.incident_retention_untrusted_days)
+    trusted_cutoff = moment - timedelta(days=trusted_days or cfg.incident_retention_trusted_days)
+    stale = [row for row in db.scalars(select(Incident).where(Incident.updated_at < untrusted_cutoff))
+             if not trusted(row) or row.updated_at < trusted_cutoff]
+    if not stale:
+        return 0
+    ids = [f"incident-{row.id}" for row in stale]
+    for row in stale:
+        db.delete(row)
+    db.flush()
+    try:
+        store().delete(ids=ids)
+    except Exception as exc:  # the SQL record is authoritative; a stale vector only resolves to nothing
+        logging.getLogger("nexora.incidents").warning("Pruned incidents not removed from the index: %s", type(exc).__name__)
+    return len(stale)
+
+
 def outcome(row):
     if row.deployment_status == "deployed" and row.validation_status == "passed":
         return "resolved: validated fix deployed"
@@ -116,17 +191,20 @@ def summary(row, relevance=None):
     return {"incident_id": row.id, "source": row.source, "summary": row.summary, "root_cause": row.root_cause,
             "fix": (row.fix_json or {}).get("explanation", ""), "fix_file": (row.fix_json or {}).get("file_path", ""),
             "outcome": outcome(row), "occurrences": row.occurrences, "resolution": row.resolution,
-            # Only a fix that passed isolated validation and was deployed and verified is trusted knowledge.
-            "trusted": row.validation_status == "passed" and row.deployment_status == "deployed",
+            "trusted": trusted(row), "application": row.application, "severity": row.severity,
+            "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
+            "image_digest": row.image_digest, "deployment_version": row.deployment_version,
+            "recovery_seconds": row.recovery_seconds, "lessons_learned": row.lessons_learned,
             "seen_at": row.updated_at.isoformat() if row.updated_at else None,
             **({"relevance": round(relevance, 3)} if relevance is not None else {})}
 
 
-def similar(db, signal, k=3, exclude=None):
-    """Past incidents most similar to this failure signal, best first; empty when memory is empty."""
+def similar(db, signal, k=3, exclude=None, where=None):
+    """Past incidents most similar to this failure signal, best first; empty when memory is empty.
+    where: optional metadata filter, e.g. {"category": "oom_killed"} or {"trusted": True}."""
     try:
         # An empty index simply returns no hits; no private store internals are inspected.
-        hits = store().similarity_search_with_relevance_scores(signal, k=k + 1)
+        hits = store().similarity_search_with_relevance_scores(signal, k=k + 1, **({"filter": where} if where else {}))
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident recall unavailable: %s", type(exc).__name__)
         return []
