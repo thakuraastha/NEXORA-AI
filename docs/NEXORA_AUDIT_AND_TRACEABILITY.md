@@ -249,7 +249,7 @@ Expected output is the requirement itself.
 | FC-1 | Business logic and output verified, not just HTTP 200 | VERIFIED AND PASSING | Blackbox body checks (`"total":20`); `NexoraLabAppIncorrect` fired on a wrong answer with HTTP 200 |
 | FC-2 | AI outputs validated against schemas | IMPLEMENTED BUT UNVERIFIED | `DiagnosisResult` Pydantic validation, JSON schema for the model |
 | FC-3 | Detect loops and malformed output | PARTIALLY IMPLEMENTED | Repeat-penalty retry in `llm_service.py`; no watchdog event |
-| FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic, and model headlines checked against measurements since PR #26) / model text alone is weak: it contradicted the measurement in all 5 live slow-response runs | G3 |
+| FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic, and model headlines checked against measurements since PR #26) / model text alone is weak: its headline contradicted the measured timeout in 4 of 4 live slow-response runs | G3 |
 | FC-5 | Post-deploy smoke tests and digest match | VERIFIED AND PASSING | `verify_rollout.py` |
 | FC-6 | Roll back healthy-but-wrong deployments | VERIFIED AND PASSING | Wrong output with HTTP 200 healed live at 332 s, `functional_output` true |
 
