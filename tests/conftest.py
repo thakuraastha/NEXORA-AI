@@ -104,3 +104,13 @@ def incident_memory(monkeypatch, request):
 
     monkeypatch.setattr(incident_service, "store", store)
     return store
+
+
+@pytest.fixture(autouse=True)
+def fresh_ci_snapshots():
+    """CI views cache GitHub reads for 60 s per process; every test starts without them."""
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.clear()
+    yield
+    SNAPSHOTS.clear()
