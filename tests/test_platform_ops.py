@@ -52,7 +52,7 @@ def test_admission_policies_cover_every_workload_kind_and_have_negative_controls
     assert policy["kind"] == "ValidatingPolicy" and policy["spec"]["validationActions"] == ["Deny"]
     assert policy["spec"]["failurePolicy"] == "Fail"
     namespaces = policy["spec"]["matchConstraints"]["namespaceSelector"]["matchExpressions"][0]["values"]
-    assert set(namespaces) == {"nexora", "nexora-validation", "nexora-chaos", "nexora-delivery"}
+    assert set(namespaces) == {"nexora", "nexora-validation", "nexora-chaos", "nexora-delivery", "nexora-staging"}
     assert set(policy["spec"]["autogen"]["podControllers"]["controllers"]) >= {"deployments", "jobs", "statefulsets"}
     messages = " ".join(v["message"] for v in policy["spec"]["validations"])
     for concern in ["digest", "hostPath", "privileged", "capabilities", "non-root", "limits", "secretKeyRef"]:

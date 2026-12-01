@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     chroma_path: str = str(ROOT / "data/chroma")
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     kube_namespace: str = "nexora"
+    # Staging namespace for the applications NEXORA releases (kubernetes/staging.yaml); production is kube_namespace.
+    staging_namespace: str = "nexora-staging"
     kubeconfig: str = ""
     kube_read_config: str = ""
     kube_write_config: str = ""

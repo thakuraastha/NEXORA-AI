@@ -27,7 +27,9 @@ for dep in rows:
     cols[0].metric("Desired replicas", dep["desired_replicas"])
     cols[1].metric("Ready replicas", dep["ready_replicas"])
     cols[2].metric("Rollout", dep["status"])
-    st.caption(f"Namespace: {dep['namespace']} · Revision: {dep['revision']}")
+    st.caption(
+        f"Namespace: {dep['namespace']} · Environment: {dep.get('environment') or 'n/a'} · Revision: {dep['revision']}"
+    )
     st.code("\n".join(dep["images"]), language="text")
     with st.expander("Deployment details and conditions"):
         st.json(dep)
@@ -55,6 +57,15 @@ for dep in rows:
             st.info("No pods returned for this deployment.")
 st.subheader("Authorized release")
 st.caption("Only an exact SHA-tagged image with successful trusted main CI can be released.")
+with st.expander("Staging release target"):
+    if st.button("Load staging deployments"):
+        st.session_state["kube.staging"] = api("GET", "/api/deployments", params={"environment": "staging"})
+    if st.session_state.get("kube.staging") is not None:
+        st.dataframe(st.session_state["kube.staging"], width="stretch", hide_index=True)
+environment = st.radio("Release environment", ["staging", "production"], horizontal=True, key="kube.environment")
+st.caption(
+    "Release to staging first. Production accepts only an image whose exact digest passed staging's post-deploy checks."
+)
 image = st.text_input(
     "Exact tested image", placeholder="ghcr.io/owner/repository:40-character-commit-sha", key="kube.image"
 )
@@ -63,7 +74,11 @@ if image and not valid_image:
     st.warning("Enter a lowercase GHCR image reference with its full 40-character commit SHA.")
 need_admin()
 if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image and active)):
-    response = api("POST", "/api/deployments/nexora-app/release", json={"image": image, "project_id": active["id"]})
+    response = api(
+        "POST",
+        "/api/deployments/nexora-app/release",
+        json={"image": image, "project_id": active["id"], "environment": environment},
+    )
     st.session_state["kube.release"] = response
     st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("kube.deployments", "/api/deployments", True)

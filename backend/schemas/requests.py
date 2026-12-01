@@ -1,3 +1,4 @@
+from typing import Literal
 from pydantic import BaseModel, Field, StrictBool
 
 
@@ -56,6 +57,8 @@ class RollbackRequest(BaseModel):
 class DeployRequest(BaseModel):
     image: str = Field(pattern=r"^ghcr\.io/[a-z0-9._/-]+:[a-f0-9]{40}$")
     project_id: int | None = None
+    # Target release environment; production requires a staging pass of the same image digest.
+    environment: Literal["staging", "production"] = "production"
 
 
 class ProjectUpdate(BaseModel):

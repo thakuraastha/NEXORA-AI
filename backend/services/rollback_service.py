@@ -6,6 +6,7 @@ from backend.core.config import settings
 from backend.services.kubernetes_service import healthy
 from backend.models.tables import Deployment, RollbackEvent
 from backend.core.telemetry import operation, OUTCOMES
+from backend.services.environments import PRODUCTION, environment, running_digest
 
 HEALTHY_TEMPLATE = "nexora.ai/healthy-template"
 HEALTHY_REVISION = "nexora.ai/healthy-revision"
@@ -35,12 +36,14 @@ def wait_healthy(kube, name):
     raise TimeoutError("Deployment readiness verification timed out")
 
 
-def record_deployment(db, kube, data, status, project_id=None):
+def record_deployment(db, kube, data, status, project_id=None, image_digest=""):
     row = Deployment(
         project_id=project_id,
         namespace=kube.namespace,
+        environment=getattr(kube, "environment", PRODUCTION),
         deployment_name=data["metadata"]["name"],
         image_reference=data["spec"]["template"]["spec"]["containers"][0]["image"],
+        image_digest=image_digest,
         revision=(data["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
         status=status,
     )
@@ -93,7 +96,10 @@ def rollback(kube, name, db, reason):
 
 
 @operation("deployment")
-def deploy(kube, name, image, db, project_id=None):
+def deploy(kube, name, image, db, project_id=None, expected_digest=""):
+    """Release `image` to the environment `kube` targets. A production promotion passes the digest
+    staging verified; a rollout whose pods resolve any other digest fails and is recovered."""
+    target = environment(getattr(kube, "environment", PRODUCTION))
     kube.acquire(name)
     try:
         before = kube.raw(name)
@@ -103,6 +109,7 @@ def deploy(kube, name, image, db, project_id=None):
         for container in template["spec"]["containers"]:
             if container["name"] == "app":
                 container["image"] = image
+                container["resources"] = copy.deepcopy(target.resources)
                 container["startupProbe"] = {
                     "httpGet": {"path": "/health", "port": 8000},
                     "periodSeconds": 3,
@@ -122,6 +129,7 @@ def deploy(kube, name, image, db, project_id=None):
                 "spec": {
                     "template": template,
                     "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}},
+                    "replicas": target.replicas,
                 },
             },
         )
@@ -130,9 +138,18 @@ def deploy(kube, name, image, db, project_id=None):
             if not contains_expected(current["spec"]["template"]["spec"]["containers"], template["spec"]["containers"]):
                 raise RuntimeError("Unexpected image during rollout verification")
             kube.smoke(name)
-            row = record_deployment(db, kube, current, "healthy", project_id)
+            digest = running_digest(kube, name, image)
+            if expected_digest and digest != expected_digest:
+                raise RuntimeError("Running image digest differs from the digest verified in staging")
+            row = record_deployment(db, kube, current, "healthy", project_id, digest)
             OUTCOMES.labels("release", "healthy").inc()
-            return {"status": "healthy", "deployment_id": row.id, "image": image}
+            return {
+                "status": "healthy",
+                "deployment_id": row.id,
+                "image": image,
+                "environment": target.name,
+                "image_digest": digest,
+            }
         except Exception as exc:
             try:
                 failed = kube.raw(name)
@@ -155,6 +172,7 @@ def deploy(kube, name, image, db, project_id=None):
             details = diagnostics
             return {
                 "status": "deployment_failed",
+                "environment": target.name,
                 "image": image,
                 "recovery": result,
                 "cause": type(exc).__name__,
