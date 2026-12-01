@@ -17,7 +17,7 @@ VALIDATION_STATES = {"not_run", "passed", "failed"}
 SEVERITIES = {"unknown", "info", "warning", "critical"}
 RECORD_FIELDS = {"application", "severity", "category", "confidence", "commit_sha", "image_digest",
                  "deployment_version", "metrics", "events", "recovery_seconds", "lessons_learned"}
-DEPLOYMENT_STATES = {"not_deployed", "awaiting_approval", "deployed", "rolled_back", "rejected"}
+DEPLOYMENT_STATES = {"not_deployed", "awaiting_approval", "deployed", "rolled_back", "rejected", "unverified"}
 # Cosine relevance (0..1) below which a past incident is not "similar"; tuned on the chaos lab set.
 MIN_RELEVANCE = 0.55
 VOLATILE = re.compile(
@@ -180,6 +180,8 @@ def outcome(row):
         return "resolved: validated fix deployed"
     if row.deployment_status == "rolled_back":
         return "fix deployed then rolled back"
+    if row.deployment_status == "unverified":
+        return "fix deployed but not verified; the deployment was changed by another actor"
     if row.validation_status == "failed":
         return "proposed fix failed isolated validation"
     if row.validation_status == "passed":

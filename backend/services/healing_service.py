@@ -696,7 +696,8 @@ def approve(db, run, content_hash, actor, cluster=None):
             k.replace_template(run.namespace, run.deployment, before)
             run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
         if incident:
-            incident_service.update(db, incident, deployment_status="rolled_back")
+            reverted = run.message.endswith("reverted to the pre-approval template")
+            incident_service.update(db, incident, deployment_status="rolled_back" if reverted else "unverified")
             # A failed fix is remembered, labelled as failed, and never becomes trusted knowledge.
             incident_service.enrich(db, incident, lessons_learned=f"{incident.category}: '{run.plan_json['summary']}' did not "
                                                                   f"restore the service (failed: {', '.join(failed)}).")
