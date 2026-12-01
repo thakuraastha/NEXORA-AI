@@ -4,7 +4,7 @@ import copy
 
 import pytest
 
-from tests.test_self_healing import evidence, pod, template
+from tests.test_self_healing import evidence, healing, pod, template  # noqa: F401 (healing is a fixture)
 
 
 def lab_evidence(mode_before="none", mode_after="wrong-output", business=None, metrics=None):
@@ -230,3 +230,73 @@ def test_a_wrong_headline_is_not_confirmed_even_if_a_listed_cause_is_right(monke
     right = {**draft, "summary": "The application returns an incorrect business result (total 19, expected 20)"}
     monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: right)
     assert rag_service.model_diagnosis(log)["confidence"] == "confirmed"
+
+
+class _Api:
+    """Kubernetes API double for Cluster.verify: dicts in, dicts out."""
+
+    def __init__(self, pods, replica_sets, deployment):
+        self.pods, self.replica_sets, self.deployment_doc = pods, replica_sets, deployment
+
+    def read_namespaced_deployment(self, name, namespace, **kwargs):
+        return self.deployment_doc
+
+    def list_namespaced_replica_set(self, namespace, **kwargs):
+        return {"items": self.replica_sets}
+
+    def list_namespaced_pod(self, namespace, **kwargs):
+        return {"items": self.pods}
+
+    def connect_get_namespaced_service_proxy_with_path(self, name, namespace, path, **kwargs):
+        body = b'{"status": "ok"}' if path == "health" else b'{"quantity":2,"total":20}'
+        return type("R", (), {"status": 200, "data": body})()
+
+
+def _pod(hash_, ready, waiting=""):
+    return {"metadata": {"name": f"shop-{hash_}-x", "labels": {"app": "shop", "pod-template-hash": hash_}},
+            "spec": {"containers": [{"image": "img@sha256:" + "a" * 64}]},
+            "status": {"phase": "Running", "containerStatuses": [{"ready": ready, "restartCount": 3 if waiting else 0,
+                                                                  "state": {"waiting": {"reason": waiting}} if waiting else {}}]}}
+
+
+def test_verification_judges_the_new_release_not_a_leftover_crashing_pod():
+    """Live 1 Dec: a correct OOM fix was reverted because the old ReplicaSet's crash-looping pod still ran."""
+    from backend.services.healing_service import Cluster
+
+    deployment = {"metadata": {"annotations": {"deployment.kubernetes.io/revision": "3",
+                                               "nexora.ai/functional-path": "quote/2",
+                                               "nexora.ai/functional-expect": '"total":\\s*20\\b'}},
+                  "spec": {"selector": {"matchLabels": {"app": "shop"}}}}
+    owner = [{"name": "shop"}]
+    replica_sets = [{"metadata": {"labels": {"pod-template-hash": "new"}, "ownerReferences": owner,
+                                  "annotations": {"deployment.kubernetes.io/revision": "3"}}},
+                    {"metadata": {"labels": {"pod-template-hash": "old"}, "ownerReferences": owner,
+                                  "annotations": {"deployment.kubernetes.io/revision": "2"}}}]
+    api = _Api([_pod("new", True), _pod("old", False, "CrashLoopBackOff")], replica_sets, deployment)
+    cluster = Cluster.__new__(Cluster)
+    cluster.apps, cluster.core, cluster.serialize = api, api, lambda value: value
+    template = {"spec": {"containers": [{"image": "img@sha256:" + "a" * 64}]}}
+    result = cluster.verify("nexora-chaos", "shop", template, seconds=0)
+    assert result["passed"] and result["checks"]["all_ready"] and result["checks"]["failure_cleared"]
+    api.pods = [_pod("new", False, "CrashLoopBackOff")]
+    assert not cluster.verify("nexora-chaos", "shop", template, seconds=0)["passed"], "the new release itself failing still fails"
+
+
+def test_a_failed_verification_never_overwrites_someone_elses_later_change(client, healing):  # noqa: F811
+    """Live 1 Dec: the revert restored the faulty pre-approval template over the operator's baseline."""
+    from tests.test_self_healing import AUTH, FakeCluster, evidence, pod, run_to_validation
+
+    class Contended(FakeCluster):
+        def replace_template(self, namespace, name, template):
+            super().replace_template(namespace, name, template)
+            return 5
+
+        def generation(self, namespace, name):
+            return 6  # changed by another actor after NEXORA applied its fix
+
+    cluster = Contended(evidence([pod(last_terminated_reason="OOMKilled")]), verification_passes=False)
+    db, run = run_to_validation(client, healing, cluster)
+    healing.Cluster = lambda: cluster
+    result = client.post(f"/api/healing/runs/{run.id}/approve", json={"content_hash": run.content_hash}, headers=AUTH).json()
+    assert result["status"] == "redeploy_failed" and "not reverted" in result["message"]
+    assert len(cluster.patches) == 1, "only NEXORA's own fix was applied; no revert over the other change"

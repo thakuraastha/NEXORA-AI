@@ -45,9 +45,9 @@ def on_signal(signum, _frame):
     raise Interrupted(128 + signum)
 
 
-def kubectl(*args, stdin=None):
+def kubectl(*args, stdin=None, timeout=60):
     return subprocess.run(["kubectl", "-n", NAMESPACE, *args], input=stdin, capture_output=True, text=True, check=True,
-                          timeout=60).stdout
+                          timeout=timeout).stdout
 
 
 def deployment():
@@ -61,9 +61,9 @@ def set_template(template):
 
 def healthy(timeout=180):
     try:
-        kubectl("rollout", "status", f"deployment/{NAME}", f"--timeout={timeout}s")
+        kubectl("rollout", "status", f"deployment/{NAME}", f"--timeout={timeout}s", timeout=timeout + 30)
         return True
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return False
 
 
@@ -76,12 +76,16 @@ def business_answer():
     return bool(re.search(BUSINESS_EXPECT, body)), body.strip()[:200]
 
 
-def api(method, path, body=None):
+# An approval redeploys, waits up to 180 s for the rollout and observes stability for 60 s.
+APPROVE_TIMEOUT = 420
+
+
+def api(method, path, body=None, timeout=60):
     request = urllib.request.Request(os.environ["NEXORA_API"].rstrip("/") + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": "Bearer " + os.environ["NEXORA_TOKEN"],
                                               "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -188,7 +192,8 @@ def experiment(kind, baseline, approve, detect_timeout):
                   remediation=planned, remediation_expected=kind_expected, remediation_correct=planned == kind_expected,
                   validation=(detail.get("validation") or {}).get("reason"))
     if approve and run["status"] == "awaiting_approval":
-        healed = api("POST", f"/api/healing/runs/{run['id']}/approve", {"content_hash": run["content_hash"]})
+        healed = api("POST", f"/api/healing/runs/{run['id']}/approve", {"content_hash": run["content_hash"]},
+                     timeout=APPROVE_TIMEOUT)
         correct, body = business_answer()
         checks = ((healed.get("validation") or {}).get("post_deploy_verification") or {}).get("checks")
         result.update(status=healed["status"], recovered=healed["status"] == "healed" and healthy(120) and correct,

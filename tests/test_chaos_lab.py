@@ -119,3 +119,18 @@ def test_failure_matrix_shares_the_lock_and_restores_on_sigterm():
     assert matrix.LOCK == load("chaos_lab").LOCK
     with pytest.raises(SystemExit):
         matrix.on_signal(15, None)
+
+
+def test_client_waits_long_enough_for_an_approval_and_a_rollout():
+    """Live 1 Dec: a 60 s client timeout aborted the run while the approval was still verifying."""
+    import subprocess
+
+    lab = load("chaos_lab")
+    assert lab.APPROVE_TIMEOUT >= 180 + 60 + 60
+
+    def slow(*args, **kwargs):
+        assert kwargs["timeout"] > 180, "the subprocess must outlive kubectl's own --timeout"
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+    lab.kubectl = slow
+    assert lab.healthy(180) is False

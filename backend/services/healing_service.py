@@ -219,8 +219,23 @@ class Cluster:
                     LOG.warning("Validation clone cleanup incomplete for run %s", run_id)
 
     def replace_template(self, namespace, name, template):
+        """Apply the template; returns the Deployment generation it produced (to detect later edits)."""
         patch = [{"op": "replace", "path": "/spec/template", "value": template}]
-        self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
+        result = self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
+        return getattr(getattr(result, "metadata", None), "generation", None)
+
+    def generation(self, namespace, name):
+        return self.deployment(namespace, name)["metadata"].get("generation")
+
+    def current_pod_hash(self, namespace, name, deployment):
+        """pod-template-hash of the Deployment's current ReplicaSet (the one at its current revision)."""
+        revision = (deployment["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision")
+        selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        for rs in self.serialize(self.apps.list_namespaced_replica_set(namespace, label_selector=selector, _request_timeout=10))["items"]:
+            owned = any(o.get("name") == name for o in rs["metadata"].get("ownerReferences") or [])
+            if owned and (rs["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision") == revision:
+                return (rs["metadata"].get("labels") or {}).get("pod-template-hash")
+        return None
 
     def verify(self, namespace, name, template, seconds=60):
         """Correctness, not just a running container: the app's own health answer through its Service,
@@ -231,9 +246,13 @@ class Cluster:
         deployment = self.deployment(namespace, name)
         selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
         checks, restarts, started = {}, None, time.monotonic()
+        # Judge only the new release: a crash-looping pod of the old ReplicaSet that has not been
+        # removed yet must not fail a correct fix (observed live on 1 Dec: a healed OOM was reverted).
+        current = self.current_pod_hash(namespace, name, deployment)
         while True:
             pods = [p for p in self.serialize(self.core.list_namespaced_pod(namespace, label_selector=selector, _request_timeout=10))["items"]
-                    if not p["metadata"].get("deletionTimestamp") and p.get("status", {}).get("phase") == "Running"]
+                    if not p["metadata"].get("deletionTimestamp") and p.get("status", {}).get("phase") == "Running"
+                    and (current is None or (p["metadata"].get("labels") or {}).get("pod-template-hash") == current)]
             statuses = [s for p in pods for s in (p.get("status", {}).get("containerStatuses") or [])]
             running_images = sorted(c["image"] for p in pods for c in p["spec"]["containers"])
             checks["approved_images_running"] = bool(pods) and all(i in images for i in running_images)
@@ -630,7 +649,7 @@ def approve(db, run, content_hash, actor, cluster=None):
     run.status, run.approved_by, run.message = "approved", actor, "Approved; redeploying the validated template"
     db.commit()
     incident = db.get(Incident, run.incident_id) if run.incident_id else None
-    k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
+    applied = k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
     verification = {"passed": False, "checks": {"rollout_healthy": False}}
     if k.wait_healthy(run.namespace, run.deployment, 180):
         verification = k.verify(run.namespace, run.deployment, run.plan_json["template"], VERIFY_SECONDS)
@@ -643,10 +662,16 @@ def approve(db, run, content_hash, actor, cluster=None):
             # Only a verified outcome becomes trusted remediation knowledge.
             incident_service.update(db, incident, deployment_status="deployed", resolution=run.plan_json["summary"])
     else:
-        k.replace_template(run.namespace, run.deployment, before)
         failed = sorted(name for name, ok in verification["checks"].items() if not ok)
         run.status = "redeploy_failed"
-        run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
+        if applied is not None and k.generation(run.namespace, run.deployment) != applied:
+            # Someone else changed the Deployment while it was verified: reverting would overwrite their
+            # change with the old (failing) template (observed live on 1 Dec). Leave it to them.
+            run.message = ("Post-deploy verification failed (" + ", ".join(failed) + "); the Deployment was changed by "
+                           "another actor meanwhile, so it was not reverted")
+        else:
+            k.replace_template(run.namespace, run.deployment, before)
+            run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
         if incident:
             incident_service.update(db, incident, deployment_status="rolled_back")
     OUTCOMES.labels(run.status).inc()
