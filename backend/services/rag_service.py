@@ -133,6 +133,11 @@ SIGNATURES = [
     ("slow_response", r"business check GET \S+: .*no answer within [\d.]+ s",
      "The application responds too slowly: its declared business check got no answer within the time limit",
      "Restore the last verified release and compare the latency introduced by the latest rollout", True),
+    # The kubelet's own event: the probe reached the container and got 404, so it asks for a path the application
+    # does not serve (a misconfigured probe), not an application that is down or slow.
+    ("probe_path_missing", r"(Readiness|Liveness|Startup) probe failed: HTTP probe failed with statuscode: 404",
+     "Health probes request a path the application does not serve (HTTP 404)",
+     "Restore the probe configuration of the last verified release, or point the probe at the served health path", True),
     ("crash_loop", r"CrashLoopBackOff|Back-off restarting failed container", "Container keeps exiting during start-up",
      "Read the previous container's last log lines for the exception that stops it", False),
     ("unavailable", r"\b503\b|Service Unavailable|connection refused|ECONNREFUSED", "A dependency is refusing or failing requests",
@@ -170,7 +175,8 @@ def grade(result, found, engine):
                 "invalid_env": ("environment", "env", "variable"), "db_connectivity": ("database", "db ", "connect"),
                 "cpu_throttled": ("cpu", "throttl"), "functional_error": ("server error", "5xx", "503", "unavailable"),
                 "functional_mismatch": ("incorrect", "wrong", "unexpected", "business", "result", "output", "answer"),
-                "slow_response": ("slow", "latency", "timed out", "timeout", "too long", "no answer")}
+                "slow_response": ("slow", "latency", "timed out", "timeout", "too long", "no answer"),
+                "probe_path_missing": ("probe", "health check", "readiness", "liveness", "404")}
     if specific and (engine == "deterministic" or any(k in text for name in specific for k in keywords[name])):
         return "confirmed"
     if result.get("evidence") or found:

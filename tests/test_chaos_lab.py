@@ -17,8 +17,11 @@ def load(name):
     return module
 
 
+PROBE = {"httpGet": {"path": "/health", "port": "http", "scheme": "HTTP"}, "periodSeconds": 3, "timeoutSeconds": 1}
 TEMPLATE = {"spec": {"containers": [{"name": "app", "image": "r/validation@sha256:" + "a" * 64,
                                      "env": [{"name": "CHAOS_MODE", "value": "none"}],
+                                     "readinessProbe": copy.deepcopy(PROBE),
+                                     "livenessProbe": {**copy.deepcopy(PROBE), "periodSeconds": 10, "failureThreshold": 3},
                                      "resources": {"limits": {"cpu": "250m", "memory": "128Mi"}}}]}}
 
 
@@ -104,7 +107,8 @@ def test_a_failed_cleanup_is_reported_not_hidden(lab, monkeypatch, tmp_path):
 
 def test_every_fault_has_an_expected_remediation_and_diagnosis_words():
     lab = load("chaos_lab")
-    for fault in ["oom", "crash-after-rollout", "bad-image", "bad-env", "cpu-throttle", "slow-response"]:
+    for fault in ["oom", "crash-after-rollout", "bad-image", "bad-env", "cpu-throttle", "slow-response", "probe-failure",
+                  "config-drift"]:
         kind, words = lab.EXPECTED[fault]
         assert words and (kind is None or kind in {"rollback", "increase_memory", "increase_cpu"})
         template = copy.deepcopy(TEMPLATE)
@@ -140,3 +144,91 @@ def test_metrics_count_only_measured_values_not_the_presence_of_the_metrics_line
     assert load("chaos_lab").measured({"a": "unavailable", "b": None}) == 0
     assert load("chaos_lab").measured({"a": 0.97, "b": 0, "c": "unavailable", "d": True}) == 2
     assert load("chaos_lab").measured(None) == 0
+
+
+def env(template):
+    return {e["name"]: e["value"] for e in template["spec"]["containers"][0]["env"]}
+
+
+def injected(lab, fault):
+    calls = []
+    lab.set_template = calls.append
+    lab.inject(fault, copy.deepcopy(TEMPLATE))
+    return calls[0]["spec"]["containers"][0], calls[0]
+
+
+def test_probe_failure_moves_only_the_probes_to_a_path_the_app_does_not_serve():
+    lab = load("chaos_lab")
+    container, template = injected(lab, "probe-failure")
+    assert container["readinessProbe"]["httpGet"]["path"] == container["livenessProbe"]["httpGet"]["path"] == "/healthz"
+    assert container["readinessProbe"]["httpGet"]["port"] == "http" and container["livenessProbe"]["periodSeconds"] == 10
+    original = TEMPLATE["spec"]["containers"][0]
+    assert container["image"] == original["image"] and env(template) == {"CHAOS_MODE": "none"}, "business path untouched"
+    assert lab.EXPECTED["probe-failure"][0] == "rollback" and "probe" in lab.EXPECTED["probe-failure"][1]
+    without = copy.deepcopy(TEMPLATE)
+    for name in ("readinessProbe", "livenessProbe"):
+        without["spec"]["containers"][0].pop(name)
+    with pytest.raises(ValueError, match="no HTTP probe"):
+        lab.inject("probe-failure", without)
+
+
+def test_config_drift_is_an_out_of_band_price_edit_healed_by_rollback_not_gitops():
+    lab = load("chaos_lab")
+    container, template = injected(lab, "config-drift")
+    assert env(template) == {"CHAOS_MODE": "none", "PRICE": "12"}, "no fault mode: only the live configuration changed"
+    original = TEMPLATE["spec"]["containers"][0]
+    assert container["image"] == original["image"] and container["readinessProbe"] == original["readinessProbe"]
+    assert lab.EXPECTED["config-drift"][0] == "rollback" and "incorrect" in lab.EXPECTED["config-drift"][1]
+    # The docstring's premise: Argo CD does not manage the chaos lab, so NexoraConfigDrift cannot see this edit.
+    import yaml
+
+    application = next(yaml.safe_load_all((ROOT / "kubernetes/gitops/application.yaml").read_text()))
+    assert "chaos" not in application["spec"]["source"]["directory"]["include"]
+
+
+def test_the_lab_app_answers_from_its_price_and_serves_only_the_baseline_probe_path(monkeypatch):
+    """config-drift needs PRICE to matter outside bad-env; probe-failure needs /healthz to be unserved."""
+    import yaml
+
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all((ROOT / "kubernetes/chaos/lab.yaml").read_text())}
+    container = docs[("Deployment", "chaos-shop")]["spec"]["template"]["spec"]["containers"][0]
+    lab = load("chaos_lab")
+    assert container["readinessProbe"]["httpGet"]["path"] == container["livenessProbe"]["httpGet"]["path"] == lab.HEALTH_PATH
+    code = compile(docs[("ConfigMap", "chaos-shop-code")]["data"]["shop.py"], "shop.py", "exec")
+    answers = {}
+    for price in (None, "12"):
+        monkeypatch.setenv("CHAOS_MODE", "none")
+        if price is None:
+            monkeypatch.delenv("PRICE", raising=False)
+        else:
+            monkeypatch.setenv("PRICE", price)
+        shop = {"__name__": "shop"}
+        exec(code, shop)
+        answers[price] = shop["quote"](2)["total"]
+        paths = {route.path for route in shop["app"].routes}
+        assert lab.HEALTH_PATH in paths and "/healthz" not in paths
+    assert answers == {None: 20, "12": 24}
+
+
+def test_new_faults_are_accepted_and_cleanup_restores_probes_and_configuration(lab, monkeypatch, tmp_path, capsys):
+    assert lab.main(["--faults", "probe-failure,config-drift", "--report", str(tmp_path / "r.json")]) == 0
+    assert json.loads(capsys.readouterr().out)["plan"]["faults"] == ["probe-failure", "config-drift"]
+    # A previous run killed mid-experiment left both faults live: they must not become the baseline.
+    left = copy.deepcopy(TEMPLATE)
+    left["spec"]["containers"][0]["env"].append({"name": "PRICE", "value": "12"})
+    for name in ("readinessProbe", "livenessProbe"):
+        left["spec"]["containers"][0][name]["httpGet"]["path"] = "/healthz"
+    lab.state["template"] = left
+
+    def run(kind, baseline, approve, timeout):
+        lab.inject(kind, baseline)
+        return {"fault": kind, "detected": True, "time_to_detect_s": 60}
+
+    monkeypatch.setattr(lab, "experiment", run)
+    assert lab.main(["--faults", "probe-failure,config-drift", "--confirm", "--report", str(tmp_path / "r.json")]) == 0
+    baseline, probe, after_probe, drift, after_drift = lab.state["patches"]
+    assert baseline == TEMPLATE, "baseline: probes on /health, no PRICE"
+    assert probe["spec"]["containers"][0]["readinessProbe"]["httpGet"]["path"] == "/healthz"
+    assert env(drift)["PRICE"] == "12"
+    assert after_probe == after_drift == TEMPLATE
+    assert all(r["cleanup_verified"] for r in json.loads((tmp_path / "r.json").read_text())["results"])

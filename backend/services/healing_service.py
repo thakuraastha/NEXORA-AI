@@ -508,7 +508,10 @@ def plan_remediation(evidence, diagnosis):
     # A functional probe failure (HTTP 503, or a wrong answer with HTTP 200) after a rollout is as much a
     # broken release as a crash loop: restore the previous revision.
     functional = evidence.get("alert") in FUNCTIONAL_ALERTS
-    crashing = functional or {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
+    # A probe asking for a path the app does not serve keeps new pods unready even when only readiness is wrong
+    # (no restarts, no waiting reason): that release is as broken as a crash loop.
+    misprobed = "probe_path_missing" in (diagnosis.get("signals") or {}) and any(not p["ready"] for p in evidence["pods"])
+    crashing = functional or misprobed or {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
         p["restarts"] and not p["ready"] for p in evidence["pods"])
     previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
     # Restore the last verified healthy release (recorded by the watchdog after a business check), not
