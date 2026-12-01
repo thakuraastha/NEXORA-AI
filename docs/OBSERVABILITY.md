@@ -86,7 +86,7 @@ Measured on the deployed system (single trials unless stated). Every line is an 
 | Mandatory test (spec 9) | Detection | Diagnosis | Recovery | Verdict |
 |---|---|---|---|---|
 | Ollama inference timeout / AI diagnosis unavailable | 45 s; circuit open at 120 s | Deterministic, "confirmed", correct, 0.1 s | Cleared 180 s after the fault was removed | Pass |
-| Stalled AI generation | Not cancelled by the watchdog within 180 s; the worker restart sweep marked it interrupted | — | — | **Fail (live)**; unit-tested path only |
+| Stalled AI generation | Re-checked 1 Dec: the idle worker marks the stale job `interrupted` in 1.0 s, before the watchdog cycle | — | Recovered by the worker; the watchdog cancel (dead worker thread) is unit-tested only | Pass (recovery); the 30 Nov "fail" was the test design |
 | FastAPI / ChromaDB failure | Blackbox `NexoraEndpointDown` and `NexoraWatchdogStalled` (FastAPI); ChromaDB check unit-tested | — | — | Not injected live (would take down the single production backend) |
 | CrashLoopBackOff (crash after rollout), 3 runs | 181, 156, 115 s | Cause named 3 of 3 (missing configuration key) | `rollback`, healed at 387, 357, 322 s | Pass |
 | ImagePullBackOff (bad image), 3 runs | 85, 95, 90 s | Cause named 3 of 3 | `rollback`, healed at 307, 322, 307 s | Pass |
@@ -112,7 +112,9 @@ The six chaos faults ran 3 rounds each on `85233a5` (1 Dec 07:35–09:19 UTC). A
 
 Recovery times include the approval step. Every cleanup was verified, with the business answer `total: 20`.
 **Prometheus metrics were missing from every one of these diagnoses**: the pod pattern was invalid PromQL
-(HTTP 400). The fix is PR #23; until it is deployed and re-run, metric evidence counts as failing.
+(HTTP 400). After PR #23 was deployed, a re-run of CPU throttling and OOM (2 rounds, 11:10–11:33 UTC) measured 5 of 5
+metrics in all 4 runs and filed both CPU failures as `cpu_throttled`. Slow responses were never named because the
+timeout was recorded as `MaxRetryError`; the fix is PR #24.
 The full per-run table is in section 4a of `NEXORA_AUDIT_AND_TRACEABILITY.md`.
 
 MTTD from a real Alertmanager delivery: 233 s. Overhead before and after, and the cost impact, are in section 5 of the audit document.

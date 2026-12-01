@@ -130,6 +130,9 @@ SIGNATURES = [
     ("functional_mismatch", r"business check .*returned an unexpected answer",
      "The application returns an incorrect business result while its containers are running",
      "Restore the last verified release and review the change made by the latest rollout", True),
+    ("slow_response", r"business check GET \S+: .*no answer within [\d.]+ s",
+     "The application responds too slowly: its declared business check got no answer within the time limit",
+     "Restore the last verified release and compare the latency introduced by the latest rollout", True),
     ("crash_loop", r"CrashLoopBackOff|Back-off restarting failed container", "Container keeps exiting during start-up",
      "Read the previous container's last log lines for the exception that stops it", False),
     ("unavailable", r"\b503\b|Service Unavailable|connection refused|ECONNREFUSED", "A dependency is refusing or failing requests",
@@ -166,7 +169,8 @@ def grade(result, found, engine):
                 "config_error": ("secret", "configmap", "config"), "disk_full": ("disk", "space", "storage"),
                 "invalid_env": ("environment", "env", "variable"), "db_connectivity": ("database", "db ", "connect"),
                 "cpu_throttled": ("cpu", "throttl"), "functional_error": ("server error", "5xx", "503", "unavailable"),
-                "functional_mismatch": ("incorrect", "wrong", "unexpected", "business", "result", "output", "answer")}
+                "functional_mismatch": ("incorrect", "wrong", "unexpected", "business", "result", "output", "answer"),
+                "slow_response": ("slow", "latency", "timed out", "timeout", "too long", "no answer")}
     if specific and (engine == "deterministic" or any(k in text for name in specific for k in keywords[name])):
         return "confirmed"
     if result.get("evidence") or found:

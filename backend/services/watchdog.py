@@ -20,7 +20,7 @@ import threading
 import time
 
 from prometheus_client import Counter, Gauge
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from backend.core.config import settings
 from backend.models.tables import GenerationJob, Heartbeat, OperationalEvent
@@ -344,11 +344,21 @@ def escalate(db, event, finding):
     from backend.services.rag_service import deterministic_diagnosis
 
     peer = db.scalar(select(OperationalEvent).where(OperationalEvent.correlation_key == event.correlation_key,
-                                                    OperationalEvent.incident_id.is_not(None),
-                                                    OperationalEvent.status != "resolved"))
-    if peer is not None:
-        event.incident_id = peer.incident_id  # correlated: one incident, no duplicate diagnosis
-    else:
+                                                    or_(OperationalEvent.incident_id.is_not(None),
+                                                        OperationalEvent.healing_run_id.is_not(None)),
+                                                    OperationalEvent.status != "resolved", OperationalEvent.id != event.id))
+    if peer is not None:  # correlated: one incident, no duplicate diagnosis
+        event.incident_id, event.healing_run_id = peer.incident_id, peer.healing_run_id
+    if finding.escalate_to_healing and event.healing_run_id is None:
+        from backend.services import healing_service
+
+        namespace, deployment = finding.escalate_to_healing
+        runs = healing_service.detect(db, [{"labels": {"namespace": namespace, "deployment": deployment,
+                                                       "alertname": "watchdog:" + finding.check}}], trigger="watchdog")
+        if runs:  # the run records the incident from its evidence and links this event (link_events)
+            event.healing_run_id = runs[0].id
+            healing_service.schedule(runs[0].id)
+    if event.incident_id is None and event.healing_run_id is None:
         log = finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
         diagnosis = deterministic_diagnosis(log, reason="watchdog escalation")
         incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="watchdog")
@@ -358,15 +368,6 @@ def escalate(db, event, finding):
                                 category=finding.check, confidence=diagnosis.get("confidence", ""),
                                 commit_sha=sha if len(sha) == 40 else None)
         event.incident_id = incident.id
-    if finding.escalate_to_healing:
-        from backend.services import healing_service
-
-        namespace, deployment = finding.escalate_to_healing
-        runs = healing_service.detect(db, [{"labels": {"namespace": namespace, "deployment": deployment,
-                                                       "alertname": "watchdog:" + finding.check}}], trigger="watchdog")
-        if runs:
-            event.healing_run_id = runs[0].id
-            healing_service.schedule(runs[0].id)
     RECOVERIES.labels(finding.check, "escalated", "escalated").inc()
     LOG.warning("Watchdog escalated %s: %s", finding.check, finding.summary)
 

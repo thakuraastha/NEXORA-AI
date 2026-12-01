@@ -142,19 +142,23 @@ class Cluster:
         path, expect = annotations.get("nexora.ai/functional-path"), annotations.get("nexora.ai/functional-expect", ".+")
         if not path:
             return None
+        started = time.monotonic()
         try:
             response = self.core.connect_get_namespaced_service_proxy_with_path(
-                name + ":http", namespace, path, _preload_content=False, _request_timeout=10)
+                name + ":http", namespace, path, _preload_content=False, _request_timeout=BUSINESS_CHECK_TIMEOUT)
             body = response.data.decode(errors="replace")
             return {"path": path, "expect": expect, "status": response.status, "body": redact(body)[:300],
-                    "matches": response.status == 200 and bool(re.search(expect, body))}
+                    "matches": response.status == 200 and bool(re.search(expect, body)),
+                    "seconds": round(time.monotonic() - started, 1)}
         except Exception as exc:  # an HTTP error status arrives as ApiException with the status
             status = getattr(exc, "status", None)
             body = (getattr(exc, "body", None) or "")
             body = body.decode(errors="replace") if isinstance(body, bytes) else str(body)
             name = type(exc).__name__
+            # urllib3 wraps a read timeout in MaxRetryError, so the class name alone hides it (live, 1 Dec).
+            timed_out = "timeout" in name.lower() or "timed out" in str(exc).lower()
             return {"path": path, "expect": expect, "status": status, "body": redact(body)[:300], "matches": False,
-                    "error": "timed out" if "timeout" in name.lower() else name}
+                    "error": "timed out" if timed_out else name, "seconds": round(time.monotonic() - started, 1)}
 
     def run_clone(self, run_id, namespace, template, seconds):
         """Run the remediated template once in the isolated validation namespace and observe it."""
@@ -304,6 +308,7 @@ METRIC_QUERIES = {
     "unavailable_replicas": 'max(kube_deployment_status_replicas_unavailable{{namespace="{ns}",deployment="{name}"}})',
 }
 CPU_THROTTLED = 0.25
+BUSINESS_CHECK_TIMEOUT = 10  # seconds; a business answer slower than this is a slow-response failure
 MEMORY_NEAR_LIMIT = 0.9
 
 
@@ -422,6 +427,8 @@ def evidence_log(evidence):
     if business:
         verdict = ("answer matches" if business["matches"] else
                    "returned an unexpected answer" if business["status"] == 200 else "failed")
+        if business.get("error") == "timed out":
+            verdict = f"no answer within {business.get('seconds') or BUSINESS_CHECK_TIMEOUT} s"
         lines.append(f"business check GET /{business['path']}: HTTP {business['status']}; expected /{business['expect']}/;"
                      f" {verdict}: {business['body'][:200]}" + (f" (error: {business['error']})" if business.get("error") else ""))
     metrics = evidence.get("metrics") or {}
@@ -541,6 +548,14 @@ def detect(db, alerts, trigger="alert", cluster=None):
         return _detect(db, alerts, trigger, cluster)
 
 
+def link_events(db, run, incident):
+    """Alerts and watchdog findings handed to this run share its incident (one failure, one record)."""
+    from backend.models.tables import OperationalEvent
+
+    db.query(OperationalEvent).filter(OperationalEvent.healing_run_id == run.id,
+                                      OperationalEvent.incident_id.is_(None)).update({"incident_id": incident.id})
+
+
 def supersede(db, fingerprint_, reason, keep=None):
     for stale in db.query(HealingRun).filter(HealingRun.fingerprint == fingerprint_, HealingRun.status.in_(OPEN)):
         if keep is not None and stale.id == keep:
@@ -637,6 +652,7 @@ def process(run_id, factory=None, cluster=None):
             _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose, source="self-healing")
             run.incident_id, run.diagnosed_at = incident.id, now()
             incident_service.enrich(db, incident, **incident_record(run, evidence, diagnosis))
+            link_events(db, run, incident)
             run.evidence_json = {k: v for k, v in evidence.items() if k != "revisions"} | {
                 "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis}
             plan = plan_remediation(evidence, diagnosis)

@@ -245,7 +245,7 @@ def test_a_business_check_timeout_is_named_as_a_timeout():
 
     slow = {"path": "quote/2", "expect": "x", "status": None, "body": "", "matches": False, "error": "timed out"}
     log = evidence_log(lab_evidence(mode_after="slow", business=slow))
-    assert "failed:  (error: timed out)" in log
+    assert "no answer within 10 s:  (error: timed out)" in log, "without a measured duration, the limit is stated"
     assert "time limit" in deterministic_diagnosis(log)["summary"]
 
 
@@ -340,3 +340,44 @@ def test_a_failed_verification_never_overwrites_someone_elses_later_change(clien
 
     record = summary(db.get(Incident, run.incident_id))
     assert record["outcome"].startswith("fix deployed but not verified") and record["trusted"] is False
+
+
+class SlowProxy:
+    """What the Kubernetes client raises live when the proxied request outlives _request_timeout: urllib3 wraps
+    the ReadTimeoutError in a MaxRetryError, so the class name says nothing about time (1 Dec, 3 of 3 runs)."""
+
+    def connect_get_namespaced_service_proxy_with_path(self, name, namespace, path, **kwargs):
+        from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+        raise MaxRetryError(None, "/api/v1/namespaces/nexora-chaos/services/chaos-shop:http/proxy/quote/2",
+                            ReadTimeoutError(None, path, "Read timed out. (read timeout=10)"))
+
+
+def test_a_wrapped_read_timeout_is_recorded_as_a_timeout_with_its_duration():
+    from backend.services.healing_service import Cluster
+
+    cluster = Cluster.__new__(Cluster)
+    cluster.core = SlowProxy()
+    deployment = {"metadata": {"annotations": {"nexora.ai/functional-path": "quote/2"}}}
+    result = cluster.business_check("nexora-chaos", "chaos-shop", deployment)
+    assert result["error"] == "timed out" and result["matches"] is False
+    assert isinstance(result["seconds"], float)
+
+
+def test_a_slow_business_check_is_a_specific_slow_response_cause(monkeypatch):
+    """Live 1 Dec: all 3 slow-response diagnoses said 'repeated restarts'."""
+    from backend.services import rag_service
+    from backend.services.healing_service import evidence_log
+
+    slow = {"path": "quote/2", "expect": "x", "status": None, "body": "", "matches": False, "error": "timed out",
+            "seconds": 10.0}
+    log = evidence_log(lab_evidence(mode_after="slow", business=slow))
+    assert "no answer within 10.0 s" in log
+    result = rag_service.deterministic_diagnosis(log)
+    assert result["confidence"] == "confirmed" and "too slowly" in result["summary"]
+    assert "slow_response" in result["signals"]
+    monkeypatch.setattr(rag_service, "retrieve", lambda q: [])
+    monkeypatch.setattr(rag_service, "complete_json", lambda *a, **kw: {
+        "summary": "The chaos-shop pod is experiencing repeated restarts", "possible_causes": ["restarts"],
+        "evidence_line_numbers": [1], "recommended_checks": ["x"], "corrective_actions": ["x"], "uncertainty": "x"})
+    assert rag_service.model_diagnosis(log)["confidence"] == "probable", "a wrong headline is never confirmed"
