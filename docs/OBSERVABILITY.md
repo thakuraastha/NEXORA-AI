@@ -117,6 +117,9 @@ metrics in all 4 runs and filed both CPU failures as `cpu_throttled`. Slow respo
 timeout was recorded as `MaxRetryError`. After PR #24 (live, 12:21–12:44 UTC) both slow responses were filed as
 `slow_response` with the measured timeout in the evidence, but the model's headline still said "repeated restarts";
 it is graded probable, not confirmed. The same run produced one incident per failure with no alert-only duplicates.
+Since PR #26 a measured cause outranks a contradicting model headline: in the 13:16–13:29 UTC check, 2 of 2 slow
+responses were headlined "responds too slowly … no answer within the time limit" (`headline_source` = measurement),
+with the model's "repeated restarts" kept as a labelled possible cause.
 The full per-run table is in section 4a of `NEXORA_AUDIT_AND_TRACEABILITY.md`.
 
 MTTD from a real Alertmanager delivery: 233 s. Overhead before and after, and the cost impact, are in section 5 of the audit document.

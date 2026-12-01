@@ -29,7 +29,7 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 | Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
-| Implemented but failing | Slow-response headline: the evidence and category are right since PR #24, but the model headline still says "repeated restarts" (2 of 2 live). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23), duplicate incidents (PR #24), leftover-pod verification and revert overwrite (PR #19) |
+| Implemented but failing | The watchdog reports each platform deploy as a vector-store outage (`Recreate` restart). The canary script does not record traffic weights. Fixed and verified live on 1 Dec: Prometheus metric evidence (PR #23), duplicate incidents (PR #24), slow-response headline (PR #26), leftover-pod verification and revert overwrite (PR #19) |
 | Missing | SBOM; staging environment; blue-green; placeholder-output detection; distinct probe-failure and drift chaos faults; Baselines A–D (only complete NEXORA has repeated trials) |
 | Redundant or conflicting | `kubernetes/platform/cloudbuild.yaml` (unreferenced, unpinned); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
 
@@ -94,6 +94,9 @@ The order follows the specification's priorities: correctness, stability, CI/CD,
 | 1 Dec 11:40 | Slow-response diagnosis (root cause) | The business check's read timeout is wrapped in urllib3 `MaxRetryError`, so the evidence said `error: MaxRetryError` and never mentioned time; the model guessed "restarts" (0 of 3). Fix and `slow_response` signature in PR #24 |
 | 1 Dec 12:20 (0b02f1e) | Deploy of #24 (build `607a6840`, approved) | Success; digest verified, self-test passed. Image cleanup kept 17, removed 1 (763 MB) |
 | 1 Dec 12:21–12:44 (0b02f1e) | Live check of PR #24: slow responses and OOM, 2 rounds | 4 of 4 healed with the correct plan, 5 of 5 metrics each. **Incidents: 4 failures → 3 records, 0 alert-only duplicates**; the second slow response counted as a recurrence (`occurrences` 2); all 8 alert events linked to the run's incident. Slow responses filed as `slow_response` with "no answer within 10 s" in the evidence, but **the model headline still said "repeated restarts"** (graded probable; the measured cause is in the uncertainty note). OOM confirmed 2 of 2 |
+| 1 Dec 13:15 (3c0756a) | Deploy of #26 (build `fedb3acf`, approved) | Success; digest verified, self-test passed. Image cleanup removed 1 (763 MB) |
+| 1 Dec 13:16–13:29 (3c0756a) | Live check of PR #26: slow responses, 2 rounds | 2 of 2 healed (rollback, correct). **Headline is the measured cause in 2 of 2**: "The application responds too slowly: … no answer within the time limit", `headline_source` = measurement, graded confirmed; the model's "repeated restarts" kept as "AI's reading". Detect 151 / 131 s, recover 411 / 367 s |
+| 1 Dec 13:15 | Side finding | The watchdog's vector-store check recorded a critical `vector_store_unavailable` incident during the 11:09 deploy and again during the 13:15 deploy (`occurrences` 2): the backend restart (`Recreate`) is reported as an outage |
 
 ## 4a. Chaos experiments: 18 runs on complete NEXORA
 
@@ -246,7 +249,7 @@ Expected output is the requirement itself.
 | FC-1 | Business logic and output verified, not just HTTP 200 | VERIFIED AND PASSING | Blackbox body checks (`"total":20`); `NexoraLabAppIncorrect` fired on a wrong answer with HTTP 200 |
 | FC-2 | AI outputs validated against schemas | IMPLEMENTED BUT UNVERIFIED | `DiagnosisResult` Pydantic validation, JSON schema for the model |
 | FC-3 | Detect loops and malformed output | PARTIALLY IMPLEMENTED | Repeat-penalty retry in `llm_service.py`; no watchdog event |
-| FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic) / VERIFIED AND FAILING (model text for wrong output) | G3 |
+| FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic, and model headlines checked against measurements since PR #26) / model text alone is weak: its headline contradicted the measured timeout in 4 of 4 live slow-response runs | G3 |
 | FC-5 | Post-deploy smoke tests and digest match | VERIFIED AND PASSING | `verify_rollout.py` |
 | FC-6 | Roll back healthy-but-wrong deployments | VERIFIED AND PASSING | Wrong output with HTTP 200 healed live at 332 s, `functional_output` true |
 
@@ -288,7 +291,7 @@ Expected output is the requirement itself.
 | Readiness / liveness | default rules | generic | heuristic |
 | OOMKilled | yes (live ×3) | specific | memory ×2 (live, healed ×3) |
 | CPU throttling | yes (live ×5, `NexoraHealingCPUThrottled`) | specific, from the measured throttled ratio (live ×2 after PR #23) | CPU ×2, cap 1000m (live, healed ×5) |
-| Slow responses | yes (live ×5, functional check) | category `slow_response` from the measured timeout (live ×2 after PR #24); model headline still wrong | rollback (live, healed ×5) |
+| Slow responses | yes (live ×7, functional check) | `slow_response` from the measured timeout; headline is the measured cause since PR #26 (live ×2), the model's reading kept as a labelled cause | rollback (live, healed ×7) |
 | Invalid env vars | yes (live ×3) | specific | rollback (live, healed ×3) |
 | Dependency install | CI | specific | manual code fix |
 | Database connectivity | no | generic | no |
