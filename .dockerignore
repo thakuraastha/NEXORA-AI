@@ -15,6 +15,9 @@ tests/*
 docs/*
 !docs/ACCESS_GUIDE.md
 !docs/RUN_AND_TROUBLESHOOTING.md
+# Recorded chaos and research results, served by /api/research/results on the Benchmarks page.
+!docs/research
+!docs/research/results.json
 *.png
 *.svg
 .env.*
