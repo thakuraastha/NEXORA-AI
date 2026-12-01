@@ -70,9 +70,25 @@ class FakeGitHub:
         assert image == f"ghcr.io/{self.repo}:{SHA}"
 
 
+STAGED_DIGEST = "sha256:" + "c" * 64
+
+
+def stage(image):
+    """Record a staging release of `image` that passed its post-deploy checks (the promotion rule)."""
+    from backend.core.database import get_db
+    from backend.main import app
+    from backend.models.tables import Deployment
+
+    db = next(app.dependency_overrides[get_db]())
+    db.add(Deployment(namespace="nexora-staging", environment="staging", deployment_name="nexora-app",
+                      image_reference=image, image_digest=STAGED_DIGEST, status="healthy"))
+    db.commit()
+
+
 @pytest.fixture
-def delivery_env(monkeypatch):
+def delivery_env(client, monkeypatch):
     gh = FakeGitHub()
+    stage(f"ghcr.io/{gh.repo}:{SHA}")
     monkeypatch.setattr("backend.services.preflight_service.preflight", lambda *a: {"passed": True, "checks": []})
     calls = []
     monkeypatch.setattr(deployments, "GitHubService", lambda: gh)
@@ -80,6 +96,7 @@ def delivery_env(monkeypatch):
     monkeypatch.setattr(deployments, "KubernetesService", lambda **kwargs: object())
 
     def release(*args):
+        assert args[5] == STAGED_DIGEST  # production verifies the digest staging recorded
         calls.append(args[2])
         return {"status": "healthy", "image": args[2], "deployment_id": 1}
 
@@ -215,3 +232,19 @@ def test_reconcile_repairs_reporting_without_redeploy(client, delivery_env, monk
     data["status"]["readyReplicas"] = 0
     assert client.post("/api/deliveries/7/reconcile", headers=AUTH).status_code == 409
     assert len(calls) == 1
+
+
+def test_delivery_without_staging_pass_is_refused_before_any_release(client, delivery_env):
+    from sqlalchemy import delete
+    from backend.core.database import get_db
+    from backend.main import app
+    from backend.models.tables import Deployment
+
+    gh, calls = delivery_env
+    db = next(app.dependency_overrides[get_db]())
+    db.execute(delete(Deployment))
+    db.commit()
+    result = approve(client)
+    assert result.status_code == 409 and "staging" in result.json()["detail"]
+    assert calls == [] and gh.reports == []
+    assert client.get("/api/deliveries").json()[0]["local_status"] is None

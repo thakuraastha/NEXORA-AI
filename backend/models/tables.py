@@ -54,6 +54,9 @@ class Deployment(Base):
     revision: Mapped[str] = mapped_column(default="")
     status: Mapped[str]
     deployed_at: Mapped[datetime] = mapped_column(default=now)
+    # Release environment (staging/production) and the digest the running pods resolved the image to.
+    environment: Mapped[str] = mapped_column(String(16), default="production", server_default="production")
+    image_digest: Mapped[str] = mapped_column(String(71), default="", server_default="")
 
 
 class Diagnosis(Base):

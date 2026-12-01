@@ -29,10 +29,12 @@ def healthy(data):
 
 
 class KubernetesService:
-    def __init__(self, write=False):
+    def __init__(self, write=False, environment="production"):
         from kubernetes import client, config
+        from backend.services.environments import environment as release_environment
 
         cfg = settings()
+        target = release_environment(environment)
         import os
 
         in_cluster = bool(os.getenv("KUBERNETES_SERVICE_HOST"))
@@ -57,7 +59,11 @@ class KubernetesService:
             trace = request_id.get() or uuid.uuid4().hex
             api_client.set_default_header("X-Request-ID", trace)
             api_client.set_default_header("traceparent", traceparent(trace))
-            self.namespace = cfg.kube_namespace
+            # The release target namespace follows the environment; the single operation lock stays in
+            # the platform namespace so staging and production releases never run concurrently.
+            self.environment = target.name
+            self.namespace = target.namespace
+            self.lock_namespace = cfg.kube_namespace
         except Exception as exc:
             raise HTTPException(503, "Kubernetes configuration unavailable") from exc
 
@@ -67,11 +73,18 @@ class KubernetesService:
             self.apps.read_namespaced_deployment(valid_name(name), self.namespace, _request_timeout=10)
         )
 
+    @property
+    def lease_namespace(self):
+        return getattr(self, "lock_namespace", None) or self.namespace
+
     @staticmethod
     def summarize(data):
+        from backend.services.environments import for_namespace
+
         return {
             "name": data["metadata"]["name"],
             "namespace": data["metadata"]["namespace"],
+            "environment": for_namespace(data["metadata"]["namespace"]),
             "desired_replicas": data["spec"].get("replicas", 1),
             "ready_replicas": data.get("status", {}).get("readyReplicas", 0),
             "images": [c["image"] for c in data["spec"]["template"]["spec"]["containers"]],
@@ -113,6 +126,8 @@ class KubernetesService:
             operations.append({"op": "replace", "path": "/spec/template", "value": body["spec"]["template"]})
         if "strategy" in body.get("spec", {}):
             operations.append({"op": "add", "path": "/spec/strategy", "value": body["spec"]["strategy"]})
+        if "replicas" in body.get("spec", {}):
+            operations.append({"op": "replace", "path": "/spec/replicas", "value": body["spec"]["replicas"]})
         # Passing an operation list selects JSON Patch in the official SDK.
         self.apps.patch_namespaced_deployment(
             valid_name(name),
@@ -191,11 +206,11 @@ class KubernetesService:
         from kubernetes.client.exceptions import ApiException
 
         try:
-            return self.coordination.create_namespaced_lease(self.namespace, self._lease_body(name), _request_timeout=10)
+            return self.coordination.create_namespaced_lease(self.lease_namespace, self._lease_body(name), _request_timeout=10)
         except ApiException as exc:
             if exc.status != 409:
                 raise
-        current = self.coordination.read_namespaced_lease(LEASE_NAME, self.namespace, _request_timeout=10)
+        current = self.coordination.read_namespaced_lease(LEASE_NAME, self.lease_namespace, _request_timeout=10)
         if not self.lease_expired(current):
             raise HTTPException(
                 409, f"Another deployment operation holds the cluster lock ({current.spec.holder_identity or 'unknown holder'})"
@@ -204,7 +219,7 @@ class KubernetesService:
         try:
             self.coordination.delete_namespaced_lease(
                 LEASE_NAME,
-                self.namespace,
+                self.lease_namespace,
                 body={
                     "preconditions": {
                         "uid": current.metadata.uid,
@@ -217,7 +232,7 @@ class KubernetesService:
             if exc.status in {404, 409}:
                 raise HTTPException(409, "Another operation replaced the expired cluster lock; retry") from exc
             raise
-        return self.coordination.create_namespaced_lease(self.namespace, self._lease_body(name), _request_timeout=10)
+        return self.coordination.create_namespaced_lease(self.lease_namespace, self._lease_body(name), _request_timeout=10)
 
     def release(self):
         from kubernetes.client.exceptions import ApiException
@@ -226,7 +241,7 @@ class KubernetesService:
             # The uid precondition never deletes a lease another operation now owns.
             self.coordination.delete_namespaced_lease(
                 LEASE_NAME,
-                self.namespace,
+                self.lease_namespace,
                 body={"preconditions": {"uid": self.lease.metadata.uid}},
                 _request_timeout=10,
             )
@@ -294,7 +309,7 @@ class WatchdogCluster(KubernetesService):
         from kubernetes.client.exceptions import ApiException
 
         try:
-            return self.serialize(self.coordination.read_namespaced_lease(LEASE_NAME, self.namespace, _request_timeout=10))
+            return self.serialize(self.coordination.read_namespaced_lease(LEASE_NAME, self.lease_namespace, _request_timeout=10))
         except ApiException as exc:
             if exc.status == 404:
                 return None
@@ -313,7 +328,7 @@ class WatchdogCluster(KubernetesService):
     def delete_expired_lease(self, lease):
         # The uid/resourceVersion preconditions never delete a Lease that was renewed or replaced.
         self.coordination.delete_namespaced_lease(
-            LEASE_NAME, self.namespace, _request_timeout=10,
+            LEASE_NAME, self.lease_namespace, _request_timeout=10,
             body={"preconditions": {"uid": lease["metadata"]["uid"], "resourceVersion": lease["metadata"]["resourceVersion"]}})
 
     def warning_events(self, namespace):

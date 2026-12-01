@@ -10,7 +10,9 @@ from backend.schemas.requests import RollbackRequest, DeployRequest, DeliveryApp
 from backend.services.kubernetes_service import KubernetesService
 from backend.services.rollback_service import rollback, deploy
 from backend.services.github_service import GitHubService
+from backend.services.environments import PRODUCTION, require_staging_pass
 from pydantic import BaseModel, StrictBool
+from typing import Literal
 
 router = APIRouter(tags=["Kubernetes"])
 
@@ -52,13 +54,16 @@ def external(call):
 
 
 @router.get("/api/deployments")
-def listing():
-    return external(lambda: KubernetesService().deployments())
+def listing(environment: Literal["staging", "production"] = "production"):
+    return external(lambda: KubernetesService(environment=environment).deployments())
 
 
 @router.get("/api/deployment-history")
-def history(db: Session = Depends(get_db)):
-    return list(db.scalars(select(Deployment).order_by(Deployment.id.desc()).limit(100)))
+def history(environment: Literal["staging", "production"] | None = None, db: Session = Depends(get_db)):
+    query = select(Deployment)
+    if environment:
+        query = query.where(Deployment.environment == environment)
+    return list(db.scalars(query.order_by(Deployment.id.desc()).limit(100)))
 
 
 @router.get("/api/rollback-history")
@@ -93,16 +98,18 @@ def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
 
     project = fetch(db, body.project_id)
     require_runtime(db, project)
+    # Promotion rule: production only for an image whose exact digest passed staging.
+    expected_digest = require_staging_pass(db, body.image) if body.environment == PRODUCTION else ""
     from backend.services.github_connections import project_service
 
     gh = project_service(db, body.project_id)
     gh.verify_image(body.image)
     verify_project_release(gh, project, body.image.rsplit(":", 1)[1])
-    kube = KubernetesService(write=True)
+    kube = KubernetesService(write=True, environment=body.environment)
     checks = preflight(gh, kube, name, body.image)
     if not checks["passed"]:
         raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
-    result = external(lambda: deploy(kube, name, body.image, db, body.project_id))
+    result = external(lambda: deploy(kube, name, body.image, db, body.project_id, expected_digest))
     if result["status"] == "deployment_failed":
         raise HTTPException(502, detail=result)
     return result
@@ -136,6 +143,8 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
             project = fetch(db, body.project_id)
             require_runtime(db, project)
             verify_project_release(gh, project, body.commit_sha)
+        # Deliveries go to production: the same promotion rule applies on top of this approval.
+        expected_digest = require_staging_pass(db, item["image"])
         from backend.services.preflight_service import preflight
 
         checks = preflight(gh, KubernetesService(write=True), "nexora-app", item["image"])
@@ -153,7 +162,9 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
         try:
             report(gh, delivery_id, "in_progress", "Local administrator approved exact tested image; verifying rollout")
             result = external(
-                lambda: deploy(KubernetesService(write=True), "nexora-app", item["image"], db, body.project_id)
+                lambda: deploy(
+                    KubernetesService(write=True), "nexora-app", item["image"], db, body.project_id, expected_digest
+                )
             )
             from backend.models.tables import OperationReceipt
 
@@ -193,7 +204,7 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
 def inspect_preflight(name: str, body: DeployRequest):
     from backend.services.preflight_service import preflight
 
-    return preflight(GitHubService(), KubernetesService(write=True), name, body.image)
+    return preflight(GitHubService(), KubernetesService(write=True, environment=body.environment), name, body.image)
 
 
 @router.post("/api/deliveries/{delivery_id}/reconcile", dependencies=[Depends(admin)])

@@ -146,7 +146,7 @@ kubectl apply -f "$SRC/kubernetes/security/kyverno-policies.yaml"
 
 echo "== platform manifests"
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" -f "$SRC/kubernetes/rbac.yaml" \
-  -f "$SRC/kubernetes/platform/model-power.yaml" -f "$SRC/kubernetes/platform/validation.yaml" \
+  -f "$SRC/kubernetes/staging.yaml" -f "$SRC/kubernetes/platform/model-power.yaml" -f "$SRC/kubernetes/platform/validation.yaml" \
   -f "$SRC/kubernetes/platform/generated-network.yaml"
 # The credential-store Secret is created once; re-applying it would erase stored connections.
 kubectl -n nexora get secret nexora-github-connections >/dev/null 2>&1 ||

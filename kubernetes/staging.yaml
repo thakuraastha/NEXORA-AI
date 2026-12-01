@@ -1,0 +1,79 @@
+# Staging environment for the applications NEXORA releases (spec 3.3/3.4). Not a second NEXORA
+# platform: it only holds the staging copy of the release target (nexora-app), seeded once with
+# `scripts/bootstrap_release_target.py <image@sha256:...> staging`. An image reaches production
+# (namespace nexora) only after the same digest passed staging (backend/services/environments.py).
+# Sized for the single K3s VM: one replica plus one surge pod during a rolling update.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nexora-staging
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Same posture as previews (nexora-preview-deny-egress) and the chaos lab: released apps get no egress.
+# The /health smoke check reaches the pod through the API server's service proxy (ingress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: no-egress, namespace: nexora-staging}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: staging-budget, namespace: nexora-staging}
+spec:
+  hard: {requests.cpu: 300m, requests.memory: 384Mi, limits.cpu: '1', limits.memory: 768Mi, pods: '3'}
+---
+apiVersion: v1
+kind: LimitRange
+metadata: {name: staging-defaults, namespace: nexora-staging}
+spec:
+  limits:
+  - type: Container
+    defaultRequest: {cpu: 50m, memory: 64Mi}
+    default: {cpu: 250m, memory: 256Mi}
+    max: {cpu: 500m, memory: 512Mi}
+---
+# RBAC mirrors kubernetes/rbac.yaml for the release target. The operation lock Lease stays in the
+# platform namespace (nexora), so no lease rules are granted here.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-reader, namespace: nexora-staging}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list, watch]
+  - apiGroups: ['']
+    resources: [pods, events, services]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-reader, namespace: nexora-staging}
+subjects:
+  - {kind: ServiceAccount, name: nexora-reader, namespace: nexora}
+  - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-reader}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: nexora-deployer, namespace: nexora-staging}
+rules:
+  - apiGroups: ['']
+    resources: [services/proxy]
+    resourceNames: [nexora-app, "nexora-app:http"]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [nexora-app]
+    verbs: [get, patch, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: nexora-deployer, namespace: nexora-staging}
+subjects:
+  - {kind: ServiceAccount, name: nexora-deployer, namespace: nexora}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: nexora-deployer}

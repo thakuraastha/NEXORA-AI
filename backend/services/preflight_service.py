@@ -74,7 +74,10 @@ def preflight(gh, kube, name, image):
                     "kind": "SelfSubjectAccessReview",
                     "spec": {
                         "resourceAttributes": {
-                            "namespace": kube.namespace,
+                            # The operation lock Lease lives in the platform namespace for every environment.
+                            "namespace": getattr(kube, "lease_namespace", kube.namespace)
+                            if resource == "leases"
+                            else kube.namespace,
                             "group": group,
                             "resource": resource,
                             "verb": verb,
