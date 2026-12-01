@@ -416,6 +416,18 @@ def already_healthy(k, run, evidence):
         return False
 
 
+def diagnostic_events(events, recent=12, extra=4):
+    """The newest events, plus up to `extra` older ones that carry a specific failure signature. Live 1 Dec: the
+    kubelet's "probe failed ... statuscode: 404" events were older than the newest 12 of 30, so the cause was
+    collected but never shown to the diagnosis."""
+    from backend.services.rag_service import SIGNATURES
+
+    specific = [re.compile(pattern, re.I) for _, pattern, _, _, is_specific in SIGNATURES if is_specific]
+    tail = events[-recent:]
+    older = [e for e in events[:-recent] if any(p.search(e.get("message") or "") for p in specific)][-extra:]
+    return older + tail
+
+
 def evidence_log(evidence):
     """A failure log for the RAG diagnosis, assembled from Kubernetes evidence."""
     lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy (signal: {evidence.get('alert', 'manual')})."]
@@ -423,7 +435,7 @@ def evidence_log(evidence):
         lines.append(f"pod/{p['pod']} container {p['container']}: phase={p['phase']} ready={p['ready']} restarts={p['restarts']}"
                      + (f" waiting={p['waiting_reason']} {p['waiting_message']}" if p["waiting_reason"] else "")
                      + (f" last_terminated={p['last_terminated_reason']} exit_code={p['last_exit_code']}" if p["last_terminated_reason"] else ""))
-    for e in evidence["events"][-12:]:
+    for e in diagnostic_events(evidence["events"]):
         lines.append(f"event {e['type']} {e['reason']} {e['object']}: {e['message']}")
     business = evidence.get("business_check")
     if business:

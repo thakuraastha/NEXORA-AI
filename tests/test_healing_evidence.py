@@ -460,3 +460,21 @@ def test_a_probe_failure_without_a_404_stays_generic_and_unready_pods_alone_plan
     assert grade({"summary": "The readiness probe asks for a path the app does not serve"},
                  {"probe_path_missing": "x"}, "model") == "confirmed"
     assert grade({"summary": "The pod keeps restarting"}, {"probe_path_missing": "x"}, "model") == "probable"
+
+
+def test_an_older_event_with_a_specific_cause_still_reaches_the_diagnosis():
+    """Live 1 Dec (probe-failure): the 404 probe events were older than the newest 12 of 30 events."""
+    from backend.services.healing_service import diagnostic_events, evidence_log
+    from backend.services.rag_service import deterministic_diagnosis
+
+    probe = {"type": "Warning", "reason": "Unhealthy", "object": "pod/shop-2",
+             "message": "Readiness probe failed: HTTP probe failed with statuscode: 404"}
+    noise = [{"type": "Normal", "reason": "Pulled", "object": f"pod/shop-{i}", "message": "Container image already present"}
+             for i in range(20)]
+    events = [probe] + noise
+    kept = diagnostic_events(events)
+    assert kept[0] is probe and kept[1:] == noise[-12:], "older signature events first, then the newest 12"
+    assert diagnostic_events(noise) == noise[-12:], "without a signature nothing older is added"
+    item = lab_evidence(business=None)
+    item["events"] = events
+    assert "probe_path_missing" in deterministic_diagnosis(evidence_log(item))["signals"]
