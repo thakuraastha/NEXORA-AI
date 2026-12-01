@@ -21,7 +21,7 @@ jobs:
         persist-credentials: false
     - name: Initialize evidence
       run: |-
-        mkdir -p .ci-evidence .trivy-cache
+        mkdir -p .ci-evidence .trivy-cache .sbom
         # Release-blocking thresholds come from one reviewed file (stricter values only; see exceptions_check).
         grep -v '^#' security-policy.env | grep . >> "$GITHUB_ENV"
         df -h > .ci-evidence/disk-before.txt
@@ -121,6 +121,22 @@ jobs:
         for arch in amd64 arm64; do
           python scripts/ci/run.py --name "trivy-$arch" --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output "/evidence/trivy-$arch.json" --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed "$IMAGE-$arch"
         done
+    - name: CycloneDX SBOM of the scanned images
+      # Converted from the scan's own JSON report (the pinned Trivy lists every package by default), so
+      # the SBOM describes exactly the image that was scanned, including when the CVE gate failed.
+      if: success() || failure()
+      run: |-
+        for arch in amd64 arm64; do
+          test -f ".ci-evidence/trivy-$arch.json" || continue
+          python scripts/ci/run.py --name "sbom-$arch" --timeout 120 -- docker run --rm -v "$PWD/.ci-evidence:/evidence:ro" -v "$PWD/.sbom:/sbom" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c convert --format cyclonedx --output "/sbom/sbom-$arch.cdx.json" "/evidence/trivy-$arch.json"
+        done
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: success() || failure()
+      with:
+        name: sbom-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .sbom/
+        retention-days: 7
+        if-no-files-found: warn
     - name: Export tested main images
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       env:
@@ -160,7 +176,7 @@ jobs:
         persist-credentials: false
     - name: Initialize evidence
       run: |-
-        mkdir -p .ci-evidence .trivy-cache
+        mkdir -p .ci-evidence .trivy-cache .sbom
         # Release-blocking thresholds come from one reviewed file (stricter values only; see exceptions_check).
         grep -v '^#' security-policy.env | grep . >> "$GITHUB_ENV"
         df -h > .ci-evidence/disk-before.txt
@@ -179,6 +195,18 @@ jobs:
         # Drop unused build cache before Trivy exports the image; keep the scanned image.
         docker builder prune --force > .ci-evidence/build-cache-prune.txt
         python3 scripts/ci/run.py --name platform-trivy --timeout 300 -- docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c image --format json --output /evidence/platform-trivy.json --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed nexora-platform-check
+    - name: CycloneDX SBOM of the scanned platform image
+      if: success() || failure()
+      run: |-
+        test -f .ci-evidence/platform-trivy.json || exit 0
+        python3 scripts/ci/run.py --name platform-sbom --timeout 120 -- docker run --rm -v "$PWD/.ci-evidence:/evidence:ro" -v "$PWD/.sbom:/sbom" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c convert --format cyclonedx --output /sbom/platform-sbom.cdx.json /evidence/platform-trivy.json
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: success() || failure()
+      with:
+        name: sbom-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: .sbom/
+        retention-days: 7
+        if-no-files-found: warn
     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       if: always()
       with:
