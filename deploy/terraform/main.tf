@@ -8,8 +8,9 @@ locals {
   domain      = "${replace(google_compute_address.nexora.address, ".", "-")}.sslip.io"
   apis = [
     "artifactregistry.googleapis.com", "billingbudgets.googleapis.com", "cloudbuild.googleapis.com", "cloudresourcemanager.googleapis.com",
-    "compute.googleapis.com", "iam.googleapis.com", "iap.googleapis.com", "logging.googleapis.com",
+    "compute.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com", "iap.googleapis.com", "logging.googleapis.com",
     "monitoring.googleapis.com", "oslogin.googleapis.com", "secretmanager.googleapis.com", "serviceusage.googleapis.com",
+    "sts.googleapis.com",
   ]
 }
 
@@ -98,6 +99,26 @@ resource "google_artifact_registry_repository" "nexora" {
   repository_id = "nexora"
   format        = "DOCKER"
   description   = "NEXORA platform and validation images"
+  # Bounded retention: every release adds about 0.9 GB, billed against the credit. Keep the newest ten
+  # versions of each image (the node keeps its own cached rollback targets) and delete anything older
+  # than a week beyond those. KEEP policies take precedence over DELETE.
+  cleanup_policy_dry_run = var.registry_cleanup_dry_run
+  cleanup_policies {
+    id     = "keep-newest-10"
+    action = "KEEP"
+    most_recent_versions {
+      package_name_prefixes = ["platform", "validation"]
+      keep_count            = 10
+    }
+  }
+  cleanup_policies {
+    id     = "delete-older-than-7d"
+    action = "DELETE"
+    condition {
+      tag_state  = "ANY"
+      older_than = "604800s"
+    }
+  }
 }
 
 resource "google_artifact_registry_repository_iam_member" "images" {
@@ -275,12 +296,75 @@ resource "google_cloudbuild_trigger" "deploy" {
   filename        = "deploy/gcp/cloudbuild.yaml"
   ignored_files   = ["docs/**", "**/*.md"]
   service_account = google_service_account.deployer.id
+  # Release approval gate: every platform build waits for an operator's explicit approval in Cloud Build
+  # before it starts (on top of the exact-SHA CI gate inside the build).
+  approval_config {
+    approval_required = true
+  }
   repository_event_config {
     repository = google_cloudbuildv2_repository.nexora.id
     push {
       branch = "^main$"
     }
   }
+}
+
+# ----------------------------------------------------------------------------- read-only plan from CI
+
+# GitHub Actions authenticates with its OIDC token (no stored key) and may only impersonate a
+# read-only service account, and only from this repository. It can run `terraform plan`, never apply.
+resource "google_iam_workload_identity_pool" "github" {
+  workload_identity_pool_id = "nexora-github"
+  display_name              = "GitHub Actions"
+  description               = "OIDC federation for read-only Terraform plans in CI"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
+  workload_identity_pool_provider_id = "nexora-ci"
+  display_name                       = "NEXORA CI"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+  }
+  attribute_condition = "assertion.repository == '${var.github_ci_repository}'"
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account" "tf_plan" {
+  account_id   = "nexora-tf-plan"
+  display_name = "Terraform plan (read-only, GitHub Actions)"
+}
+
+resource "google_service_account_iam_member" "tf_plan_federation" {
+  service_account_id = google_service_account.tf_plan.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_ci_repository}"
+}
+
+resource "google_project_iam_member" "tf_plan" {
+  # serviceUsageConsumer: the provider bills API calls to this project (user_project_override).
+  for_each = toset(["roles/viewer", "roles/iam.securityReviewer", "roles/serviceusage.serviceUsageConsumer"])
+  project  = var.project
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.tf_plan.email}"
+}
+
+# The plan refreshes the credit-burn budget, which lives on the billing account.
+resource "google_billing_account_iam_member" "tf_plan_budget_reader" {
+  count              = var.billing_account == "" ? 0 : 1
+  billing_account_id = var.billing_account
+  role               = "roles/billing.viewer"
+  member             = "serviceAccount:${google_service_account.tf_plan.email}"
+}
+
+# Read the state (plans run with -lock=false, so no write is needed).
+resource "google_storage_bucket_iam_member" "tf_plan_state" {
+  bucket = "${var.project}-nexora-tfstate"
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.tf_plan.email}"
 }
 
 # ----------------------------------------------------------------------------- cost guard

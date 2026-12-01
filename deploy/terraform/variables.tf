@@ -45,3 +45,15 @@ variable "monthly_budget_inr" {
   type    = number
   default = 5000
 }
+
+variable "registry_cleanup_dry_run" {
+  description = "true: Artifact Registry only logs what the cleanup policies would delete."
+  type        = bool
+  default     = false
+}
+
+variable "github_ci_repository" {
+  description = "owner/name of the only GitHub repository allowed to run read-only plans."
+  type        = string
+  default     = "thakuraastha/NEXORA-AI"
+}
