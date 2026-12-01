@@ -143,7 +143,7 @@ def route(labels):
     return config["route"]["receiver"], config
 
 
-def scraped(name, phase="Degraded"):
+def scraped(name, phase="Abort"):
     # As scraped by the controller's ServiceMonitor: target labels win, the Rollout's namespace is exported.
     return {"__name__": "rollout_info", "name": name, "phase": phase, "strategy": "canary", "namespace": "argo-rollouts",
             "exported_namespace": "nexora-delivery", "pod": "argo-rollouts-6c7b9d8f5d-k2x8q", "service": "argo-rollouts-metrics",
@@ -154,7 +154,9 @@ def test_abort_alert_is_routed_to_nexora_and_correlates_to_the_rollout_workload(
     from backend.services.alert_service import correlation_key
 
     rule = abort_rule()
-    assert 'rollout_info{phase="Degraded"}' in rule["expr"] and rule["labels"]["severity"] == "critical"
+    # Live 1 Dec: this Argo Rollouts version reports an aborted rollout as phase="Abort" (never "Degraded"),
+    # so a Degraded-only rule never fired for either the canary or the blue-green abort.
+    assert 'rollout_info{phase=~"Abort|Degraded"}' in rule["expr"] and rule["labels"]["severity"] == "critical"
     assert "healing" not in rule["labels"], "an abort is an incident, not a self-healing target"
     labels = {**evaluate(rule["expr"], scraped("canary-shop")), **rule["labels"], "alertname": rule["alert"]}
     assert labels["namespace"] == "nexora-delivery" and labels["rollout"] == "canary-shop" and "pod" not in labels
@@ -356,3 +358,11 @@ def test_canary_run_waits_at_the_gate_promotes_and_reports_the_abort_alert(monke
     assert verdict["abort_alert_fired"] and verdict["bad_version_max_weight"] == 10
     assert verdict["achievable_split"] == {"10": "1/8 pods", "25": "2/8 pods", "50": "4/8 pods", "100": "8/8 pods"}
     assert cluster.stable.endswith("-good"), "the operator restore leaves the good version stable"
+
+
+def test_abort_rule_selects_the_phases_the_controller_actually_reports():
+    """Observed 1 Dec: rollout_info phase took Progressing, Paused, Abort and Completed; only an abort may fire."""
+    expr = abort_rule()["expr"]
+    selector = re.search(r'phase=~"([^"]+)"', expr).group(1)
+    assert re.fullmatch(selector, "Abort") and re.fullmatch(selector, "Degraded")
+    assert not any(re.fullmatch(selector, phase) for phase in ("Progressing", "Paused", "Completed", "Healthy"))
