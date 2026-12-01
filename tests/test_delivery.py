@@ -248,3 +248,60 @@ def test_delivery_without_staging_pass_is_refused_before_any_release(client, del
     assert result.status_code == 409 and "staging" in result.json()["detail"]
     assert calls == [] and gh.reports == []
     assert client.get("/api/deliveries").json()[0]["local_status"] is None
+
+
+def test_preflight_registry_check_uses_the_real_github_service_credential(monkeypatch):
+    """Live 2 Dec: preflight read gh.client.headers, which GitHubService does not have, so registry_access always
+    failed with AttributeError and every release was refused. Exercise it with the real class."""
+    import httpx
+
+    from backend.services.github_service import GitHubService
+    from backend.services.preflight_service import preflight
+
+    seen = {}
+
+    class Response:
+        def __init__(self, payload=None):
+            self.payload = payload or {}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Transport:
+        def __init__(self, timeout):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, params, auth):
+            seen["auth"], seen["scope"] = auth, params["scope"]
+            return Response({"token": "registry-token"})
+
+        def head(self, url, headers):
+            seen["manifest"], seen["bearer"] = url, headers["Authorization"]
+            return Response()
+
+    monkeypatch.setattr(httpx, "Client", Transport)
+
+    class Kube:
+        api_client = None
+        namespace = "nexora"
+
+        def raw(self, name):
+            return {}
+
+    gh = GitHubService(repository="thakuraastha/NEXORA-AI", token="ghp_platformtoken")
+    monkeypatch.setattr(gh, "verify_image", lambda image: None)
+    image = "ghcr.io/thakuraastha/nexora-ai:" + "f" * 40
+    checks = {c["check"]: c for c in preflight(gh, Kube(), "nexora-app", image)["checks"]}
+    assert checks["registry_access"]["passed"] is True, checks["registry_access"]
+    assert seen["auth"] == ("nexora", "ghp_platformtoken") and seen["scope"] == "repository:thakuraastha/nexora-ai:pull"
+    assert seen["manifest"].endswith("/v2/thakuraastha/nexora-ai/manifests/" + "f" * 40)
+    assert seen["bearer"] == "Bearer registry-token"
