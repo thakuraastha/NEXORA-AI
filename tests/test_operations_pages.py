@@ -106,9 +106,13 @@ def test_dashboard_health_tiles_come_from_the_apis(ui, monkeypatch):
     # Outside a cluster the backend cannot read Argo CD: the tile says so instead of inventing a sync state.
     assert tiles["GitOps sync / health"].value == "Unavailable"
     assert "503" in tiles["GitOps sync / health"].delta
-    expected_rate = round(len(heals) / in_window, 3)
-    assert tiles["Self-healing success (7 days)"].value == f"{int(expected_rate * 1000) / 10:g}%"
-    assert tiles["Self-healing success (7 days)"].delta == f"{len(heals)} healed of {in_window} decided runs"
+    # Rolling: the newest decided runs whatever their age (all 5 here, so 3 of 5); the 7-day figure beside it
+    # counts the decided runs inside the window (3 of 4: the needs_human run is older).
+    recent = len(heals) + 2
+    expected_rate = round(len(heals) / recent, 3)
+    tile_name = f"Self-healing success (last {recent} runs)"
+    assert tiles[tile_name].value == f"{int(expected_rate * 1000) / 10:g}%"
+    assert tiles[tile_name].delta == f"{len(heals)} of {recent} healed · 7 days: {len(heals)} of {in_window}"
     assert tiles["Mean time to heal (7 days)"].value == spoken(round(statistics.mean(heals)))
 
 
@@ -124,8 +128,8 @@ def test_dashboard_without_data_or_access_shows_no_invented_figures(ui):
     view = dashboard(TOKEN)
     clean(view)
     tiles = metrics(view)
-    assert tiles["Self-healing success (7 days)"].value == "no data yet"
-    assert tiles["Self-healing success (7 days)"].delta == "No runs in the window"
+    assert tiles["Self-healing success (last 0 runs)"].value == "no data yet"
+    assert tiles["Self-healing success (last 0 runs)"].delta == "No decided runs yet"
     assert tiles["Mean time to heal (7 days)"].value == "no data yet"
     assert tiles["Healthy workloads"].value == "0/0" and tiles["Healthy workloads"].delta == "No workloads returned"
     assert tiles["Firing alerts"].value == "0" and tiles["Functional self-test"].value == "Passed"
@@ -204,7 +208,7 @@ def test_watchdog_headline_and_event_breakdown_are_computed_from_recorded_events
     assert shown["MTTD (7 days)"].value == spoken(round(statistics.mean(s - f for s, f in alert_rows)))
     assert shown["MTTR (7 days)"].value == spoken(round(statistics.mean(s - r for s, r in recovered)))
     assert shown["Self-healing MTTR"].value == spoken(round(statistics.mean(heals)))
-    assert shown["Healing success"].value == f"{int(round(len(heals) / 3, 3) * 1000) / 10:g}%"
+    assert shown["Healing success (last 3 decided runs)"].value == f"{int(round(len(heals) / 3, 3) * 1000) / 10:g}%"
     assert shown["Escalations"].value == "1"
     still_open = sum(e.status != "resolved" for e in events)
     assert shown["Open events"].value == str(still_open)
@@ -227,7 +231,8 @@ def test_watchdog_failed_self_test_stays_visible_and_empty_figures_are_not_zero(
     assert any("FAILED" in e.value and "0 of 1 checks passed" in e.value for e in view.error)
     assert view.dataframe[0].value["state"].tolist() == ["Failed"]
     shown = metrics(view)
-    assert [shown[k].value for k in ["MTTD (7 days)", "MTTR (7 days)", "Self-healing MTTR", "Healing success"]] == \
+    assert [shown[k].value for k in ["MTTD (7 days)", "MTTR (7 days)", "Self-healing MTTR",
+                                     "Healing success (last 0 decided runs)"]] == \
         ["no data yet"] * 4
     assert shown["Escalations"].value == "0" and shown["Open events"].value == "0"  # counted: nothing happened
     assert any("No open or recently resolved events recorded" in c.value for c in view.caption)
@@ -272,7 +277,9 @@ def test_incident_counts_and_verified_share_match_the_remembered_incidents(ui):
     verified = sum(v == "passed" and d == "deployed" for _, _, v, d in rows)
     shown = metrics(view)
     assert shown["Incidents"].value == str(len(rows))
-    assert shown["Verified outcomes"].value == f"{verified} of {len(rows)} ({truncated(verified, len(rows))})"
+    # Every row is a diagnosed failure (source "diagnosis"), which NEXORA repairs itself, so all count.
+    assert shown["Verified fixes"].value == f"{verified} of {len(rows)} ({truncated(verified, len(rows))})"
+    assert shown["Ended"].value == f"1 of {len(rows)} ({truncated(1, len(rows))})"
     assert shown["Recurrences"].value == str(sum(range(len(rows))))
     categories, severities, outcomes = chart_frames(view)
     assert dict(zip(categories["category"], categories["count"])) == dict(Counter(c for c, _, _, _ in rows))
