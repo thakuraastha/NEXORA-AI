@@ -62,6 +62,35 @@ def test_ci_and_cloud_build_generate_cyclonedx_sbom_with_the_pinned_trivy():
     assert "scripts/ci/record_scans.py" in vm and "| base64 -d |" in vm, "the token reaches the recorder on stdin"
 
 
+def test_dependency_lock_files_are_scanned_at_the_image_rule_with_the_reviewed_exceptions():
+    ci_text = (ROOT / ".github/workflows/ci.yml").read_text()
+    cloud_text = (ROOT / "deploy/gcp/cloudbuild.yaml").read_text()
+    (pinned,) = set(TRIVY.findall(ci_text + cloud_text))
+    steps = yaml.safe_load(ci_text)["jobs"]["verify"]["steps"]
+    index, step = next((i, s) for i, s in enumerate(steps) if " fs " in s.get("run", ""))
+    run = step["run"]
+    # Same pinned Trivy and the same fail rule as the image scan: policy-file severities, fixed findings, exit 1.
+    for flag in (pinned + " fs ", "--scanners vuln", '--severity "$TRIVY_SEVERITY"', "--ignore-unfixed", "--exit-code 1",
+                 "--format json --output /evidence/trivy-dependencies.json", "--ignorefile /repo/.trivyignore.yaml"):
+        assert flag in run, flag
+    assert index < next(i for i, s in enumerate(steps) if "image --format json" in s.get("run", ""))
+    script = {s["id"]: s for s in yaml.safe_load(cloud_text)["steps"]}["scan-built-images"]["args"][-1]
+    for flag in (pinned, " fs ", "--scanners vuln", "--severity $$TRIVY_SEVERITY", "--ignore-unfixed", "--exit-code 1",
+                 "--output /evidence/cloud-dependencies-trivy.json", "--ignorefile /repo/.trivyignore.yaml"):
+        assert flag in script, flag
+    assert script.index("cloud-dependencies-trivy.json") < script.index('test "$$deps" = 0') < script.index("image --format")
+    # The file pattern covers every committed pip requirements and lock file, in both pipelines.
+    (pattern,) = set(re.findall(r"--file-patterns '(pip:[^']+)'", ci_text + cloud_text))
+    regex = re.compile(pattern.removeprefix("pip:"))
+    skipped = {".git", ".venv", "data", "generated_projects", "node_modules"}
+    manifests = [path.relative_to(ROOT).as_posix() for path in ROOT.rglob("*")
+                 if path.is_file() and not skipped & set(path.relative_to(ROOT).parts)
+                 and re.fullmatch(r"(requirements[^/]*\.txt|[^/]*\.lock)", path.name)
+                 and not path.name.endswith(".worker.lock") and path.name != "delivery-approval.lock"]
+    assert {"requirements.lock", "requirements-ci.lock", "frontend/requirements.lock"} <= set(manifests)
+    assert all(regex.search(name) for name in manifests), [n for n in manifests if not regex.search(n)]
+
+
 def test_scan_summary_is_authenticated_validated_and_size_bounded(client, monkeypatch):
     assert client.post("/api/security/scans", json=scan()).status_code == 401
     assert client.get("/api/security/scans").status_code == 401

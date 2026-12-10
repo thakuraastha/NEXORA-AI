@@ -54,7 +54,7 @@ def test_thresholds_can_be_made_stricter_but_never_weaker():
 def test_no_scanner_hardcodes_its_threshold():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     cloud = (ROOT / "deploy/gcp/cloudbuild.yaml").read_text()
-    assert "HIGH,CRITICAL" not in ci and "-lll" not in ci and ci.count('"$TRIVY_SEVERITY"') == 3
+    assert "HIGH,CRITICAL" not in ci and "-lll" not in ci and ci.count('"$TRIVY_SEVERITY"') == 4
     assert ci.count("security-policy.env") == 2 and "exceptions_check.py" in ci
     assert "HIGH,CRITICAL" not in cloud and ". /workspace/security-policy.env" in cloud
     jobs = yaml.safe_load(ci)["jobs"]
