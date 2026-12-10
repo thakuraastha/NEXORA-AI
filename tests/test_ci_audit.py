@@ -145,7 +145,7 @@ def test_cloud_build_and_publish_require_all_security_gates():
     cloud = yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())
     steps = {s["id"]: s for s in cloud["steps"]}
     assert steps["platform"]["waitFor"] == steps["validation"]["waitFor"] == ["trusted-ci"]
-    assert steps["push"]["waitFor"] == ["scan-built-images"]
+    assert steps["push"]["waitFor"] == ["scan-built-images", "integration-tests"]
     assert steps["still-current"]["waitFor"] == ["push"]
     assert steps["deploy"]["waitFor"] == ["still-current"]
     assert all("@sha256:" in s["name"] for s in steps.values())
@@ -297,7 +297,7 @@ def test_main_pushes_are_never_cancelled_and_cloud_timeouts_fit_the_lease():
     from scripts.ci.platform_lease import DURATION
     assert "--kill-after=900 2400" in deploy and DURATION >= 2400 + 900
     assert seconds(steps["deploy"]["timeout"]) > 2400 + 900
-    for name in ["platform", "validation", "scan-built-images", "push", "still-current", "deploy"]:
+    for name in ["platform", "validation", "integration-tests", "scan-built-images", "push", "still-current", "deploy"]:
         assert "/workspace/superseded" in " ".join(steps[name]["args"]), name
     assert steps["still-current"]["secretEnv"] == ["NEXORA_GITHUB_CI_TOKEN"]
     assert steps["deploy"]["waitFor"] == ["still-current"]
@@ -402,3 +402,34 @@ def test_build_runs_the_ci_checks_itself_when_github_could_not():
     # The file scan honours the same reviewed, expiring exceptions as the history scan (build 4f8409d0 failed
     # closed on two of them before the ignore file was passed explicitly).
     assert "--gitleaks-ignore-path /repo/.gitleaksignore" in scan
+
+
+def test_ci_runs_the_integration_tests_it_can_and_excludes_only_live_ones():
+    import yaml
+
+    selection = "integration and not live"
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["verify"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    step = next(s for s in steps if s.get("name", "").startswith("Integration tests"))
+    assert names.index("Pytest") < steps.index(step) < names.index("Bandit")
+    # A missing Docker daemon fails the test instead of skipping it; the step is bounded and leaves JUnit evidence.
+    assert step["env"]["NEXORA_DOCKER_TEST"] == "1" and step["timeout-minutes"] == 10
+    assert f"-m '{selection}'" in step["run"] and "--timeout 540" in step["run"]
+    assert "--junitxml=.ci-evidence/integration-pytest.xml" in step["run"]
+    # Cloud Build runs the same selection when it ran CI itself, before anything is pushed.
+    cloud = {s["id"]: s for s in yaml.safe_load((ROOT / "deploy/gcp/cloudbuild.yaml").read_text())["steps"]}
+    script = cloud["integration-tests"]["args"][-1]
+    assert cloud["integration-tests"]["waitFor"] == ["trusted-ci"] and "integration-tests" in cloud["push"]["waitFor"]
+    assert "cloud-ci-required" in script and "NEXORA_DOCKER_TEST=1" in script and f'-m "{selection}"' in script
+    assert "--require-hashes -r requirements-ci.lock" in script and "python:3.13.18-slim@sha256:" in script
+    assert "--junitxml=.ci-evidence/integration-pytest.xml" in script and 'test "$$code" = 0' in script
+    # Exactly the Docker test is selected; everything needing a cluster, credentials or a model is marked live.
+    collected = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                                "-m", selection], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert [line for line in collected.stdout.splitlines() if "::" in line] == [
+        "tests/test_integration.py::test_container_build_and_health"]
+    live = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                           "-m", "integration and live"], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    ids = [line for line in live.stdout.splitlines() if "::" in line]
+    assert len(ids) == 11 and all(i.startswith(("tests/test_artifact_runtime.py::", "tests/test_integration.py::test_real_",
+                                                "tests/test_rag.py::test_real_retrieval")) for i in ids)

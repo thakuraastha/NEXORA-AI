@@ -57,6 +57,21 @@ jobs:
         if [ "$APP_ROOT" != "." ]; then
           PYTHONPATH="$APP_ROOT" python scripts/ci/run.py --name app-pytest --timeout 120 -- python -m pytest -q "$APP_ROOT/tests" --junitxml=.ci-evidence/app-pytest.xml
         fi
+    - name: Integration tests (Docker; live-cluster tests excluded)
+      # Tests marked `integration` that the runner can satisfy: the generated-app container is built and must
+      # pass its health check in a locked-down container (needs only the runner's Docker). Tests also marked
+      # `live` stay excluded because they need what CI must not hold: a live Kubernetes cluster with the
+      # validation image and Ollama (test_artifact_runtime.py, test_real_cluster_readiness), GitHub API
+      # credentials (test_real_github_runs), or torch/Chroma plus a Hugging Face model download
+      # (test_real_retrieval). NEXORA_DOCKER_TEST=1 makes a missing Docker daemon fail instead of skip.
+      timeout-minutes: 10
+      env:
+        NEXORA_DOCKER_TEST: '1'
+      run: |-
+        # Platform repository only: standalone generated-app repositories carry no integration tests.
+        if [ -f tests/test_integration.py ]; then
+          python scripts/ci/run.py --name integration-pytest --timeout 540 -- python -m pytest -m 'integration and not live' -q -rs --junitxml=.ci-evidence/integration-pytest.xml
+        fi
     - name: Bandit
       run: |-
         if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts --severity-level "$BANDIT_SEVERITY"; fi

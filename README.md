@@ -66,6 +66,7 @@ General configuration uses a 16,384-token context and configurable output/timeou
 | --- | --- |
 | Unit tests (default, no cluster needed) | `.venv/bin/pytest -q` |
 | Integration tests (live cluster, Ollama, GitHub) | `.venv/bin/pytest -m integration -q` |
+| Integration tests CI runs (Docker; tests marked `live` excluded) | `NEXORA_DOCKER_TEST=1 .venv/bin/pytest -m 'integration and not live' -q` |
 | Full suite | `.venv/bin/pytest -m "integration or not integration" -q` |
 | Static analysis | `.venv/bin/ruff check .` and `.venv/bin/bandit -q -r backend scripts rag` |
 | Secret scan (local hook) | `pre-commit run gitleaks --all-files` |
