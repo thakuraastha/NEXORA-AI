@@ -234,13 +234,27 @@ datasource/remote-write connection. Keep the local dashboard until that connecti
 has been verified. No cloud connection or external alert notification is claimed
 solely because an account exists.
 
-Prepared cloud assets are `monitoring/grafana/cloud-dashboard.json` (datasource
-UID `grafanacloud-prom`) and `monitoring/prometheus/grafana-cloud.example.yaml`.
-The remote-write file is a template, not an active deployment. Use the stack
-remote-write endpoint, not its internal query URL. Merge this destination into
-existing Prometheus remote-write settings. Create the referenced Secret only
-after approval, with tenant username `3800856` and the metrics-write token.
-Token expiry will stop ingestion; rotate it in the Secret before its 30-day expiry.
+Cloud assets are `monitoring/grafana/cloud-dashboard.json` (datasource UID
+`grafanacloud-prom`) and `monitoring/prometheus/grafana-cloud.yaml`, which sends a
+filtered set of series to `https://prometheus-prod-43-prod-ap-south-1.grafana.net/api/prom/push`
+as tenant `3800856`. `deploy/gcp/deploy_on_vm.sh` enables it only when the Secret
+Manager secret `nexora-grafana-cloud-token` exists: it writes the token to the
+Kubernetes Secret `monitoring/nexora-grafana-cloud` on stdin and adds the values
+file to the monitoring install. Without the secret the deploy is unchanged.
+
+Create a metrics-write token on the stack's Prometheus page, then store it (the
+token is typed at a hidden prompt and never echoed) and let the VM read it:
+
+```sh
+read -rs GC_TOKEN && printf %s "$GC_TOKEN" | gcloud secrets create nexora-grafana-cloud-token \
+  --replication-policy automatic --data-file - --project gen-lang-client-0103573973; unset GC_TOKEN
+gcloud secrets add-iam-policy-binding nexora-grafana-cloud-token --project gen-lang-client-0103573973 \
+  --member serviceAccount:nexora-vm@gen-lang-client-0103573973.iam.gserviceaccount.com \
+  --role roles/secretmanager.secretAccessor
+```
+
+To rotate, add a new version with `gcloud secrets versions add nexora-grafana-cloud-token
+--data-file -` the same way and redeploy. Token expiry stops ingestion.
 Verify fresh NEXORA samples in Cloud Explore before changing the application
 Grafana link or pausing local Grafana. Keep Prometheus and Alertmanager running.
 The filter sends NEXORA application/namespace metrics, node memory/disk,
