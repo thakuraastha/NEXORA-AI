@@ -1,7 +1,7 @@
 import re
 from pydantic import BaseModel, Field
 from backend.core.security import redact
-from backend.services.llm_service import complete_json
+from backend.services.llm_service import complete_json, note_output_anomaly
 from rag.retriever import retrieve
 
 
@@ -223,6 +223,13 @@ SIGNATURES = [
     ("probe_failing", PROBE_FAILURE, "Health probes fail",
      "Act on what the probe got back: for HTTP 5xx check the dependency the health endpoint reports, for connection "
      "refused the container's start-up and port, for a timeout the endpoint's latency against the probe timeout", True),
+    # The watchdog's FC-3 findings about NEXORA's own model output (watchdog.check_model_output).
+    ("model_output_loop", r"Model \S+ looped \d+ time", "The AI model repeats itself until Ollama stops it at its repeat limit",
+     "Diagnosis carries on with deterministic rules; check the model, its context size and the prompt before relying "
+     "on AI output again", True),
+    ("model_output_malformed", r"Model \S+ returned malformed output", "The AI model returns output that is not the "
+     "requested JSON (rejected, never used)",
+     "Diagnosis carries on with deterministic rules; check the model version, output budget and schema support", True),
     ("crash_loop", r"CrashLoopBackOff|Back-off restarting failed container", "Container keeps exiting during start-up",
      "Read the previous container's last log lines for the exception that stops it", False),
     ("unavailable", r"\b503\b|Service Unavailable|connection refused|ECONNREFUSED", "A dependency is refusing or failing requests",
@@ -271,7 +278,8 @@ def grade(result, found, engine):
                 "probe_failing": ("probe", "health", "readiness", "liveness", "startup"),
                 "ci_quality_gate": ("gate", "rejected", "test", "lint", "scan", "quality"),
                 "ci_infrastructure": ("infrastructure", "runner", "network", "registry", "timeout", "credential",
-                                      "authentication", "disk", "memory")}
+                                      "authentication", "disk", "memory"),
+                "model_output_loop": ("loop", "repeat"), "model_output_malformed": ("malformed", "json", "schema")}
     if specific and (engine == "deterministic" or any(k in text for name in specific for k in keywords[name])):
         return "confirmed"
     if result.get("evidence") or found:
@@ -371,9 +379,14 @@ def model_diagnosis(log, past_incidents=(), baseline="E"):
         schema,
         output_tokens=DIAGNOSIS_OUTPUT_TOKENS,
     )
-    draft = DiagnosisDraft.model_validate(raw).model_dump()
+    try:
+        draft = DiagnosisDraft.model_validate(raw).model_dump()
+    except ValueError:  # pydantic's ValidationError: the model's JSON does not have the diagnosis shape
+        note_output_anomaly("malformed", None, False, "diagnosis failed its schema validation")
+        raise
     indices = draft.pop("evidence_line_numbers")
     if any(i < 1 or i > len(lines) for i in indices):
+        note_output_anomaly("malformed", None, False, "diagnosis cited a log line that does not exist")
         raise ValueError("Diagnosis referenced a nonexistent log line")
     evidence = [lines[i - 1] for i in dict.fromkeys(indices)]
     result = DiagnosisResult.model_validate({**draft, "evidence": evidence}).model_dump()

@@ -389,13 +389,20 @@ def as_utc(moment):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def incident_record(run, evidence, diagnosis):
-    """Structured incident fields from measured evidence (spec 11). Severity is observed, not guessed:
-    critical when no replica of the workload is Ready (an outage), warning when it is degraded."""
+def incident_record(run, evidence, diagnosis, labels=()):
+    """Structured incident fields from measured evidence (spec 11). Severity is observed, not guessed
+    (services.severity): Ready replicas, crash loops, the business check's answer, metrics and the diagnosis'
+    signatures, with the severity declared by the alerts or watchdog checks that reported it (labels) as one
+    input, adjusted for the namespace's environment."""
+    from backend.services import severity
+
     pods = evidence.get("pods") or []
     current = current_revision(evidence)
+    assessed = severity.classify(namespace=run.namespace, labels=labels, pods=pods,
+                                 business_check=evidence.get("business_check"), signals=diagnosis.get("signals"),
+                                 metrics=evidence.get("metrics"))
     return {"application": f"{run.namespace}/{run.deployment}",
-            "severity": "critical" if pods and not any(p["ready"] for p in pods) else "warning",
+            "severity": assessed["severity"], "severity_reason": assessed["reason"],
             "category": incident_service.category(diagnosis), "confidence": diagnosis.get("confidence", ""),
             "image_digest": ",".join(sorted({c["image"] for c in evidence["template"]["spec"]["containers"]})),
             "deployment_version": f"revision {current}" if current is not None else None,
@@ -650,6 +657,15 @@ def detect(db, alerts, trigger="alert", cluster=None):
         return _detect(db, alerts, trigger, cluster)
 
 
+def declared_severity(db, run):
+    """[(source, level)] the alerts and watchdog findings handed to this run declared (their severity label)."""
+    from backend.models.tables import OperationalEvent
+
+    names = {"alertmanager": "alert label", "watchdog": "watchdog check"}
+    return sorted({(names.get(e.source, e.source), e.severity)
+                   for e in db.query(OperationalEvent).filter(OperationalEvent.healing_run_id == run.id) if e.severity})
+
+
 def link_events(db, run, incident):
     """Alerts and watchdog findings handed to this run share its incident (one failure, one record)."""
     from backend.models.tables import OperationalEvent
@@ -781,7 +797,7 @@ def _process(run_id, factory=None, cluster=None):
             _, incident, diagnosis = incident_service.diagnose_with_memory(db, log, diagnose_fn, source="self-healing",
                                                                            recall=features["memory"])
             run.incident_id, run.diagnosed_at = incident.id, now()
-            incident_service.enrich(db, incident, **incident_record(run, evidence, diagnosis))
+            incident_service.enrich(db, incident, **incident_record(run, evidence, diagnosis, declared_severity(db, run)))
             link_events(db, run, incident)
             run.evidence_json = {k: v for k, v in evidence.items() if k != "revisions"} | {
                 "revisions": [r["revision"] for r in evidence["revisions"]], "diagnosis": diagnosis,

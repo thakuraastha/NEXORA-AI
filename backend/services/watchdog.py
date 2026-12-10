@@ -70,6 +70,7 @@ class Finding:
     escalate_to_healing: tuple | None = None  # (namespace, deployment) for Level 2/3 self-healing
     signal: bool = False  # correlation context only: joins an open group, never recovers or escalates
     log: str = ""  # evidence the escalation diagnoses instead of summary + evidence (e.g. a CI run's failed step)
+    hold: bool = False  # recorded and visible, below its escalation threshold: no action yet (re-judged every cycle)
 
 
 # ----------------------------------------------------------------------------- checks
@@ -131,6 +132,41 @@ def check_ollama(db, cfg, http=None, **_):
     reason = "unreachable" if not reachable else "circuit open after repeated inference timeouts"
     # Kubernetes owns Ollama's container lifecycle; diagnosis falls back to deterministic rules meanwhile.
     return [Finding("ollama_unavailable", "ollama", f"Ollama {reason}", "critical", "nexora/ollama", detail)]
+
+
+MODEL_ANOMALY_WINDOW = 900  # seconds of model-output history a finding covers
+LOOP_ESCALATE = 3  # recovered loops in the window after which the model counts as degraded
+
+
+def check_model_output(db, cfg, anomalies=None, **_):
+    """FC-3: looping and malformed model output (llm_service.note_output_anomaly), one event per kind and model.
+
+    A loop Ollama stopped and the repeat-penalty retry recovered is the Level 1 recovery already done in-line: it is
+    recorded and visible but held below LOOP_ESCALATE loops in the window. A loop the retry did not recover, repeated
+    loops, or malformed output (never accepted; callers fall back to deterministic rules or fail) escalate at once.
+    Events resolve once the window holds no anomaly."""
+    from backend.services.llm_service import output_anomalies
+
+    items = output_anomalies(MODEL_ANOMALY_WINDOW) if anomalies is None else anomalies
+    groups = {}
+    for item in items:
+        groups.setdefault((item["kind"], item["model"]), []).append(item)
+    findings, minutes = [], MODEL_ANOMALY_WINDOW // 60
+    for (kind, model), group in groups.items():
+        recovered = sum(1 for item in group if item["recovered"])
+        evidence = {"model": model, "count": len(group), "recovered": recovered, "not_recovered": len(group) - recovered,
+                    "window_s": MODEL_ANOMALY_WINDOW, "latest": group[-1]["detail"],
+                    "details": sorted({item["detail"] for item in group})[:5]}
+        if kind == "loop":
+            summary = (f"Model {model} looped {len(group)} time(s) in {minutes} min (stopped at Ollama's repeat limit); "
+                       f"{recovered} recovered by the repeat-penalty retry, {len(group) - recovered} not")
+            hold = recovered == len(group) and len(group) < LOOP_ESCALATE
+        else:
+            summary = (f"Model {model} returned malformed output {len(group)} time(s) in {minutes} min "
+                       f"({group[-1]['detail']}); it was rejected, never used")
+            hold = False
+        findings.append(Finding(f"model_output_{kind}", model, summary, "warning", "nexora/ollama", evidence, hold=hold))
+    return findings
 
 
 def check_vector_store(db, cfg, **_):
@@ -476,6 +512,7 @@ CHECKS = {
     "worker": (check_worker, 30),
     "heartbeats": (check_heartbeats, 60),
     "ollama": (check_ollama, 60),
+    "model_output": (check_model_output, 60),
     "vector_store": (check_vector_store, 120),
     "selftest": (check_selftest, 300),
     "kubernetes": (check_kubernetes, 60),
@@ -517,7 +554,7 @@ def act(db, event, finding, escalate):
         join(db, event)
         db.flush()
         return
-    if event.status == "escalated":
+    if event.status == "escalated" or finding.hold:
         return
     if finding.recover and event.attempts < MAX_ATTEMPTS:
         if event.next_attempt_at and aware(event.next_attempt_at) > moment:
@@ -550,7 +587,7 @@ def join(db, event):
 
 def escalate(db, event, finding):
     """Open (or join) the incident for this correlation group; hand managed Deployments to self-healing."""
-    from backend.services import incident_service
+    from backend.services import incident_service, severity
     from backend.services.rag_service import deterministic_diagnosis
 
     peer = open_peer(db, event)
@@ -574,9 +611,14 @@ def escalate(db, event, finding):
         # A failed CI run is filed under what failed it (quality gate or infrastructure), not only "ci_failed".
         category = found if finding.check == "ci_failed" and found.startswith("ci_") else finding.check
         incident_service.enrich(db, incident, application=event.correlation_key,
-                                severity=finding.severity if finding.severity in incident_service.SEVERITIES else "warning",
                                 category=category, confidence=diagnosis.get("confidence", ""),
                                 commit_sha=sha if len(sha) == 40 else None)
+        # The check's declared severity is one input, weighed with what the check measured and where it happened.
+        scope, _, rest = event.correlation_key.partition("/")
+        severity.assess(db, incident, namespace=scope, labels=[("watchdog check", finding.severity)],
+                        signals=diagnosis.get("signals"), kind=finding.check,
+                        branch=rest if scope == "ci" else None, ci_category=finding.evidence.get("category")
+                        or (finding.evidence.get("classification") or {}).get("category"))
         event.incident_id = incident.id
     RECOVERIES.labels(finding.check, "escalated", "escalated").inc()
     LOG.warning("Watchdog escalated %s: %s", finding.check, finding.summary)
