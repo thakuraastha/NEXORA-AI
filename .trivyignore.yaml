@@ -1,4 +1,5 @@
-# Reviewed exceptions for `trivy config`. Each entry is scoped to one file, states why, and expires
+# Reviewed exceptions for `trivy config` (misconfigurations:, each scoped to one file) and for the `trivy fs`
+# dependency scan of the requirements and lock files (vulnerabilities:). Each entry states why and expires
 # (`expired_at`): after that date Trivy stops ignoring it and CI fails until it is re-reviewed.
 # scripts/ci/exceptions_check.py enforces the fields and a maximum lifetime (security-policy.env).
 misconfigurations:
