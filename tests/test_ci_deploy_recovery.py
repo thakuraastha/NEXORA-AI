@@ -1,4 +1,5 @@
 """Exercise the actual deployment shell's failure path with disposable command doubles."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -164,7 +165,8 @@ def test_failed_rollout_restores_templates_and_never_reports_success(tmp_path, r
 
 
 VERIFIED = "example.com/nexora/platform@sha256:" + "e" * 64
-SECRETS = ("audit-fixture", "audit-repo-token", "YXVkaXQtcmVwby10b2tlbg==")
+# The fixture token and its base64 form, which a Kubernetes Secret would carry.
+SECRETS = ("audit-fixture", "audit-repo-token", base64.b64encode(b"audit-repo-token").decode())
 
 
 def _recorded(tmp_path):
