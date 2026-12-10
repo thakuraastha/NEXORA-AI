@@ -257,7 +257,7 @@ def test_existing_release_history_migrates_to_production(tmp_path):
                                 "deployed_at) VALUES ('nexora', 'nexora-app', 'old:healthy', '3', 'healthy', "
                                 "CURRENT_TIMESTAMP)"))
     upgrade(engine)
-    assert HEAD == "0009_multi_tenant_access"
+    assert HEAD == "0011_platform_release_history"
     with engine.connect() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert connection.execute(text("SELECT environment, image_digest FROM deployments")).one() == ("production", "")

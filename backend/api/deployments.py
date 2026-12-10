@@ -59,7 +59,8 @@ def listing(environment: Literal["staging", "production"] = "production"):
 
 
 @router.get("/api/deployment-history")
-def history(environment: Literal["staging", "production"] | None = None, db: Session = Depends(get_db)):
+def history(environment: Literal["staging", "production", "platform"] | None = None, db: Session = Depends(get_db)):
+    # "platform" rows are NEXORA's own deploys (recorded by deploy_on_vm.sh via /api/platform-releases).
     query = select(Deployment)
     if environment:
         query = query.where(Deployment.environment == environment)
@@ -118,6 +119,9 @@ def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
 @router.post("/api/deliveries/{delivery_id}/approve", dependencies=[Depends(admin)])
 def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Depends(get_db)):
     import fcntl
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.forget("deliveries")  # the listing must show this action's outcome at once
     from backend.core.config import ROOT
     from backend.models.tables import PipelineRun
     from backend.services.delivery_service import verify_delivery, report
@@ -210,6 +214,9 @@ def inspect_preflight(name: str, body: DeployRequest):
 @router.post("/api/deliveries/{delivery_id}/reconcile", dependencies=[Depends(admin)])
 def reconcile_delivery(delivery_id: int, db: Session = Depends(get_db)):
     import fcntl
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.forget("deliveries")  # the listing must show this action's outcome at once
     from backend.core.config import ROOT
     from backend.models.tables import PipelineRun
     from backend.services.delivery_service import report

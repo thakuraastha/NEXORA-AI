@@ -49,24 +49,31 @@ def render_assistant(p):
                 ]
             )
             st.rerun()
-    with st.expander("Analyze a separate Python snippet"):
-        source = st.text_area(
-            "Python source",
-            'def greet():\n    return "Hello"',
-            height=160,
-            key="ast.source",
-            persist_state="session",
-            max_chars=200000,
-        )
-        if st.button("Analyze without execution", disabled=not (source.strip() and authorized())):
+    with st.expander("Analyze a separate Python snippet", expanded=True):
+        snippet_analyzer()
+
+
+def snippet_analyzer():
+    """Paste Python and analyze it without running it. A form sends exactly the pasted text with the click (a
+    plain text box sends its value only when it loses focus, so a paste followed by a click was lost)."""
+    with st.form("ast.snippet", border=False):
+        source = st.text_area("Python source", key="ast.source", height=220, max_chars=200000,
+                              placeholder='Paste Python code here, for example:\n\nimport os\n\ndef greet(name):\n    return "Hello " + name')
+        submitted = st.form_submit_button("Analyze without execution", type="primary")
+    if submitted:
+        if not source.strip():
+            st.warning("Paste some Python code into the box first.")
+        elif not authorized():
+            need_admin()
+        else:
             report = api("POST", "/api/analyze", json={"source": source})
             if report:
-                st.session_state["ast.review"] = {"source": fingerprint(source), "result": report}
-        snippet = st.session_state.get("ast.review")
-        if snippet:
-            if snippet["source"] != fingerprint(source):
-                st.warning("The source changed. Analyze again.")
-            snippet_summary(snippet["result"])
+                st.session_state["ast.review"] = {"source": fingerprint(source), "result": report,
+                                                  "lines": len(source.splitlines())}
+    snippet = st.session_state.get("ast.review")
+    if snippet:
+        st.caption(f"Results for the {snippet.get('lines', '?')}-line snippet last analyzed. Nothing was executed.")
+        snippet_summary(snippet["result"])
 
 
 def snippet_summary(result):

@@ -60,7 +60,7 @@ def account_section():
                 del st.session_state[key]
             load_account(refresh=True)
             st.rerun()
-    if st.button("Load my repositories"):
+    if st.button("Refresh my repositories", icon=":material/refresh:") or st.session_state.get("github.my_repositories") is None:
         repositories = api("GET", "/api/github/account/repositories")
         if repositories is not None:
             st.session_state["github.my_repositories"] = repositories

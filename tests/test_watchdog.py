@@ -403,3 +403,33 @@ def test_an_alert_without_self_healing_gets_a_complete_record(client, monkeypatc
     row = db_session().query(Incident).one()
     assert (row.source, row.severity, row.application) == ("alertmanager", "critical", "nexora/nexora-frontend")
     assert row.category == "alert:NexoraEndpointDown", "no log signature: the alert name is the category"
+
+
+def test_a_retired_heartbeat_stops_being_supervised_and_its_events_resolve(client):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.models.tables import Heartbeat, OperationalEvent
+    from backend.services import watchdog
+
+    auth = {"Authorization": "Bearer test-secret"}
+    assert client.post("/api/operations/heartbeats/failure-matrix", json={"status": "ok", "deadline_seconds": 60},
+                       headers=auth).status_code == 200
+    db = db_session()
+    beat = db.query(Heartbeat).filter_by(name="failure-matrix").one()
+    beat.last_seen = datetime.now(timezone.utc) - timedelta(hours=2)
+    db.commit()
+    watchdog.cycle(db, {"heartbeats"}, escalate=lambda *a: None)
+    assert db.query(OperationalEvent).filter(OperationalEvent.kind == "heartbeat_missed",
+                                             OperationalEvent.status != "resolved").count() == 1
+    assert watchdog.HEARTBEAT_LATE.labels("failure-matrix")._value.get() == 1
+
+    assert client.delete("/api/operations/heartbeats/failure-matrix").status_code == 401
+    assert client.delete("/api/operations/heartbeats/failure-matrix", headers=auth).json() == {"name": "failure-matrix",
+                                                                                              "retired": True}
+    db.expire_all()
+    assert db.query(Heartbeat).filter_by(name="failure-matrix").count() == 0
+    assert db.query(OperationalEvent).filter(OperationalEvent.kind == "heartbeat_missed",
+                                             OperationalEvent.status != "resolved").count() == 0
+    assert ("failure-matrix",) not in watchdog.HEARTBEAT_LATE._metrics, "the overdue gauge no longer fires the alert"
+    assert watchdog.cycle(db, {"heartbeats"})["heartbeats"] == 0
+    assert client.delete("/api/operations/heartbeats/failure-matrix", headers=auth).status_code == 404

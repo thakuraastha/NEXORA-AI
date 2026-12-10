@@ -6,7 +6,7 @@ operator can switch configurations between experiments without a redeploy:
 * E - complete NEXORA (default, unchanged behaviour).
 * D - NEXORA with AI and RAG as it was before the evidence upgrades: runbook retrieval and incident memory, but
   no Prometheus metric evidence, no business-check evidence, no measured-cause headline override (the headline
-  stays the model's) and no deterministic slow-response / CPU-throttling signatures.
+  stays the model's) and no deterministic slow-response / CPU-throttling / probe-failure signatures.
 * C - AI-assisted diagnosis without RAG: D without runbook retrieval and without incident-memory recall.
   Remediation planning (rule-based, not AI), isolated validation and approval still run.
 * B - conventional CI/CD and Kubernetes automation: NEXORA self-healing does nothing (runs are recorded as
@@ -21,7 +21,7 @@ from backend.core.config import settings
 BASELINES = ("B", "C", "D", "E")
 KEY = "research_baseline"
 # Deterministic signatures added after the RAG version; they must not shape the headline in C and D.
-LATER_SIGNATURES = frozenset({"slow_response", "cpu_throttled"})
+LATER_SIGNATURES = frozenset({"slow_response", "cpu_throttled", "probe_failing"})
 
 PROFILES = {
     "E": {"self_healing": True, "metrics": True, "business_check": True, "measured_headline": True,

@@ -12,6 +12,22 @@ if record["value"]:
                  hide_index=True)
 elif record["value"] == []:
     st.info("No rollback attempts recorded.")
+
+st.subheader("Platform release history")
+st.caption("Every NEXORA platform deploy that started: tested commit, image digest, start and finish, result "
+           "(success, rolled back or failed) and the revision an automatic rollback restored. A rollback restores "
+           "the last release that passed post-deploy verification, or the previous one when none is marked.")
+if authorized():
+    releases = snapshot("platform.releases", "/api/platform-releases", refresh)
+    snapshot_note(releases)
+    if releases["value"]:
+        st.dataframe([{"state": status.label(row.get("result")), **row} for row in releases["value"]],
+                     width="stretch", hide_index=True)
+    elif releases["value"] == []:
+        st.info("No platform deploy has been recorded yet. Each Cloud Build deploy records its outcome when it ends.")
+else:
+    st.caption("Sign in to read the platform release history.")
+
 name = st.text_input("Deployment name", "nexora-app", key="rollback.name", max_chars=63)
 reason = st.text_input("Reason", key="rollback.reason", max_chars=1000)
 name_valid = bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name))
@@ -48,10 +64,14 @@ with st.expander("Interrupted operation recovery"):
     st.caption(
         "Inspect the current lock and expected healthy image before clearing a lock left by this installation. Active local operations are protected."
     )
-    if st.button("Inspect operation lock", disabled=not authorized("operator")):
-        st.session_state["recovery.lock"] = api("GET", f"/api/deployments/{name}/operation-lock")
-    details = st.session_state.get("recovery.lock")
-    if details:
+    details = None
+    if authorized("operator") and name_valid:
+        import insights
+
+        details = insights.fetch(f"recovery.lock.{name}", f"/api/deployments/{name}/operation-lock")["value"]
+    if details and not details.get("uid"):
+        st.success(details.get("message", "No operation lock exists") + ": nothing is interrupted.")
+    elif details:
         st.json(details)
     expected_image = st.text_input("Expected currently healthy image")
     confirm_lock = st.checkbox("I have checked that the previous operation was interrupted")

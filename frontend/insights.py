@@ -65,6 +65,22 @@ def fetch(key, path, accept=(200,), ttl=CACHE_SECONDS):
     return record
 
 
+# Same rule as backend/services/reliability.py: runs that never reached a healing decision are reported,
+# not counted as failed heals.
+NOT_DECIDED = {"superseded", "cleared", "skipped_baseline", "detected", "diagnosing", "validating",
+               "awaiting_approval", "approved"}
+RECENT_RUNS = 20
+
+
+def healing_figures(runs):
+    """Healed share of decided runs overall and of the newest RECENT_RUNS decided runs (runs newest first)."""
+    decided = [r for r in runs if r.get("status") not in NOT_DECIDED]
+    recent = decided[:RECENT_RUNS]
+    return {"decided": len(decided), "healed": sum(r.get("status") == "healed" for r in decided),
+            "recent": len(recent), "recent_healed": sum(r.get("status") == "healed" for r in recent),
+            "not_decided": len(runs) - len(decided)}
+
+
 def duration(seconds):
     """Human duration; None means nothing was measured, never zero."""
     if seconds is None:
@@ -216,10 +232,19 @@ def healing_summary(runs):
     }
 
 
+# Incident sources for which NEXORA itself proposes, validates and deploys a fix. Only these can have a
+# verified fix; CI failures, watchdog checks or configuration drift are recorded and end, but nothing deploys.
+REPAIRABLE_SOURCES = {"self-healing", "diagnosis"}
+
+
 def incident_summary(rows):
     rows = rows or []
     recorded = [row["trusted"] for row in rows if isinstance(row.get("trusted"), bool)]
+    repairable = [row for row in rows if row.get("source") in REPAIRABLE_SOURCES and isinstance(row.get("trusted"), bool)]
     return {
+        "ended": sum(status.resolve(row.get("outcome")) == "recovered" for row in rows),
+        "repairable": len(repairable),
+        "repaired": sum(row["trusted"] for row in repairable),
         "incidents": len(rows),
         "by_category": dict(Counter(row.get("category") or "not recorded" for row in rows)),
         "by_severity": dict(Counter(row.get("severity") or "not recorded" for row in rows)),

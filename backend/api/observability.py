@@ -56,6 +56,14 @@ def heartbeat(name: str, body: HeartbeatBody, db: Session = Depends(get_db)):
     return {"name": name, "status": body.status}
 
 
+@router.delete("/api/operations/heartbeats/{name}", dependencies=[Depends(admin)])
+def retire_heartbeat(name: str, db: Session = Depends(get_db)):
+    """Stop supervising an activity that ended for good (for example a test's heartbeat)."""
+    if not watchdog.retire_heartbeat(db, name):
+        raise HTTPException(404, "No such heartbeat")
+    return {"name": name, "retired": True}
+
+
 def excerpt(text, lines=20, limit=3000):
     return redact("\n".join(str(text or "").splitlines()[-lines:]))[-limit:]
 

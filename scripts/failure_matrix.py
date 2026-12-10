@@ -184,6 +184,8 @@ def failed_backup_heartbeat(args):
     event, took = wait(lambda: (lambda e: e if e and e["status"] == "escalated" else None)(open_event("heartbeat_failed")), 180)
     api("POST", "/api/operations/heartbeats/failure-matrix", {"status": "ok", "deadline_seconds": 86400})
     cleared, clear_s = wait(lambda: open_event("heartbeat_failed") is None, 180)
+    # The activity existed only for this scenario: retire it, or it reports overdue a day later.
+    api("DELETE", "/api/operations/heartbeats/failure-matrix")
     return {"detected": bool(event), "escalated": bool(event and event["status"] == "escalated"),
             "incident_opened": bool(event and event.get("incident_id")), "time_to_escalate_s": took,
             "cleared_after_recovery": bool(cleared), "time_to_clear_s": clear_s}

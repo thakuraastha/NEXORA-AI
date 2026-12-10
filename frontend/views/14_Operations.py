@@ -25,10 +25,14 @@ cols[1].metric(f"MTTR ({days} days)", duration(figures.get("mttr_seconds")),
                help="Mean of resolution minus start for resolved events (correlation-only signals excluded).")
 cols[2].metric("Self-healing MTTR", duration(figures.get("healing_mttr_seconds")),
                help="Mean detection-to-verified-heal time of healed runs.")
-rate = figures.get("healing_success_rate")
-cols[3].metric("Healing success", insights.percent(rate),
-               delta=None if rate is None else f"{figures.get('healed')} of {figures.get('healing_runs')} runs healed",
-               delta_color="gray", delta_arrow="off", help="Share of self-healing runs verified healed, truncated.")
+rate = figures.get("recent_success_rate")
+cols[3].metric(f"Healing success (last {figures.get('recent_runs', 0)} decided runs)", insights.percent(rate),
+               delta=None if rate is None else f"{figures.get('recent_healed')} of {figures.get('recent_runs')} healed · "
+                                               f"7 days: {figures.get('healed')} of {figures.get('healing_runs')}",
+               delta_color="gray", delta_arrow="off",
+               help="The newest decided self-healing runs (rolling). The 7-day figure counts every decided run in the "
+                    "window, including earlier failures. Not counted as failures: " + (", ".join(
+                        f"{n} {k.replace('_', ' ')}" for k, n in (figures.get("healing_not_decided") or {}).items()) or "none") + ".")
 escalations = figures.get("escalations")
 cols[4].metric("Escalations", "no data yet" if escalations is None else escalations,
                delta="automatic recovery exhausted" if escalations else None, delta_color="red", delta_arrow="off")

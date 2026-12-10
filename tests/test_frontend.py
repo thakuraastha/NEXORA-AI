@@ -298,17 +298,24 @@ def test_token_survives_real_page_navigation(ui):
     clean(view)
 
 
-def test_ast_default_is_valid_and_findings_stay_visible(ui):
+def test_pasted_snippet_is_analyzed_with_the_click_and_results_are_readable(ui):
     view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
+    box = next(item for item in view.text_area if item.label == "Python source")
+    assert box.value == "" and box.placeholder.startswith("Paste Python code here")
+    button(view, "Analyze without execution").click().run()
+    assert any("Paste some Python code" in w.value for w in view.warning)
+    # A paste arrives with the click (form), not only after the box loses focus.
+    next(item for item in view.text_area if item.label == "Python source").input('def greet():\n    return "Hi"\n')
     button(view, "Analyze without execution").click().run()
     assert not view.exception
-    assert any('"valid": true' in item.value for item in view.json)
-    next(item for item in view.text_area if item.label == "Python source").input("def broken(").run()
-    assert any("source changed" in w.value for w in view.warning)
+    shown = {m.label: m.value for m in view.metric}
+    assert shown["Syntax and AST rules"] == "Passed" and shown["Ruff"] == "No findings"
+    next(item for item in view.text_area if item.label == "Python source").input("import os\neval('1')\n")
     button(view, "Analyze without execution").click().run()
-    assert not view.exception
-    assert any('"valid": false' in item.value for item in view.json)
+    shown = {m.label: m.value for m in view.metric}
+    assert shown["Syntax and AST rules"].endswith("blocking") and shown["Ruff"] == "1 finding(s)"
+    assert any("2-line snippet" in c.value for c in view.caption)
 
 
 def test_overview_results_survive_other_inputs_and_project_fields_are_scoped(ui):
@@ -393,8 +400,7 @@ def test_kubernetes_details_persist_and_bad_release_input_cannot_submit(ui):
     # Browsing mode: no workspace project is active, so nothing can be released.
     assert button(view, "Deploy and verify; recover on failure").disabled
     field(view, "Workspace token").input(TOKEN).run()
-    button(view, "Read pod status").click().run()
-    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
+    assert any("pod-1" in frame.value.to_string() for frame in view.dataframe), "pod status loads with the page"
     field(view, "Exact tested image").input("latest").run()
     assert button(view, "Deploy and verify; recover on failure").disabled
     assert any("pod-1" in frame.value.to_string() for frame in view.dataframe)
@@ -480,9 +486,8 @@ def test_rollback_authorization_reason_and_confirmation_are_all_required(ui):
 def test_unavailable_backend_never_creates_invalid_json_viewer(ui):
     ui.deployments.append({**ui.deployments[0], "name": "project-2-preview"})
     view = page("5_Kubernetes.py")
-    button(view, "Read pod status").click().run()
     ui.offline = True
-    button(view, "Load deployment history").click().run()
+    button(view, "Refresh deployment history").click().run()
     assert not view.exception
     assert any("Cannot reach" in e.value for e in view.error)
     assert any("stale" in w.value for w in view.warning)
@@ -792,7 +797,7 @@ def test_github_account_can_be_linked_from_the_github_page(ui, monkeypatch, tmp_
     assert any("Connected as @octo" in item.value for item in view.success)
     view.run()
     assert any("github.com/octo" in item.value for item in view.markdown)
-    button(view, "Load my repositories").click().run()
+    button(view, "Refresh my repositories").click().run()
     clean(view)
     assert next(item for item in view.selectbox if item.label == "Your repositories").value == "octo/private-app"
 
@@ -1062,7 +1067,9 @@ def test_chaos_and_benchmarks_show_not_measured_instead_of_numbers(ui, monkeypat
     assert view.dataframe[-1].value["state"].tolist() == ["Recovered (cleared)"]
     metrics = {m.label: m.value for m in view.metric}
     # A cleared run is recovered but not a verified heal, so no heal time is invented for it.
-    assert metrics["Healed"] == "0 of 1 (0%)" and metrics["Median detection to verified heal"] == "not measured"
+    # It is also not a decided run, so it counts neither as healed nor as failed.
+    assert metrics["Healed, all decided runs"] == metrics["Healed, last 0 decided runs"]
+    assert metrics["Median detection to verified heal"] == "not measured"
     assert [metrics["Healed in window"], metrics["Mean detection to verified heal"]] == ["not measured yet"] * 2
     assert any("Not measured yet" in item.value for item in view.caption)
     view = page("26_Benchmarks.py")
@@ -1144,16 +1151,18 @@ def test_benchmarks_headline_and_findings_are_computed_from_the_recorded_results
     runs = [dict(run, baseline=report["baseline"]) for report in record["reports"] for run in report["results"]]
     complete = [run for run in runs if run["baseline"] == "E"]
     kubernetes = [run for run in runs if run["baseline"] == "B"]
-    recovered = sum(run.get("recovered") is True for run in runs)
-    correct = sum(run.get("remediation_correct") is True for run in runs)
+    # The headline is complete NEXORA (baseline E); the control and ablations are compared below it.
+    recovered = sum(run.get("recovered") is True for run in complete)
+    correct = sum(run.get("remediation_correct") is True for run in complete)
     view = page("26_Benchmarks.py")
     clean(view)
     metrics = {m.label: m.value for m in view.metric}
     assert metrics["Experiments recorded"] == str(len(runs))
-    count, percent = re.fullmatch(r"(\d+) of (\d+) \(([\d.]+)%\)", metrics["Recovered"]).group(1, 3)
-    assert int(count) == recovered and float(percent) == truncated_percent(recovered, len(runs))
-    assert float(percent) <= 100 * recovered / len(runs), "never rounded up"
-    assert float(metrics["Correct remediation"].rstrip("%")) == truncated_percent(correct, len(runs))
+    count, total, percent = re.fullmatch(r"(\d+) of (\d+) \(([\d.]+)%\)", metrics["Recovered (complete NEXORA)"]).group(1, 2, 3)
+    assert int(count) == recovered and int(total) == len(complete)
+    assert float(percent) == truncated_percent(recovered, len(complete))
+    assert float(percent) <= 100 * recovered / len(complete), "never rounded up"
+    assert float(metrics["Correct remediation (complete NEXORA)"].rstrip("%")) == truncated_percent(correct, len(complete))
     detect = statistics.median(run["time_to_detect_s"] for run in complete if run.get("time_to_detect_s") is not None)
     recover = statistics.median(run["time_to_recover_s"] for run in complete if run.get("time_to_recover_s") is not None)
     assert float(metrics["Median time to detect (complete NEXORA)"].removesuffix(" s")) == detect
@@ -1212,9 +1221,12 @@ def test_chaos_page_computes_outcomes_from_recorded_healing_runs(ui):
     healed = [heal for state, _, _, _, heal in rows if state == "healed"]
     metrics = {m.label: m.value for m in view.metric}
     assert metrics["Self-healing runs"] == str(len(rows))
-    assert metrics["Healed"] == f"{len(healed)} of {len(rows)} ({truncated_percent(len(healed), len(rows)):g}%)"
-    assert metrics["Median detection to verified heal"] == f"{statistics.median(healed)} s"
-    assert metrics["Healed in window"] == metrics["Healed"]
+    # All four runs reached a decision (healed, redeploy_failed, needs_human): every failure counts.
+    assert metrics["Healed, all decided runs"] == f"{len(healed)} of {len(rows)} ({truncated_percent(len(healed), len(rows)):g}%)"
+    assert metrics[f"Healed, last {len(rows)} decided runs"] == metrics["Healed, all decided runs"]
+    minutes, rest = divmod(round(statistics.median(healed)), 60)
+    assert metrics["Median detection to verified heal"] == f"{minutes} min {rest} s"
+    assert metrics["Healed in window"] == metrics["Healed, all decided runs"]
     states = view.dataframe[0].value.set_index("state")["runs"]
     assert states["Recovered (healed)"] == 2 and states["Failed (redeploy_failed)"] == 1
     assert states["Blocked (needs_human)"] == 1

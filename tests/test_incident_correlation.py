@@ -317,3 +317,42 @@ def test_alert_records_are_kept_when_prometheus_cannot_be_read(client, monkeypat
     monkeypatch.setattr("httpx.get", unreachable)
     watchdog.cycle(db, {"alert_records"})
     assert db.query(OperationalEvent).filter_by(key="drift").one().status == "firing"
+
+
+def test_healing_success_counts_only_runs_that_reached_a_decision(client):
+    from datetime import datetime, timezone
+
+    from backend.models.tables import HealingRun
+    from backend.services.reliability import reliability
+
+    db = db_session()
+    moment = datetime.now(timezone.utc)
+    for index, status in enumerate(["healed", "healed", "healed", "needs_human", "superseded", "cleared",
+                                    "skipped_baseline", "validating"]):
+        db.add(HealingRun(fingerprint=f"f{index}", namespace="nexora-chaos", deployment="chaos-shop", status=status,
+                          detected_at=moment, resolved_at=moment))
+    db.commit()
+    figures = reliability(db)
+    assert (figures["healed"], figures["healing_runs"], figures["healing_runs_total"]) == (3, 4, 8)
+    assert figures["healing_success_rate"] == 0.75
+    assert figures["healing_not_decided"] == {"superseded": 1, "cleared": 1, "skipped_baseline": 1, "validating": 1}
+
+
+def test_an_incident_whose_signal_ended_is_cleared_or_healed_not_unresolved(client):
+    from backend.models.tables import HealingRun, Incident, OperationalEvent
+
+    db = db_session()
+    rows = [Incident(signature=f"s{i}", signal="x", summary=f"incident {i}") for i in range(3)]
+    db.add_all(rows)
+    db.flush()
+    db.add(OperationalEvent(source="watchdog", kind="ci_failed", key="k1", correlation_key="ci/x", summary="ci",
+                            status="resolved", incident_id=rows[0].id))
+    db.add(OperationalEvent(source="watchdog", kind="ci_failed", key="k2", correlation_key="ci/y", summary="ci",
+                            status="open", incident_id=rows[1].id))
+    db.add(HealingRun(fingerprint="h", namespace="nexora-chaos", deployment="chaos-shop", status="healed",
+                      incident_id=rows[2].id))
+    db.commit()
+    shown = {row["incident_id"]: row["outcome"] for row in client.get("/api/incidents", headers=AUTH).json()}
+    assert shown[rows[0].id] == "cleared: the failure signal stopped"
+    assert shown[rows[1].id] == "unresolved", "a failure still open is never shown as ended"
+    assert shown[rows[2].id] == "healed: self-healing verified the recovery"

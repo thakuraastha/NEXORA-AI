@@ -54,6 +54,7 @@ General configuration uses a 16,384-token context and configurable output/timeou
 - [Architecture and technical rationale](docs/NEXORA_TECHNICAL_GUIDE.md)
 - [Observed experiments and reporting limits](docs/OBSERVED_RESULTS.md)
 - [Recovery procedures](docs/OPERATIONS.md)
+- [Infrastructure recovery runbook (Terraform, Google Cloud)](docs/TERRAFORM_RECOVERY_RUNBOOK.md)
 - [Remediation report: issues, fixes, verification and remaining manual actions](docs/NEXORA_REMEDIATION_REPORT.md)
 
 `scripts/workspace_control.py` is the daily launcher. `scripts/rollout_platform.py` builds, imports and rolls out the platform image and verifies each pod's image ID (log: `data/rollouts.jsonl`). `scripts/release.py` is an explicit-kubeconfig operator fallback. `scripts/create_project_preview.py` creates operator-authorized previews after source/runtime approval. `scripts/deploy_kubernetes_platform.py` is a one-time migration, not a restart command. `scripts/bootstrap_release_target.py` seeds only an empty release target. `scripts/benchmark_models.py` records optional controlled experiments and must not be run merely to open the UI. Legacy `deploy.sh`/`forward.sh` are alternatives retained for reproducibility.
@@ -66,6 +67,7 @@ General configuration uses a 16,384-token context and configurable output/timeou
 | --- | --- |
 | Unit tests (default, no cluster needed) | `.venv/bin/pytest -q` |
 | Integration tests (live cluster, Ollama, GitHub) | `.venv/bin/pytest -m integration -q` |
+| Integration tests CI runs (Docker; tests marked `live` excluded) | `NEXORA_DOCKER_TEST=1 .venv/bin/pytest -m 'integration and not live' -q` |
 | Full suite | `.venv/bin/pytest -m "integration or not integration" -q` |
 | Static analysis | `.venv/bin/ruff check .` and `.venv/bin/bandit -q -r backend scripts rag` |
 | Secret scan (local hook) | `pre-commit run gitleaks --all-files` |

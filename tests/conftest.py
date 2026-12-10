@@ -100,7 +100,21 @@ def incident_memory(monkeypatch, request):
                     filter = lambda doc: all(doc.metadata.get(k) == v for k, v in wanted.items())  # noqa: E731
                 return super().similarity_search_with_relevance_scores(query, k=k, filter=filter, **kwargs)
 
+            def get(self, include=None, **kwargs):
+                # Chroma's collection read (ids and metadatas), used to report knowledge-base versions.
+                return {"ids": list(self.store), "metadatas": [item["metadata"] for item in self.store.values()]}
+
         return CosineStore(TokenEmbeddings())
 
     monkeypatch.setattr(incident_service, "store", store)
     return store
+
+
+@pytest.fixture(autouse=True)
+def fresh_ci_snapshots():
+    """CI views cache GitHub reads for 60 s per process; every test starts without them."""
+    from backend.services.ci_runs import SNAPSHOTS
+
+    SNAPSHOTS.clear()
+    yield
+    SNAPSHOTS.clear()

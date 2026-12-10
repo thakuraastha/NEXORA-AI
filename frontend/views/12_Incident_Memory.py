@@ -21,11 +21,17 @@ if not rows:
 else:
     summary = insights.incident_summary(rows)
     st.caption(("Similar incidents" if query.strip() else "Latest incidents") + f": figures cover the {len(rows)} listed below.")
-    cols = st.columns(3)
+    cols = st.columns(4)
     cols[0].metric("Incidents", summary["incidents"])
-    cols[1].metric("Verified outcomes", insights.share(summary["verified"], summary["recorded"]),
-                   help="Trusted incidents: the fix passed isolated validation and was deployed.")
-    cols[2].metric("Recurrences", sum(row["occurrences"] - 1 for row in rows),
+    cols[1].metric("Ended", insights.share(summary["ended"], summary["incidents"]),
+                   help="Incidents whose failure is over: a validated fix was deployed, self-healing verified the "
+                        "recovery, or every recorded signal resolved.")
+    cols[2].metric("Verified fixes", insights.share(summary["repaired"], summary["repairable"])
+                   if summary["repairable"] else "none to repair",
+                   help="Of the incidents NEXORA repairs itself (self-healing and diagnosed failures): the fix passed "
+                        f"isolated validation and was deployed. All incidents with a verified fix: {summary['verified']}; "
+                        "CI failures, watchdog checks and configuration drift are recorded, not repaired by NEXORA.")
+    cols[3].metric("Recurrences", sum(row["occurrences"] - 1 for row in rows),
                    help="Repeat occurrences of an identical failure signature.")
     left, middle, right = st.columns(3)
     with left:

@@ -66,12 +66,14 @@ if ops is None:
         tile(col, label, "Operator access" if not authorized("operator") else "Unavailable", None,
              "Required for reliability figures" if not authorized("operator") else None)
 else:
-    rate, total = figures.get("healing_success_rate"), figures.get("healing_runs")
-    note = ("Not reported" if total is None else "No runs in the window" if not total
-            else f"{figures.get('healed')} healed of {total} runs")
-    tile(health_cols[3], f"Self-healing success ({figures.get('window_days', 7)} days)", insights.percent(rate),
+    rate, total = figures.get("recent_success_rate"), figures.get("recent_runs")
+    note = ("Not reported" if total is None else "No decided runs yet" if not total
+            else f"{figures.get('recent_healed')} of {total} healed · 7 days: {figures.get('healed')} of "
+                 f"{figures.get('healing_runs')}")
+    tile(health_cols[3], f"Self-healing success (last {total or 0} runs)", insights.percent(rate),
          None if rate is None else "healed" if rate == 1 else "degraded", note,
-         help="Share of self-healing runs verified healed (operations overview).")
+         help="Healed share of the newest decided self-healing runs (rolling); the 7-day figure counts every "
+              "decided run in the window. Superseded, cleared, baseline and in-progress runs are not counted as failures.")
     tile(health_cols[4], f"Mean time to heal ({figures.get('window_days', 7)} days)",
          insights.duration(figures.get("healing_mttr_seconds")), None,
          "Detection to verified heal", help="Mean of recorded detection-to-heal times; nothing is estimated.")

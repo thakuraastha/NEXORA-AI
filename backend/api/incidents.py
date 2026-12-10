@@ -34,8 +34,30 @@ def incidents(q: str | None = Query(default=None, max_length=30000), limit: int 
     query = select(Incident).order_by(Incident.updated_at.desc())
     if category:
         query = query.where(Incident.category == category)
-    rows = [incident_service.summary(row) for row in db.scalars(query.limit(limit * (3 if trusted is not None else 1)))]
+    found = list(db.scalars(query.limit(limit * (3 if trusted is not None else 1))))
+    finished = incident_service.ended(db, [row.id for row in found])
+    rows = [incident_service.summary(row, end=finished.get(row.id)) for row in found]
     return [r for r in rows if trusted is None or r["trusted"] is trusted][:limit]
+
+
+# Declared before /api/incidents/{incident_id} so the literal paths are not parsed as an id.
+@router.get("/api/incidents/memory/version")
+def memory_version():
+    """Knowledge-base versions and embedding models held by the incident vector collection (read-only)."""
+    try:
+        return incident_service.versions()
+    except Exception as exc:
+        raise HTTPException(503, f"Incident memory index unavailable: {type(exc).__name__}") from exc
+
+
+@router.post("/api/incidents/memory/reindex")
+def memory_reindex(db: Session = Depends(get_db)):
+    """Rebuild every incident's vector document from SQLite at the current knowledge-base version."""
+    try:
+        written = incident_service.reindex(db)
+        return {"reindexed": written, **incident_service.versions()}
+    except Exception as exc:
+        raise HTTPException(503, f"Incident memory index unavailable: {type(exc).__name__}") from exc
 
 
 @router.get("/api/incidents/{incident_id}")
@@ -43,7 +65,8 @@ def incident(incident_id: int, db: Session = Depends(get_db)):
     row = db.get(Incident, incident_id)
     if row is None:
         raise HTTPException(404, "Incident not found")
-    return {**incident_service.summary(row), "signal": row.signal, "fix_json": row.fix_json,
+    return {**incident_service.summary(row, end=incident_service.ended(db, [row.id]).get(row.id)),
+            "signal": row.signal, "fix_json": row.fix_json,
             "validation_status": row.validation_status, "deployment_status": row.deployment_status,
             "project_id": row.project_id, "diagnosis_id": row.diagnosis_id}
 
