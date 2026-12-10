@@ -44,10 +44,32 @@ if 'lease' in args or (args[2:3] == ['create'] and '-f' in args and 'Lease' in (
         lease.unlink(missing_ok=True); sys.exit(0)
 if 'jsonpath={.status.readyReplicas}' in args:
     print(os.environ.get('AUDIT_READY', '1'))
+elif 'exec' in args and '-i' in args:
+    # The release recorder: entries on stdin, posted from inside the backend pod.
+    entries = json.loads(sys.stdin.read())
+    with open(os.environ['AUDIT_RECORDS'], 'a') as stream:
+        stream.write(json.dumps(entries) + '\n')
+    print(json.dumps([201] * len(entries)))
 elif 'exec' in args:
     print('0')
+elif 'get' in args and 'replicasets' in args:
+    # With AUDIT_VERIFIED set, Kubernetes still keeps the ReplicaSet of the last verified release (revision 3).
+    verified = os.environ.get('AUDIT_VERIFIED')
+    name = 'nexora-frontend' if 'app=nexora-frontend' in args else 'nexora-backend'
+    items = [{'metadata': {'annotations': {'deployment.kubernetes.io/revision': '3'},
+                           'ownerReferences': [{'kind': 'Deployment', 'name': name}]},
+              'spec': {'template': {'metadata': {'labels': {'app': 'old', 'pod-template-hash': 'h3'}},
+                                    'spec': {'containers': [{'name': 'api', 'image': verified}]}}}}] if verified else []
+    print(json.dumps({'items': items}))
 elif 'get' in args and 'deployment' in args and '-o' in args:
-    print(json.dumps({'spec': {'template': {'metadata': {'labels': {'app': 'old'}}, 'spec': {'containers': [{'name': 'api', 'image': os.environ['AUDIT_OLD_IMAGE']}]}}}}))
+    name = args[args.index('deployment') + 1]
+    annotations = {'deployment.kubernetes.io/revision': '5'}
+    if os.environ.get('AUDIT_VERIFIED'):
+        annotations.update({'nexora.ai/verified-revision': '3', 'nexora.ai/verified-image': os.environ['AUDIT_VERIFIED'],
+                            'nexora.ai/verified-commit': 'e' * 40})
+    print(json.dumps({'metadata': {'name': name, 'annotations': annotations},
+                      'spec': {'selector': {'matchLabels': {'app': name}},
+                               'template': {'metadata': {'labels': {'app': 'old'}}, 'spec': {'containers': [{'name': 'api', 'image': os.environ['AUDIT_OLD_IMAGE']}]}}}}))
 elif 'rollout' in args and 'deployment/nexora-backend' in args:
     # The candidate backend never becomes ready. Restore checks then succeed.
     marker = Path(os.environ['AUDIT_STATE'])
@@ -56,8 +78,10 @@ elif 'rollout' in args and 'deployment/nexora-backend' in args:
 '''
 
 
-def run_deploy(tmp_path, rollback_fails=False, ready="1", lease=None):
+def run_deploy(tmp_path, rollback_fails=False, ready="1", lease=None, verified=None, rollout_fails=True):
     """Run the real deploy script against command doubles; returns (result, actions)."""
+    if not rollout_fails:
+        (tmp_path / 'state').write_text('already failed once: the rollout double now succeeds')
     bindir = tmp_path / "bin"
     bindir.mkdir()
     log = tmp_path / "actions.jsonl"
@@ -82,6 +106,12 @@ case "$1" in
   printf 'PRUNE %s\\n' "$2" >> "$AUDIT_VERIFICATIONS"
   exit 0
   ;;
+ */scripts/ci/platform_release.py)
+  if [ "$2" = mark-verified ]; then
+    printf 'MARK %s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$AUDIT_VERIFICATIONS"
+    exit 0
+  fi
+  ;;
 esac
 exec "$AUDIT_PYTHON" "$@"
 ''')
@@ -90,7 +120,10 @@ exec "$AUDIT_PYTHON" "$@"
            "AUDIT_STATE": str(tmp_path / 'state'), "AUDIT_OLD_IMAGE": OLD, "AUDIT_PYTHON": sys.executable,
            "AUDIT_VERIFICATIONS": str(tmp_path / 'verified'), "AUDIT_ROLLBACK_FAILS": '1' if rollback_fails else '0',
            "AUDIT_LEASE": str(tmp_path / 'lease.json'), "AUDIT_READY": ready,
-           "NEXORA_JOURNALD_DIR": str(tmp_path / 'journald')}
+           "NEXORA_JOURNALD_DIR": str(tmp_path / 'journald'), "AUDIT_RECORDS": str(tmp_path / 'records.jsonl'),
+           "NEXORA_RELEASE_JOURNAL": str(tmp_path / 'releases' / 'platform-releases.jsonl')}
+    if verified:
+        env["AUDIT_VERIFIED"] = verified
     if lease is not None:
         (tmp_path / 'lease.json').write_text(json.dumps(lease))
     result = subprocess.run(['bash', str(ROOT / 'deploy/gcp/deploy_on_vm.sh'), NEW, NEW, 'c' * 40],
@@ -115,9 +148,76 @@ def test_failed_rollout_restores_templates_and_never_reports_success(tmp_path, r
         patch = json.loads(Path(path).read_text())
         assert patch[0]['path'] == '/spec/template'
         assert patch[0]['value']['spec']['containers'][0]['image'] == OLD
-    assert (tmp_path / 'verified').read_text().count(OLD) == 2
+    verifications = [line for line in (tmp_path / 'verified').read_text().splitlines() if line.startswith('VERIFY')]
+    assert sum(OLD in line for line in verifications) == 2
     assert 'PRUNE' not in (tmp_path / 'verified').read_text()  # a failed release never removes images
     assert any('delete' in a and 'lease' in a for a in actions)
+    # No verified marker: the fallback to the previous release is said out loud and recorded as such.
+    assert "falls back to the previous release (no last-verified marker)" in result.stderr
+    (entry,) = _recorded(tmp_path)
+    assert entry['result'] == ('failed' if rollback_fails else 'rolled_back') and entry['commit_sha'] == 'c' * 40
+    assert [(t['deployment'], t['kind'], t['image']) for t in entry['rollback_target']] == [
+        ('nexora-backend', 'previous', OLD), ('nexora-frontend', 'previous', OLD)]
+    # Only a verified recovery becomes the new last verified release.
+    marks = [line for line in (tmp_path / 'verified').read_text().splitlines() if line.startswith('MARK')]
+    assert len(marks) == (0 if rollback_fails else 2)
+
+
+VERIFIED = "example.com/nexora/platform@sha256:" + "e" * 64
+SECRETS = ("audit-fixture", "audit-repo-token", "YXVkaXQtcmVwby10b2tlbg==")
+
+
+def _recorded(tmp_path):
+    """Release entries the deploy sent to the backend (through the backend pod), in order."""
+    path = tmp_path / 'records.jsonl'
+    return [entry for line in path.read_text().splitlines() for entry in json.loads(line)] if path.exists() else []
+
+
+def test_failed_rollout_restores_the_last_verified_release_not_the_previous_one(tmp_path):
+    if not shutil.which("flock"):
+        pytest.skip("Deployment uses Linux flock; this control runs on the Ubuntu CI runner")
+    result, actions = run_deploy(tmp_path, verified=VERIFIED)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert json.loads(result.stdout.splitlines()[-1])['recovery'] == 'verified'
+    patches = [a for a in actions if 'patch' in a and 'deployment' in a]
+    assert len(patches) == 2
+    for args in patches:
+        value = json.loads(Path(args[args.index('--patch-file') + 1]).read_text())[0]['value']
+        assert value['spec']['containers'][0]['image'] == VERIFIED  # not OLD, the template running before
+        assert value['metadata']['labels'] == {'app': 'old'}  # the ReplicaSet's pod-template-hash is not copied
+    lines = (tmp_path / 'verified').read_text().splitlines()
+    assert [line.split()[2] for line in lines if line.startswith('VERIFY')] == [VERIFIED, VERIFIED]
+    # The restored release is re-marked (a rollback renumbers its revision), keeping its own commit.
+    assert [line.split()[1:] for line in lines if line.startswith('MARK')] == [
+        ['nexora-backend', 'api', VERIFIED, 'e' * 40], ['nexora-frontend', 'ui', VERIFIED, 'e' * 40]]
+    assert "automatic rollback target is the last verified revision 3" in result.stdout
+    (entry,) = _recorded(tmp_path)
+    assert entry['result'] == 'rolled_back' and entry['recovery'] == 'verified' and entry['image'] == NEW
+    assert entry['started_at'] <= entry['finished_at']
+    assert [(t['kind'], t['revision'], t['commit_sha']) for t in entry['rollback_target']] == [('verified', '3', 'e' * 40)] * 2
+    journal = [json.loads(line) for line in (tmp_path / 'releases/platform-releases.jsonl').read_text().splitlines()]
+    assert journal[-1]['recorded'] is True and journal[-1]['commit_sha'] == 'c' * 40
+    for secret in SECRETS:
+        assert secret not in result.stdout + result.stderr
+        assert secret not in (tmp_path / 'records.jsonl').read_text()
+
+
+def test_verified_release_becomes_the_rollback_target_and_is_recorded(tmp_path):
+    if not shutil.which("flock"):
+        pytest.skip("Deployment uses Linux flock; this control runs on the Ubuntu CI runner")
+    result, actions = run_deploy(tmp_path, rollout_fails=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not [a for a in actions if 'patch' in a and 'deployment' in a]  # nothing rolled back
+    lines = (tmp_path / 'verified').read_text().splitlines()
+    kinds = [line.split()[0] for line in lines]
+    # Marked only after both post-deploy verifications passed, and before images are pruned.
+    assert kinds == ['VERIFY', 'VERIFY', 'MARK', 'MARK', 'PRUNE']
+    assert [line.split()[1:] for line in lines if line.startswith('MARK')] == [
+        ['nexora-backend', 'api', NEW, 'c' * 40], ['nexora-frontend', 'ui', NEW, 'c' * 40]]
+    (entry,) = _recorded(tmp_path)
+    assert entry['result'] == 'success' and entry['exit_code'] == 0 and entry['rollback_target'] == []
+    assert entry['image'] == NEW and entry['recovery'] == 'not_required'
+    assert json.loads(result.stdout.splitlines()[-1])['exit_code'] == 0
 
 
 def _lease(holder, seconds_ago, duration):
@@ -159,7 +259,9 @@ def test_unready_backend_does_not_block_the_repairing_deployment(tmp_path):
         pytest.skip("Deployment uses Linux flock; this control runs on the Ubuntu CI runner")
     result, actions = run_deploy(tmp_path, ready="")
     assert "Backend has no ready pod" in result.stdout, result.stdout + result.stderr
-    assert not [a for a in actions if "exec" in a and "deploy/nexora-backend" in a]
+    # No generation-job check runs against the unready backend. (The release recorder's best-effort exec at the
+    # end, entries on stdin with -i, is a separate step and never blocks or fails the deploy.)
+    assert not [a for a in actions if "exec" in a and "deploy/nexora-backend" in a and "-i" not in a]
     assert any("apply" in a for a in actions)
 
 

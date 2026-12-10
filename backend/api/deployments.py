@@ -59,7 +59,8 @@ def listing(environment: Literal["staging", "production"] = "production"):
 
 
 @router.get("/api/deployment-history")
-def history(environment: Literal["staging", "production"] | None = None, db: Session = Depends(get_db)):
+def history(environment: Literal["staging", "production", "platform"] | None = None, db: Session = Depends(get_db)):
+    # "platform" rows are NEXORA's own deploys (recorded by deploy_on_vm.sh via /api/platform-releases).
     query = select(Deployment)
     if environment:
         query = query.where(Deployment.environment == environment)
