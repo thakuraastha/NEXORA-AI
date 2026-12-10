@@ -56,6 +56,11 @@ CPU-only inference makes the AI steps about 2–4 times slower than on the Mac. 
 
 **One-time setup** (already done; idempotent): `deploy/gcp/setup_project.sh PROJECT BILLING_ACCOUNT`.
 
+**Infrastructure recovery:** if the VM, the Terraform state or the project is lost, follow the
+[infrastructure recovery runbook](TERRAFORM_RECOVERY_RUNBOOK.md). It covers how state is stored, rebuilding the
+VM from `deploy/terraform`, importing again, checking a plan for destroy/replace, the approval rule, redeploying
+and restoring the nightly verified backup. Its recovery steps have never been run live.
+
 **Open the site:** https://8-231-85-15.sslip.io. Enter the workspace token under **Workspace access** to make changes.
 
 **Private access (optional):** the IAP tunnels still work.
