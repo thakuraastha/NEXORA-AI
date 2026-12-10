@@ -40,6 +40,31 @@ steps:
     docker build -f kubernetes/platform/validation.Containerfile -t ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/validation:$COMMIT_SHA .
   waitFor: [trusted-ci]
   timeout: 600s
+- id: integration-tests
+  name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
+  entrypoint: bash
+  args:
+  - -ceu
+  - |
+    [ ! -f /workspace/superseded ] || { echo 'Superseded by a newer deployable main commit; skipping'; exit 0; }
+    # GitHub's verify job runs these when it ran CI; this build runs them only when it ran CI itself (cloud_ci.sh).
+    [ -f /workspace/cloud-ci-required ] || { echo 'Integration tests ran in GitHub CI for this commit; skipping'; exit 0; }
+    # Same selection as .github/workflows/ci.yml (tests marked live need a cluster or credentials; see there), in the
+    # same pinned Python image and lock as cloud_ci.sh, driving this step's Docker daemon with this step's CLI.
+    mkdir -p /workspace/.ci-bin /workspace/.ci-evidence
+    cp "$$(command -v docker)" /workspace/.ci-bin/docker
+    code=0
+    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v /workspace:/workspace -w /workspace \
+      -e NEXORA_DOCKER_TEST=1 -e PATH=/workspace/.ci-bin:/usr/local/bin:/usr/bin:/bin \
+      -e COMMIT_SHA=$COMMIT_SHA -e BUILD_ID=$BUILD_ID \
+      python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5 \
+      sh -ceu 'python3 -m pip install --quiet --require-hashes -r requirements-ci.lock
+        python3 scripts/ci/run.py --name integration-pytest --timeout 600 -- python3 -m pytest -m "integration and not live" -q -rs -p no:cacheprovider --junitxml=.ci-evidence/integration-pytest.xml' || code=$$?
+    # A build keeps no files without a bucket: the JUnit report is kept in this build's log.
+    cat /workspace/.ci-evidence/integration-pytest.xml || true
+    test "$$code" = 0
+  waitFor: [trusted-ci]
+  timeout: 900s
 - id: scan-built-images
   name: gcr.io/cloud-builders/docker@sha256:99f0e932c7c728e3443ee75c89a23acebf6e4bb8a79062b9fb92d1e5c7e72cf1
   entrypoint: bash
@@ -55,6 +80,17 @@ steps:
         ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
         dir /repo --redact --no-banner --max-target-megabytes 5 --gitleaks-ignore-path /repo/.gitleaksignore
     fi
+    # Python requirements and lock files: the same pinned Trivy, rule and reviewed exceptions as the CI dependency scan.
+    deps=0
+    docker run --rm -v /workspace:/repo:ro -v /workspace/.trivy:/root/.cache/trivy -v /workspace/.ci-evidence:/evidence \
+      aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c \
+      fs --skip-version-check --scanners vuln --file-patterns 'pip:requirements[^/]*\.(txt|lock)' \
+      --format json --output /evidence/cloud-dependencies-trivy.json --exit-code 1 --severity $$TRIVY_SEVERITY --ignore-unfixed \
+      --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs .trivy --skip-dirs generated_projects \
+      /repo || deps=$$?
+    cat /workspace/.ci-evidence/cloud-dependencies-trivy.json || true
+    printf '{"step":"scan-built-images","target":"dependencies","exit_code":%s,"attempts":1}\n' "$$deps"
+    test "$$deps" = 0
     for name in platform validation; do
       code=0
       docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
@@ -94,7 +130,7 @@ steps:
       docker inspect --format '{{index .RepoDigests 0}}' "$$image" > /workspace/$$name.digest
       cat /workspace/$$name.digest
     done
-  waitFor: [scan-built-images]
+  waitFor: [scan-built-images, integration-tests]
   timeout: 300s
 - id: still-current
   name: python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5

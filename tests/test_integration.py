@@ -54,6 +54,7 @@ def test_container_build_and_health():
 
 
 @pytest.mark.integration
+@pytest.mark.live
 def test_real_cluster_readiness():
     if os.getenv("NEXORA_KUBE_TEST") != "1":
         pytest.skip("Set NEXORA_KUBE_TEST=1 with configured cluster")
@@ -64,6 +65,7 @@ def test_real_cluster_readiness():
 
 
 @pytest.mark.integration
+@pytest.mark.live
 def test_real_github_runs():
     if os.getenv("NEXORA_GITHUB_TEST") != "1":
         pytest.skip("Set NEXORA_GITHUB_TEST=1 with configured GitHub repository")

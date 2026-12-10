@@ -62,6 +62,7 @@ def test_fix_validation(monkeypatch):
 
 
 @pytest.mark.integration
+@pytest.mark.live
 def test_real_retrieval():
     from rag.retriever import retrieve
 

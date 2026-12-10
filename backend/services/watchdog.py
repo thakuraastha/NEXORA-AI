@@ -69,6 +69,8 @@ class Finding:
     recover: object = None  # Level 1 action: callable returning a short result string, or None
     escalate_to_healing: tuple | None = None  # (namespace, deployment) for Level 2/3 self-healing
     signal: bool = False  # correlation context only: joins an open group, never recovers or escalates
+    log: str = ""  # evidence the escalation diagnoses instead of summary + evidence (e.g. a CI run's failed step)
+    hold: bool = False  # recorded and visible, below its escalation threshold: no action yet (re-judged every cycle)
 
 
 # ----------------------------------------------------------------------------- checks
@@ -130,6 +132,41 @@ def check_ollama(db, cfg, http=None, **_):
     reason = "unreachable" if not reachable else "circuit open after repeated inference timeouts"
     # Kubernetes owns Ollama's container lifecycle; diagnosis falls back to deterministic rules meanwhile.
     return [Finding("ollama_unavailable", "ollama", f"Ollama {reason}", "critical", "nexora/ollama", detail)]
+
+
+MODEL_ANOMALY_WINDOW = 900  # seconds of model-output history a finding covers
+LOOP_ESCALATE = 3  # recovered loops in the window after which the model counts as degraded
+
+
+def check_model_output(db, cfg, anomalies=None, **_):
+    """FC-3: looping and malformed model output (llm_service.note_output_anomaly), one event per kind and model.
+
+    A loop Ollama stopped and the repeat-penalty retry recovered is the Level 1 recovery already done in-line: it is
+    recorded and visible but held below LOOP_ESCALATE loops in the window. A loop the retry did not recover, repeated
+    loops, or malformed output (never accepted; callers fall back to deterministic rules or fail) escalate at once.
+    Events resolve once the window holds no anomaly."""
+    from backend.services.llm_service import output_anomalies
+
+    items = output_anomalies(MODEL_ANOMALY_WINDOW) if anomalies is None else anomalies
+    groups = {}
+    for item in items:
+        groups.setdefault((item["kind"], item["model"]), []).append(item)
+    findings, minutes = [], MODEL_ANOMALY_WINDOW // 60
+    for (kind, model), group in groups.items():
+        recovered = sum(1 for item in group if item["recovered"])
+        evidence = {"model": model, "count": len(group), "recovered": recovered, "not_recovered": len(group) - recovered,
+                    "window_s": MODEL_ANOMALY_WINDOW, "latest": group[-1]["detail"],
+                    "details": sorted({item["detail"] for item in group})[:5]}
+        if kind == "loop":
+            summary = (f"Model {model} looped {len(group)} time(s) in {minutes} min (stopped at Ollama's repeat limit); "
+                       f"{recovered} recovered by the repeat-penalty retry, {len(group) - recovered} not")
+            hold = recovered == len(group) and len(group) < LOOP_ESCALATE
+        else:
+            summary = (f"Model {model} returned malformed output {len(group)} time(s) in {minutes} min "
+                       f"({group[-1]['detail']}); it was rejected, never used")
+            hold = False
+        findings.append(Finding(f"model_output_{kind}", model, summary, "warning", "nexora/ollama", evidence, hold=hold))
+    return findings
 
 
 def check_vector_store(db, cfg, **_):
@@ -332,9 +369,14 @@ def check_alert_records(db, cfg, alerts=None, **_):
     return []
 
 
+def no_download(url):
+    raise RuntimeError("artifact download not supported by this client")
+
+
 def check_ci(db, cfg, github=None, **_):
-    """GitHub Actions runs queued or running far past their usual duration (stuck CI)."""
-    from backend.services.ci_runs import classify
+    """GitHub Actions runs queued or running far past their usual duration (stuck CI), and the latest failed run
+    per branch with what it failed at: GitHub's failed step and the STB-5 classification artifact of the run."""
+    from backend.services.ci_runs import classify, failure_detail, failure_log
 
     if github is None:
         if not cfg.github_repository or not (cfg.github_ci_read_token or cfg.github_token):
@@ -360,9 +402,21 @@ def check_ci(db, cfg, github=None, **_):
     for branch, run in latest.items():
         age = (now() - datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))).total_seconds()
         if run.get("conclusion") not in {"success", "neutral"} and age < 86400:
-            findings.append(Finding("ci_failed", f"branch/{branch}", f"Latest CI run on {branch} {run.get('conclusion')}: "
-                                    f"{run.get('display_title', '')[:120]}", "warning", f"ci/{branch}",
-                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", "")}))
+            detail = failure_detail(
+                run, lambda run_id: github.request("GET", f"actions/runs/{run_id}/jobs"),
+                lambda run_id: github.request("GET", f"actions/runs/{run_id}/artifacts", params={"per_page": 30}),
+                getattr(github, "download", no_download))
+            step = next((s for s in detail["failed_steps"] if s.get("step")), None)
+            where = f" at {step['job']} / {step['step']}" if step else ""
+            verdict = {"quality_gate": " (quality gate rejection)", "infrastructure": " (infrastructure failure)"}.get(
+                detail["failure_class"], "")
+            findings.append(Finding("ci_failed", f"branch/{branch}", f"Latest CI run on {branch} {run.get('conclusion')}"
+                                    f"{where}{verdict}: {run.get('display_title', '')[:120]}", "warning", f"ci/{branch}",
+                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", ""),
+                                     "failed_step": step, "failure_class": detail["failure_class"],
+                                     "classification": detail["classification"], "artifact": detail["artifact"],
+                                     "sources": detail["sources"]},
+                                    log=failure_log(run, detail)))
     for run in runs:
         if run.get("status") not in {"queued", "in_progress", "waiting"}:
             continue
@@ -390,6 +444,26 @@ class ActionsReader:
                                       "X-GitHub-Api-Version": "2022-11-28"})
         response.raise_for_status()
         return response.json()
+
+    def download(self, url, limit=None):
+        """GET one artifact archive of this repository, bounded in size. GitHub answers with a redirect to its
+        storage; httpx drops the Authorization header when a redirect leaves api.github.com."""
+        import httpx
+
+        from backend.services.ci_runs import MAX_ARTIFACT_BYTES
+
+        if not str(url).startswith(f"https://api.github.com/repos/{self.repository}/actions/artifacts/"):
+            raise ValueError("Only this repository's artifact archives are downloaded")
+        limit, data = limit or MAX_ARTIFACT_BYTES, bytearray()
+        with httpx.stream("GET", url, timeout=60, follow_redirects=True,
+                          headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+                                   "X-GitHub-Api-Version": "2022-11-28"}) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise ValueError("Artifact archive exceeds the size limit")
+        return bytes(data)
 
 
 def check_heartbeats(db, cfg, **_):
@@ -438,6 +512,7 @@ CHECKS = {
     "worker": (check_worker, 30),
     "heartbeats": (check_heartbeats, 60),
     "ollama": (check_ollama, 60),
+    "model_output": (check_model_output, 60),
     "vector_store": (check_vector_store, 120),
     "selftest": (check_selftest, 300),
     "kubernetes": (check_kubernetes, 60),
@@ -479,7 +554,7 @@ def act(db, event, finding, escalate):
         join(db, event)
         db.flush()
         return
-    if event.status == "escalated":
+    if event.status == "escalated" or finding.hold:
         return
     if finding.recover and event.attempts < MAX_ATTEMPTS:
         if event.next_attempt_at and aware(event.next_attempt_at) > moment:
@@ -512,7 +587,7 @@ def join(db, event):
 
 def escalate(db, event, finding):
     """Open (or join) the incident for this correlation group; hand managed Deployments to self-healing."""
-    from backend.services import incident_service
+    from backend.services import incident_service, severity
     from backend.services.rag_service import deterministic_diagnosis
 
     peer = open_peer(db, event)
@@ -528,14 +603,22 @@ def escalate(db, event, finding):
             event.healing_run_id = runs[0].id
             healing_service.schedule(runs[0].id)
     if event.incident_id is None and event.healing_run_id is None:
-        log = finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
+        log = finding.log or finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
         diagnosis = deterministic_diagnosis(log, reason="watchdog escalation")
         incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="watchdog")
         sha = str(finding.evidence.get("sha") or "")
+        found = incident_service.category(diagnosis)
+        # A failed CI run is filed under what failed it (quality gate or infrastructure), not only "ci_failed".
+        category = found if finding.check == "ci_failed" and found.startswith("ci_") else finding.check
         incident_service.enrich(db, incident, application=event.correlation_key,
-                                severity=finding.severity if finding.severity in incident_service.SEVERITIES else "warning",
-                                category=finding.check, confidence=diagnosis.get("confidence", ""),
+                                category=category, confidence=diagnosis.get("confidence", ""),
                                 commit_sha=sha if len(sha) == 40 else None)
+        # The check's declared severity is one input, weighed with what the check measured and where it happened.
+        scope, _, rest = event.correlation_key.partition("/")
+        severity.assess(db, incident, namespace=scope, labels=[("watchdog check", finding.severity)],
+                        signals=diagnosis.get("signals"), kind=finding.check,
+                        branch=rest if scope == "ci" else None, ci_category=finding.evidence.get("category")
+                        or (finding.evidence.get("classification") or {}).get("category"))
         event.incident_id = incident.id
     RECOVERIES.labels(finding.check, "escalated", "escalated").inc()
     LOG.warning("Watchdog escalated %s: %s", finding.check, finding.summary)

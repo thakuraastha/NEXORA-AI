@@ -54,7 +54,17 @@ def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)
         or any(report.get("tools", {}).get(tool, {}).get("status") != "completed" for tool in ["ruff", "bandit"])
         for report in reports
     ):
-        raise HTTPException(409, "Current source must pass static syntax and security checks before approval")
+        errors = [
+            f"{item['file']} line {item['line']}: {item['description']}"
+            for report in reports
+            for item in report["issues"]
+            if item["severity"] == "error"
+        ]
+        raise HTTPException(
+            409,
+            "Current source must pass static syntax and security checks before approval"
+            + (": " + "; ".join(errors[:5]) if errors else ""),
+        )
     p.approved_hash = body.content_hash
     db.commit()
     return {"approved": True, "content_hash": p.approved_hash}

@@ -1,0 +1,148 @@
+"""Platform release history (DEP-11, CD-9): the outcome of every platform deploy, where the backend can show it.
+
+deploy/gcp/deploy_on_vm.sh records each outcome through scripts/ci/platform_release.py: the tested commit SHA,
+the digest-pinned platform image, when the deploy started and finished, the result (success, rolled_back or
+failed) and, when it rolled back, which revision each Deployment was restored to and whether that was the last
+verified release or only the previous one. The record reuses the existing tables: a ``deployments`` row with
+environment "platform" (migration 0010 adds its commit SHA and start time) and, for a rollback, a
+``rollback_events`` row linked to it. The body carries no credential, and recording is idempotent: the same
+commit and start time are one release, so the deploy script can resend entries the backend missed.
+"""
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.core.database import get_db
+from backend.core.security import admin
+from backend.models.tables import Deployment, RollbackEvent
+
+router = APIRouter(tags=["Kubernetes"], dependencies=[Depends(admin)])
+
+PLATFORM = "platform"
+PLATFORM_TARGET = "nexora-platform"
+NAMESPACE = "nexora"
+MAX_BODY_BYTES = 16_000
+IMAGE = r"^[a-z0-9.-]+/[A-Za-z0-9_./-]+@sha256:[a-f0-9]{64}$"
+RECOVERY = Literal["not_required", "verified", "rollback_failed", "no_previous_template"]
+
+
+def bounded_body(request: Request):
+    length = request.headers.get("content-length")
+    if length is None or not length.isdigit() or int(length) > MAX_BODY_BYTES:
+        raise HTTPException(413, f"Release record must declare a Content-Length of at most {MAX_BODY_BYTES} bytes")
+
+
+def operator_write(request: Request):
+    # Release history is evidence: recording it needs operator access, reading it developer access.
+    if getattr(request.state, "role", None) != "operator":
+        raise HTTPException(403, "Operator access required")
+
+
+class RollbackTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deployment: Literal["nexora-backend", "nexora-frontend"]
+    kind: Literal["verified", "previous"]
+    revision: str = Field(default="", max_length=12, pattern=r"^[0-9]*$")
+    image: str = Field(default="", max_length=300, pattern=r"^$|" + IMAGE)
+    commit_sha: str = Field(default="", pattern=r"^$|^[a-f0-9]{40}$")
+
+
+class PlatformRelease(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    commit_sha: str = Field(pattern=r"^[a-f0-9]{40}$")
+    image: str = Field(max_length=300, pattern=IMAGE)
+    started_at: AwareDatetime
+    finished_at: AwareDatetime
+    result: Literal["success", "rolled_back", "failed"]
+    recovery: RECOVERY = "not_required"
+    exit_code: int = Field(default=0, ge=0, le=255)
+    rollback_target: list[RollbackTarget] = Field(default_factory=list, max_length=2)
+
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.finished_at < self.started_at:
+            raise ValueError("finished_at is before started_at")
+        if (self.result == "success") != (self.exit_code == 0):
+            raise ValueError("a release succeeds exactly when the deploy exited 0")
+        if (self.result == "rolled_back") != (self.recovery == "verified"):
+            raise ValueError("a release is rolled back exactly when its recovery was verified")
+        if self.result == "success" and (self.recovery != "not_required" or self.rollback_target):
+            raise ValueError("a successful release has no rollback")
+        return self
+
+
+def target_text(targets):
+    """One line per restored Deployment, e.g. 'nexora-backend revision 12 (last verified, commit abc123456789)'."""
+    parts = []
+    for t in targets:
+        label = "last verified" if t["kind"] == "verified" else "previous; no verified marker"
+        if t.get("commit_sha"):
+            label += ", commit " + t["commit_sha"][:12]
+        parts.append(f"{t['deployment']} revision {t.get('revision') or '?'} ({label})")
+    return "; ".join(parts)
+
+
+def naive_utc(value):
+    # SQLite stores naive datetimes; every timestamp in this table is UTC.
+    from datetime import timezone
+
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def view(row, event):
+    return {
+        "id": row.id,
+        "commit_sha": row.commit_sha,
+        "image": row.image_reference,
+        "image_digest": row.image_digest,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "finished_at": row.deployed_at.isoformat() if row.deployed_at else None,
+        "result": row.status,
+        "recovery": event.status if event else "not_required",
+        "rollback_target": event.restored_revision if event else "",
+        "rollback_reason": event.reason if event else "",
+    }
+
+
+@router.post("/api/platform-releases", status_code=201, dependencies=[Depends(operator_write), Depends(bounded_body)])
+def record_release(body: PlatformRelease, response: Response, db: Session = Depends(get_db)):
+    started = naive_utc(body.started_at)
+    row = db.scalar(select(Deployment).where(Deployment.environment == PLATFORM, Deployment.commit_sha == body.commit_sha,
+                                             Deployment.started_at == started))
+    if row is not None:  # Resent after an earlier failure to reach the backend: already recorded.
+        response.status_code = 200
+        return view(row, db.scalar(select(RollbackEvent).where(RollbackEvent.deployment_id == row.id)))
+    row = Deployment(
+        namespace=NAMESPACE, deployment_name=PLATFORM_TARGET, environment=PLATFORM,
+        image_reference=body.image, image_digest=body.image.split("@", 1)[1], revision="",
+        status=body.result, commit_sha=body.commit_sha, started_at=started, deployed_at=naive_utc(body.finished_at),
+    )
+    db.add(row)
+    db.flush()
+    event = None
+    if body.recovery != "not_required":
+        targets = [t.model_dump() for t in body.rollback_target]
+        unverified = [t["deployment"] for t in targets if t["kind"] == "previous"]
+        reason = f"Platform deploy exited {body.exit_code}; automatic rollback to the last verified release"
+        if unverified:
+            reason += " (previous release for " + ", ".join(unverified) + ": no last-verified marker)"
+        event = RollbackEvent(
+            deployment_id=row.id, deployment_name=PLATFORM_TARGET, failed_revision=body.commit_sha,
+            restored_revision=target_text(targets), reason=reason, created_at=naive_utc(body.finished_at),
+            status="recovered" if body.recovery == "verified" else body.recovery,
+        )
+        db.add(event)
+    db.commit()
+    return view(row, event)
+
+
+@router.get("/api/platform-releases")
+def platform_releases(db: Session = Depends(get_db)):
+    rows = list(db.scalars(select(Deployment).where(Deployment.environment == PLATFORM)
+                           .order_by(Deployment.id.desc()).limit(100)))
+    events = {e.deployment_id: e for e in db.scalars(select(RollbackEvent).where(
+        RollbackEvent.deployment_id.in_([r.id for r in rows])))} if rows else {}
+    return [view(row, events.get(row.id)) for row in rows]

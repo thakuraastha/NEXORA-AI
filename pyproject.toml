@@ -2,7 +2,10 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-m 'not integration'"
-markers = ["integration: requires external infrastructure"]
+markers = [
+    "integration: requires external infrastructure",
+    "live: needs a live cluster, external service credentials or a downloaded model; never selected in CI",
+]
 [tool.ruff]
 line-length = 120
 exclude = ["templates"]

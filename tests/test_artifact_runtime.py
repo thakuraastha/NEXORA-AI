@@ -5,7 +5,8 @@ import pytest
 from backend.services.project_context import starter_files
 from backend.services.artifact_validation import validate_runtime
 
-pytestmark = pytest.mark.integration
+# Each test runs a Job in a live cluster with the validation image (and reads its ollama Service): never in CI.
+pytestmark = [pytest.mark.integration, pytest.mark.live]
 
 
 @pytest.mark.parametrize("template", ["fastapi-hello", "fastapi-tasks", "fastapi-notes", "fastapi-web"])

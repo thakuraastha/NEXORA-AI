@@ -7,6 +7,7 @@ with what was tried and whether it worked. The runbook collection is never modif
 import hashlib
 import logging
 import re
+from collections import Counter
 from functools import lru_cache
 
 from sqlalchemy import select
@@ -15,7 +16,7 @@ from backend.models.tables import Incident
 
 VALIDATION_STATES = {"not_run", "passed", "failed"}
 SEVERITIES = {"unknown", "info", "warning", "critical"}
-RECORD_FIELDS = {"application", "severity", "category", "confidence", "commit_sha", "image_digest",
+RECORD_FIELDS = {"application", "severity", "severity_reason", "category", "confidence", "commit_sha", "image_digest",
                  "deployment_version", "metrics", "events", "recovery_seconds", "lessons_learned"}
 DEPLOYMENT_STATES = {"not_deployed", "awaiting_approval", "deployed", "rolled_back", "rejected", "unverified"}
 # Cosine relevance (0..1) below which a past incident is not "similar"; tuned on the chaos lab set.
@@ -27,6 +28,23 @@ VOLATILE = re.compile(
     r"|-(?=[a-z]*\d)[a-z0-9]{4,10}\b",
     re.I,
 )
+
+# Knowledge-base versioning. Every vector document records the knowledge-base version (the document() text format
+# and this metadata schema) and the embedding model that produced its vector. Retrieval keeps only hits whose version
+# is in COMPATIBLE_KB_VERSIONS and whose embedding model is the configured one; any other hit is skipped and logged,
+# never mixed into the answer. SQLite stays the record of truth, so reindex() rebuilds every document at the current
+# version from it without losing anything.
+# Version 1 is what was written before versioning existed: those documents carry no kb_version key and are read as
+# version 1 explicitly (kb_version()). Their text is exactly what document() produces today and their vectors came
+# from the collection's own model (collection_name() is model-specific), so version 1 stays compatible.
+# When document() or the embedding changes in a way that alters vectors: bump KB_VERSION, remove the old versions
+# from COMPATIBLE_KB_VERSIONS, then run reindex() (POST /api/incidents/memory/reindex). GET
+# /api/incidents/memory/version shows which versions the collection holds.
+# Chroma cannot match a missing metadata key, so the version check runs on the returned hits rather than as a where
+# filter (a filter would hide every legacy document).
+LEGACY_KB_VERSION = 1
+KB_VERSION = 2
+COMPATIBLE_KB_VERSIONS = frozenset({LEGACY_KB_VERSION, KB_VERSION})
 
 
 def signature(signal):
@@ -48,10 +66,15 @@ def open_store():
 
     from backend.core.config import settings
     from rag.embeddings import embeddings
+
+    return Chroma(collection_name=store_name(), embedding_function=embeddings(),
+                  persist_directory=settings().chroma_path, collection_metadata={"hnsw:space": "cosine"})
+
+
+def store_name():
     from rag.retriever import collection_name
 
-    return Chroma(collection_name=collection_name() + "_incidents", embedding_function=embeddings(),
-                  persist_directory=settings().chroma_path, collection_metadata={"hnsw:space": "cosine"})
+    return collection_name() + "_incidents"
 
 
 def document(row):
@@ -70,10 +93,57 @@ def trusted(row):
     return row.validation_status == "passed" and row.deployment_status == "deployed"
 
 
+def embedding_model():
+    from backend.core.config import settings
+
+    return settings().embedding_model
+
+
 def metadata(row):
-    """Filterable vector metadata (Chroma accepts scalars only)."""
+    """Filterable vector metadata (Chroma accepts scalars only), stamped with the knowledge-base version."""
     return {"incident_id": row.id, "category": row.category or "unknown", "severity": row.severity or "unknown",
-            "application": row.application or "", "source": row.source, "trusted": trusted(row)}
+            "application": row.application or "", "source": row.source, "trusted": trusted(row),
+            "kb_version": KB_VERSION, "embedding_model": embedding_model()}
+
+
+def kb_version(meta):
+    """The knowledge-base version of a stored document; a document without one is the legacy version, and an
+    unreadable one is None (never compatible)."""
+    value = (meta or {}).get("kb_version")
+    if value is None:
+        return LEGACY_KB_VERSION
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def compatible(meta, model=None):
+    """True when a stored document may be mixed into results with documents written today. A legacy document has
+    no embedding_model key: its vector came from the collection's own model, which is the configured one."""
+    meta, model = meta or {}, model or embedding_model()
+    return kb_version(meta) in COMPATIBLE_KB_VERSIONS and meta.get("embedding_model", model) == model
+
+
+def describe(metadatas, model=None):
+    """Which knowledge-base versions and embedding models a set of stored documents holds, and whether any of them
+    needs reindex() before retrieval will use it."""
+    model = model or embedding_model()
+    metadatas = [m or {} for m in metadatas]
+    stale = sum(not compatible(m, model) for m in metadatas)
+    return {"current_kb_version": KB_VERSION, "legacy_kb_version": LEGACY_KB_VERSION,
+            "compatible_kb_versions": sorted(COMPATIBLE_KB_VERSIONS), "embedding_model": model,
+            "documents": len(metadatas),
+            "kb_versions": dict(sorted(Counter(str(kb_version(m)) for m in metadatas).items())),
+            "embedding_models": dict(sorted(Counter(m.get("embedding_model", "not recorded (legacy)")
+                                                    for m in metadatas).items())),
+            "legacy_documents": sum("kb_version" not in m for m in metadatas),
+            "incompatible_documents": stale, "reindex_needed": stale > 0}
+
+
+def versions():
+    """describe() for the live incident collection. Read-only."""
+    return {"collection": store_name(), **describe(store().get(include=["metadatas"])["metadatas"])}
 
 
 def index(row):
@@ -84,6 +154,19 @@ def index(row):
         store().add_documents([Document(page_content=document(row), metadata=metadata(row))], ids=[f"incident-{row.id}"])
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident %s not indexed: %s", row.id, type(exc).__name__)
+
+
+def reindex(db):
+    """Rebuild every incident's vector document from SQLite at the current knowledge-base version. Upserts by
+    incident id, so it is idempotent; documents of pruned incidents are not recreated. Returns the count written."""
+    from langchain_core.documents import Document
+
+    rows = list(db.scalars(select(Incident).order_by(Incident.id)))
+    for start in range(0, len(rows), 100):
+        batch = rows[start:start + 100]
+        store().add_documents([Document(page_content=document(row), metadata=metadata(row)) for row in batch],
+                              ids=[f"incident-{row.id}" for row in batch])
+    return len(rows)
 
 
 def record(db, *, signal, diagnosis, source="diagnosis", project_id=None, diagnosis_id=None):
@@ -137,8 +220,8 @@ def enrich(db, row, **fields):
             row.metrics_json = {k: v for k, v in dict(value).items()}
         elif name == "events":
             row.events_json = [{k: redact(str(v))[:300] for k, v in e.items()} for e in list(value)[-10:]]
-        elif name in {"lessons_learned"}:
-            row.lessons_learned = redact(str(value))[:2000]
+        elif name in {"lessons_learned", "severity_reason"}:
+            setattr(row, name, redact(str(value))[:2000])
         else:
             setattr(row, name, value if name == "recovery_seconds" else str(value)[:300])
     db.flush()
@@ -228,11 +311,30 @@ def summary(row, relevance=None, end=None):
             "fix": (row.fix_json or {}).get("explanation", ""), "fix_file": (row.fix_json or {}).get("file_path", ""),
             "outcome": outcome(row, end), "occurrences": row.occurrences, "resolution": row.resolution,
             "trusted": trusted(row), "application": row.application, "severity": row.severity,
-            "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
+            "severity_reason": row.severity_reason, "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
             "image_digest": row.image_digest, "deployment_version": row.deployment_version,
             "recovery_seconds": row.recovery_seconds, "lessons_learned": row.lessons_learned,
             "seen_at": row.updated_at.isoformat() if row.updated_at else None,
             **({"relevance": round(relevance, 3)} if relevance is not None else {})}
+
+
+def search(vectors, signal, k, where=None, min_relevance=MIN_RELEVANCE):
+    """[(metadata, relevance)] of the k nearest stored documents, best first, keeping only documents of a compatible
+    knowledge-base version and embedding model and at or above min_relevance. Shared by similar() and the retrieval
+    evaluation (scripts/evaluate_incident_retrieval.py), so the evaluation measures this exact path.
+    Skipped documents would shrink the answer, so the search widens (up to 8k) until k compatible ones are found."""
+    model, fetch = embedding_model(), k
+    while True:
+        hits = vectors.similarity_search_with_relevance_scores(signal, k=fetch, **({"filter": where} if where else {}))
+        kept = [(doc.metadata, relevance) for doc, relevance in hits if compatible(doc.metadata, model)]
+        if len(kept) >= k or len(hits) < fetch or fetch >= 8 * k:
+            break
+        fetch *= 2
+    if len(kept) < len(hits):
+        logging.getLogger("nexora.incidents").warning(
+            "%d incident documents skipped: not knowledge-base version %s with %s; run reindex",
+            len(hits) - len(kept), sorted(COMPATIBLE_KB_VERSIONS), model)
+    return [(meta, relevance) for meta, relevance in kept[:k] if relevance >= min_relevance]
 
 
 def similar(db, signal, k=3, exclude=None, where=None):
@@ -240,14 +342,14 @@ def similar(db, signal, k=3, exclude=None, where=None):
     where: optional metadata filter, e.g. {"category": "oom_killed"} or {"trusted": True}."""
     try:
         # An empty index simply returns no hits; no private store internals are inspected.
-        hits = store().similarity_search_with_relevance_scores(signal, k=k + 1, **({"filter": where} if where else {}))
+        hits = search(store(), signal, k=k + 1, where=where)
     except Exception as exc:
         logging.getLogger("nexora.incidents").warning("Incident recall unavailable: %s", type(exc).__name__)
         return []
     rows = []
-    for doc, relevance in hits:
-        row = db.get(Incident, doc.metadata.get("incident_id"))
-        if row is None or row.id == exclude or relevance < MIN_RELEVANCE:
+    for meta, relevance in hits:
+        row = db.get(Incident, meta.get("incident_id"))
+        if row is None or row.id == exclude:
             continue
         rows.append((row, relevance))
     finished = ended(db, [row.id for row, _ in rows])

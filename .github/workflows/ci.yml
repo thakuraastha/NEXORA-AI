@@ -57,6 +57,21 @@ jobs:
         if [ "$APP_ROOT" != "." ]; then
           PYTHONPATH="$APP_ROOT" python scripts/ci/run.py --name app-pytest --timeout 120 -- python -m pytest -q "$APP_ROOT/tests" --junitxml=.ci-evidence/app-pytest.xml
         fi
+    - name: Integration tests (Docker; live-cluster tests excluded)
+      # Tests marked `integration` that the runner can satisfy: the generated-app container is built and must
+      # pass its health check in a locked-down container (needs only the runner's Docker). Tests also marked
+      # `live` stay excluded because they need what CI must not hold: a live Kubernetes cluster with the
+      # validation image and Ollama (test_artifact_runtime.py, test_real_cluster_readiness), GitHub API
+      # credentials (test_real_github_runs), or torch/Chroma plus a Hugging Face model download
+      # (test_real_retrieval). NEXORA_DOCKER_TEST=1 makes a missing Docker daemon fail instead of skip.
+      timeout-minutes: 10
+      env:
+        NEXORA_DOCKER_TEST: '1'
+      run: |-
+        # Platform repository only: standalone generated-app repositories carry no integration tests.
+        if [ -f tests/test_integration.py ]; then
+          python scripts/ci/run.py --name integration-pytest --timeout 540 -- python -m pytest -m 'integration and not live' -q -rs --junitxml=.ci-evidence/integration-pytest.xml
+        fi
     - name: Bandit
       run: |-
         if [ -d backend ]; then python scripts/ci/run.py --name bandit-platform --timeout 120 -- bandit -q -r backend rag scripts --severity-level "$BANDIT_SEVERITY"; fi
@@ -68,6 +83,14 @@ jobs:
           python scripts/ci/run.py --name kyverno-policies --timeout 300 -- python scripts/ci/policy_check.py
           python scripts/ci/run.py --name trivy-config --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c config --skip-version-check --severity "$TRIVY_SEVERITY" --exit-code 1 --ignorefile /repo/.trivyignore.yaml --skip-dirs data --skip-dirs .venv --skip-dirs tests --skip-dirs kubernetes/security/tests --skip-dirs generated_projects /repo
         fi
+    - name: Dependency vulnerability scan (Python requirements and lock files)
+      run: |-
+        # Every requirements*.txt and *requirements*.lock (hash-pinned) file, scanned by the pinned Trivy at the image
+        # scan's rule: the policy file's TRIVY_SEVERITY, fixed findings only, exit 1. Reviewed exceptions are the
+        # `vulnerabilities` entries of .trivyignore.yaml (justified, expiring; see exceptions_check). JSON is evidence.
+        ignore=()
+        if [ -f .trivyignore.yaml ]; then ignore=(--ignorefile /repo/.trivyignore.yaml); fi
+        python scripts/ci/run.py --name trivy-dependencies --timeout 300 -- docker run --rm -v "$PWD:/repo:ro" -v "$PWD/.trivy-cache:/root/.cache/trivy" -v "$PWD/.ci-evidence:/evidence" aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c fs --skip-version-check --scanners vuln --file-patterns 'pip:requirements[^/]*\.(txt|lock)' --format json --output /evidence/trivy-dependencies.json --exit-code 1 --severity "$TRIVY_SEVERITY" --ignore-unfixed "${ignore[@]}" --skip-dirs data --skip-dirs .venv --skip-dirs .trivy-cache --skip-dirs generated_projects /repo
     - name: Infrastructure as code (Terraform format and validation)
       run: |-
         if [ -d deploy/terraform ]; then

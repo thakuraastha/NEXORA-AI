@@ -58,6 +58,10 @@ class Deployment(Base):
     # Release environment (staging/production) and the digest the running pods resolved the image to.
     environment: Mapped[str] = mapped_column(String(16), default="production", server_default="production")
     image_digest: Mapped[str] = mapped_column(String(71), default="", server_default="")
+    # Platform releases (environment "platform", written by deploy/gcp/deploy_on_vm.sh through
+    # POST /api/platform-releases): the tested commit and when the deploy started; deployed_at is when it ended.
+    commit_sha: Mapped[str] = mapped_column(String(40), default="", server_default="")
+    started_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Diagnosis(Base):
@@ -94,6 +98,8 @@ class Incident(Base):
     # Structured record (migration 0005): what failed, where, how bad, what evidence, how it ended.
     application: Mapped[str] = mapped_column(String(200), default="")
     severity: Mapped[str] = mapped_column(String(16), default="unknown")
+    # Migration 0010: the evidence that set the severity (services.severity), for every source.
+    severity_reason: Mapped[str] = mapped_column(Text, default="")
     category: Mapped[str] = mapped_column(String(64), default="unknown", index=True)
     confidence: Mapped[str] = mapped_column(String(32), default="")
     commit_sha: Mapped[str | None] = mapped_column(String(40))

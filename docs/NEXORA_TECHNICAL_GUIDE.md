@@ -97,6 +97,21 @@ execution primitives and literal HTTP routes are checked against the generation
 contract. A clean parser report is not proof of business correctness or absence
 of malicious code.
 
+The same static report rejects placeholder output (`placeholder_findings` in
+`backend/services/ast_service.py`): functions whose body is only `pass`, `...`
+or `raise NotImplementedError`; any other `raise NotImplementedError` or bare
+`...` statement in a function; TODO/FIXME/XXX comments and "placeholder",
+"implement this", "not implemented", "your code here" or "lorem ipsum" text in
+comments or string literals; and route handlers that take caller input, never
+read it and only return constant literals. Each finding is a blocking `error`
+naming the file, line and reason, so it drives the bounded generation repair and
+blocks approval like any other static error. Abstract/overload/Protocol methods,
+`pass` inside a larger block, dict keys, HTML `placeholder=` attributes and
+handlers without caller input (such as `GET /health`) are exempt. The rule is a
+heuristic: a handler that reads its input but computes the wrong answer, or
+ignores it while returning a non-literal response, is left to the approved
+acceptance examples and runtime validation.
+
 The content version is SHA-256 over UTF-8 `json.dumps(files, sort_keys=True)` using
 the implementation's serialization settings. That convention, not an informal
 concatenation formula, defines the current digest. Source approval and runtime

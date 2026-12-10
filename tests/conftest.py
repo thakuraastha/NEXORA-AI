@@ -100,6 +100,10 @@ def incident_memory(monkeypatch, request):
                     filter = lambda doc: all(doc.metadata.get(k) == v for k, v in wanted.items())  # noqa: E731
                 return super().similarity_search_with_relevance_scores(query, k=k, filter=filter, **kwargs)
 
+            def get(self, include=None, **kwargs):
+                # Chroma's collection read (ids and metadatas), used to report knowledge-base versions.
+                return {"ids": list(self.store), "metadatas": [item["metadata"] for item in self.store.values()]}
+
         return CosineStore(TokenEmbeddings())
 
     monkeypatch.setattr(incident_service, "store", store)
