@@ -69,6 +69,7 @@ class Finding:
     recover: object = None  # Level 1 action: callable returning a short result string, or None
     escalate_to_healing: tuple | None = None  # (namespace, deployment) for Level 2/3 self-healing
     signal: bool = False  # correlation context only: joins an open group, never recovers or escalates
+    log: str = ""  # evidence the escalation diagnoses instead of summary + evidence (e.g. a CI run's failed step)
 
 
 # ----------------------------------------------------------------------------- checks
@@ -332,9 +333,14 @@ def check_alert_records(db, cfg, alerts=None, **_):
     return []
 
 
+def no_download(url):
+    raise RuntimeError("artifact download not supported by this client")
+
+
 def check_ci(db, cfg, github=None, **_):
-    """GitHub Actions runs queued or running far past their usual duration (stuck CI)."""
-    from backend.services.ci_runs import classify
+    """GitHub Actions runs queued or running far past their usual duration (stuck CI), and the latest failed run
+    per branch with what it failed at: GitHub's failed step and the STB-5 classification artifact of the run."""
+    from backend.services.ci_runs import classify, failure_detail, failure_log
 
     if github is None:
         if not cfg.github_repository or not (cfg.github_ci_read_token or cfg.github_token):
@@ -360,9 +366,21 @@ def check_ci(db, cfg, github=None, **_):
     for branch, run in latest.items():
         age = (now() - datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))).total_seconds()
         if run.get("conclusion") not in {"success", "neutral"} and age < 86400:
-            findings.append(Finding("ci_failed", f"branch/{branch}", f"Latest CI run on {branch} {run.get('conclusion')}: "
-                                    f"{run.get('display_title', '')[:120]}", "warning", f"ci/{branch}",
-                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", "")}))
+            detail = failure_detail(
+                run, lambda run_id: github.request("GET", f"actions/runs/{run_id}/jobs"),
+                lambda run_id: github.request("GET", f"actions/runs/{run_id}/artifacts", params={"per_page": 30}),
+                getattr(github, "download", no_download))
+            step = next((s for s in detail["failed_steps"] if s.get("step")), None)
+            where = f" at {step['job']} / {step['step']}" if step else ""
+            verdict = {"quality_gate": " (quality gate rejection)", "infrastructure": " (infrastructure failure)"}.get(
+                detail["failure_class"], "")
+            findings.append(Finding("ci_failed", f"branch/{branch}", f"Latest CI run on {branch} {run.get('conclusion')}"
+                                    f"{where}{verdict}: {run.get('display_title', '')[:120]}", "warning", f"ci/{branch}",
+                                    {"url": run.get("html_url"), "run_id": run.get("id"), "sha": run.get("head_sha", ""),
+                                     "failed_step": step, "failure_class": detail["failure_class"],
+                                     "classification": detail["classification"], "artifact": detail["artifact"],
+                                     "sources": detail["sources"]},
+                                    log=failure_log(run, detail)))
     for run in runs:
         if run.get("status") not in {"queued", "in_progress", "waiting"}:
             continue
@@ -390,6 +408,26 @@ class ActionsReader:
                                       "X-GitHub-Api-Version": "2022-11-28"})
         response.raise_for_status()
         return response.json()
+
+    def download(self, url, limit=None):
+        """GET one artifact archive of this repository, bounded in size. GitHub answers with a redirect to its
+        storage; httpx drops the Authorization header when a redirect leaves api.github.com."""
+        import httpx
+
+        from backend.services.ci_runs import MAX_ARTIFACT_BYTES
+
+        if not str(url).startswith(f"https://api.github.com/repos/{self.repository}/actions/artifacts/"):
+            raise ValueError("Only this repository's artifact archives are downloaded")
+        limit, data = limit or MAX_ARTIFACT_BYTES, bytearray()
+        with httpx.stream("GET", url, timeout=60, follow_redirects=True,
+                          headers={"Authorization": "Bearer " + self.token, "Accept": "application/vnd.github+json",
+                                   "X-GitHub-Api-Version": "2022-11-28"}) as response:
+            response.raise_for_status()
+            for chunk in response.iter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise ValueError("Artifact archive exceeds the size limit")
+        return bytes(data)
 
 
 def check_heartbeats(db, cfg, **_):
@@ -528,13 +566,16 @@ def escalate(db, event, finding):
             event.healing_run_id = runs[0].id
             healing_service.schedule(runs[0].id)
     if event.incident_id is None and event.healing_run_id is None:
-        log = finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
+        log = finding.log or finding.summary + "\n" + "\n".join(f"{k}: {v}" for k, v in finding.evidence.items())
         diagnosis = deterministic_diagnosis(log, reason="watchdog escalation")
         incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="watchdog")
         sha = str(finding.evidence.get("sha") or "")
+        found = incident_service.category(diagnosis)
+        # A failed CI run is filed under what failed it (quality gate or infrastructure), not only "ci_failed".
+        category = found if finding.check == "ci_failed" and found.startswith("ci_") else finding.check
         incident_service.enrich(db, incident, application=event.correlation_key,
                                 severity=finding.severity if finding.severity in incident_service.SEVERITIES else "warning",
-                                category=finding.check, confidence=diagnosis.get("confidence", ""),
+                                category=category, confidence=diagnosis.get("confidence", ""),
                                 commit_sha=sha if len(sha) == 40 else None)
         event.incident_id = incident.id
     RECOVERIES.labels(finding.check, "escalated", "escalated").inc()
