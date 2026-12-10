@@ -225,11 +225,14 @@ def anomalies(monkeypatch):
 
 
 def fake_ollama(monkeypatch, llm_service, respond):
-    """ChatOllama replaced by a function of its settings; no network, no model."""
-    import langchain_ollama
+    """ChatOllama replaced by a function of its settings; no network, no model. A stand-in module, so the test
+    also runs where langchain_ollama is not installed (the CI lock does not include it)."""
+    import sys
+    from types import SimpleNamespace
 
     monkeypatch.setattr(llm_service, "model_profile", lambda url, model: None)
-    monkeypatch.setattr(langchain_ollama, "ChatOllama", lambda **settings: (lambda prompt: respond(settings)))
+    monkeypatch.setitem(sys.modules, "langchain_ollama",
+                        SimpleNamespace(ChatOllama=lambda **settings: (lambda prompt: respond(settings))))
 
 
 def test_a_loop_recovered_by_the_repeat_penalty_retry_is_recorded(monkeypatch, anomalies):
