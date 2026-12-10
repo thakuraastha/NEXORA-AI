@@ -126,6 +126,8 @@ Existing `localhost/nexora-*` images cannot be pulled by Google Cloud nodes.
 Completed benchmark and seed Jobs are historical evidence, not always-running
 services; preserve their results without replaying fault experiments in production.
 GitHub Actions and the existing Grafana Cloud account remain external integrations.
+When the Secret Manager secret `nexora-grafana-cloud-token` exists, each deploy also sends a filtered set of
+metrics to Grafana Cloud (`monitoring/prometheus/grafana-cloud.yaml`); see `docs/RUN_AND_TROUBLESHOOTING.md`, section 6.
 
 ## Observed local health
 

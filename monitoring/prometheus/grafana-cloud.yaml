@@ -1,13 +1,16 @@
-# Template only. Do not apply before approval and replacing the endpoint.
-# Merge the remoteWrite entry with existing entries; never overwrite other destinations.
-# Token belongs only in monitoring/nexora-grafana-cloud Secret.
+# Extra values for kube-prometheus-stack: ship a filtered set of NEXORA series to the
+# Grafana Cloud stack (patientpumpkin3514, Prometheus instance 3800856, ap-south-1).
+# deploy/gcp/deploy_on_vm.sh adds this file only when the Secret Manager secret
+# nexora-grafana-cloud-token exists, after writing it to monitoring/nexora-grafana-cloud.
+# The token is never stored in this repository. The keep rule bounds the series count
+# for the Grafana Cloud free tier; local Prometheus keeps every series.
 prometheus:
   prometheusSpec:
     externalLabels:
-      cluster: nexora-local
+      cluster: nexora-gcp
     remoteWrite:
     - name: nexora-grafana-cloud
-      url: REPLACE_WITH_STACK_REMOTE_WRITE_URL
+      url: https://prometheus-prod-43-prod-ap-south-1.grafana.net/api/prom/push
       basicAuth:
         username:
           name: nexora-grafana-cloud

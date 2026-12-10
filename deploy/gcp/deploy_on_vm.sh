@@ -135,12 +135,29 @@ if ! kubectl -n monitoring get secret nexora-alert-webhook >/dev/null 2>&1; then
     kubectl create -f - >/dev/null
 fi
 
+echo "== Grafana Cloud metrics"
+# Optional: when the Secret Manager secret exists, Prometheus also ships a filtered set of metrics to
+# the Grafana Cloud stack (monitoring/prometheus/grafana-cloud.yaml). The metrics-write token goes from
+# Secret Manager to the Kubernetes Secret on stdin; it is never printed, passed as an argument or stored.
+MONITORING_VALUES=(-f "$SRC/monitoring/prometheus/values.yaml" -f "$SRC/monitoring/prometheus/k3s-values.yaml")
+if cloud=$(curl -sf -H "Authorization: Bearer $(token)" \
+    "https://secretmanager.googleapis.com/v1/projects/$PROJECT/secrets/nexora-grafana-cloud-token/versions/latest:access"); then
+  printf '%s' "$cloud" |
+    python3 -c 'import base64, json, sys; token = base64.b64decode(json.load(sys.stdin)["payload"]["data"]).decode().strip(); print(json.dumps({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "nexora-grafana-cloud", "namespace": "monitoring"}, "stringData": {"username": "3800856", "password": token}}))' |
+    kubectl apply -f - >/dev/null
+  MONITORING_VALUES+=(-f "$SRC/monitoring/prometheus/grafana-cloud.yaml")
+  echo "Grafana Cloud remote write enabled"
+else
+  echo "Grafana Cloud remote write not configured (no nexora-grafana-cloud-token secret)"
+fi
+unset cloud
+
 echo "== monitoring (kube-prometheus-stack $(cat "$SRC/monitoring/CHART_VERSION"))"
 helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true
 helm repo update prometheus-community >/dev/null
 helm upgrade --install nexora-monitoring prometheus-community/kube-prometheus-stack \
   --namespace monitoring --create-namespace --version "$(cat "$SRC/monitoring/CHART_VERSION")" \
-  -f "$SRC/monitoring/prometheus/values.yaml" -f "$SRC/monitoring/prometheus/k3s-values.yaml" \
+  "${MONITORING_VALUES[@]}" \
   --atomic --wait --timeout 15m >/dev/null
 
 echo "== admission policies (Kyverno chart $(cat "$SRC/kubernetes/security/KYVERNO_CHART_VERSION"))"
