@@ -393,8 +393,7 @@ def incident_record(run, evidence, diagnosis):
     """Structured incident fields from measured evidence (spec 11). Severity is observed, not guessed:
     critical when no replica of the workload is Ready (an outage), warning when it is degraded."""
     pods = evidence.get("pods") or []
-    current = next((r["revision"] for r in reversed(evidence.get("revisions") or [])
-                    if r["template"].get("spec") == evidence["template"].get("spec")), None)
+    current = current_revision(evidence)
     return {"application": f"{run.namespace}/{run.deployment}",
             "severity": "critical" if pods and not any(p["ready"] for p in pods) else "warning",
             "category": incident_service.category(diagnosis), "confidence": diagnosis.get("confidence", ""),
@@ -428,6 +427,22 @@ def diagnostic_events(events, recent=12, extra=4):
     return older + tail
 
 
+PROBE_EVENT = re.compile(r"(Readiness|Liveness|Startup) probe failed", re.I)
+
+
+def database_evidence(evidence):
+    """The application's own log lines showing it cannot connect to a database, tied to the readiness of its
+    pods and the kubelet's probe failures; None when no log line shows a database connection error."""
+    from backend.services.rag_service import db_failure
+
+    found = db_failure([line for item in evidence.get("logs") or [] for line in item["text"].splitlines()])
+    if not found:
+        return None
+    pods = evidence.get("pods") or []
+    return {**found, "containers": len(pods), "unready": sum(not p["ready"] for p in pods),
+            "probe_failures": sum(1 for e in evidence.get("events") or [] if PROBE_EVENT.search(e.get("message") or ""))}
+
+
 def evidence_log(evidence):
     """A failure log for the RAG diagnosis, assembled from Kubernetes evidence."""
     lines = [f"Deployment {evidence['namespace']}/{evidence['deployment']} is unhealthy (signal: {evidence.get('alert', 'manual')})."]
@@ -454,6 +469,12 @@ def evidence_log(evidence):
         memory = metrics.get("memory_limit_ratio")
         if isinstance(memory, (int, float)) and memory >= MEMORY_NEAR_LIMIT:
             lines.append(f"memory at {round(memory * 100)}% of the container limit")
+    database = database_evidence(evidence)
+    if database:
+        lines.append(f"Database connectivity: {database['target'] or 'the database'} unreachable ({database['error']}) in "
+                     f"{database['lines']} application log line(s); {database['unready']} of {database['containers']} "
+                     f"container(s) not Ready" + (f"; {database['probe_failures']} probe failure event(s)"
+                                                   if database["probe_failures"] else ""))
     change = template_change(evidence)
     if change and change["changes"]:
         lines.append(f"Pod template changed in revision {change['to_revision']} (from revision {change['from_revision']}): "
@@ -519,31 +540,95 @@ def plan_remediation(evidence, diagnosis):
         return {"kind": "increase_cpu", "level": 2, "summary": "Raise the CPU limit of " + ", ".join(
                     f"{c['container']} from {c['cpu_limit'][0]} to {c['cpu_limit'][1]}" for c in changes),
                 "changes": changes, "rationale": rationale, "precedent": precedent, "template": new}
+    found = diagnosis.get("signals") or {}
+    unready = any(not p["ready"] for p in evidence["pods"])
+    started, why = rollout_origin(evidence)
+    change = template_change(evidence) or {"changes": []}
+    if incident_service.category(diagnosis) == "db_connectivity":
+        # NEXORA never changes a database. A rollback is the only action, and only when the evidence ties the
+        # failure to the release: it began with a new revision, or that rollout changed the database settings.
+        db_settings = any(DB_SETTING.search(c) for c in change["changes"])
+        if started or (started is None and db_settings):
+            return rollback_plan(evidence, rationale, precedent, why if started else
+                                 "the latest rollout changed the database connection settings")
+        return None
+    if incident_service.category(diagnosis) == "probe_failing" and started is False:
+        return None  # the probes began failing on a release verified healthy: rolling back undoes nothing
     # A functional probe failure (HTTP 503, or a wrong answer with HTTP 200) after a rollout is as much a
     # broken release as a crash loop: restore the previous revision.
     functional = evidence.get("alert") in FUNCTIONAL_ALERTS
     # A probe asking for a path the app does not serve keeps new pods unready even when only readiness is wrong
-    # (no restarts, no waiting reason): that release is as broken as a crash loop.
-    misprobed = "probe_path_missing" in (diagnosis.get("signals") or {}) and any(not p["ready"] for p in evidence["pods"])
+    # (no restarts, no waiting reason): that release is as broken as a crash loop. So does any failing probe on a
+    # revision rolled out after the last verified one, or right after a rollout that changed the probes.
+    probe_change = any(re.search(r" (readiness|liveness|startup)Probe ", c) for c in change["changes"])
+    misprobed = unready and ("probe_path_missing" in found or ("probe_failing" in found and (started or probe_change)))
     crashing = functional or misprobed or {p["waiting_reason"] for p in evidence["pods"]} & CRASH_REASONS or any(
         p["restarts"] and not p["ready"] for p in evidence["pods"])
-    previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
-    # Restore the last verified healthy release (recorded by the watchdog after a business check), not
-    # merely the previous revision: back-to-back bad releases make "previous" another broken one.
-    verified = [r for r in previous if r["revision"] == evidence.get("verified_revision")]
-    if crashing and previous:
-        target = verified[-1] if verified else previous[-1]
-        restored = copy.deepcopy(target["template"])
-        restored.setdefault("metadata", {}).pop("labels", None)
-        restored["metadata"]["labels"] = template.get("metadata", {}).get("labels", {})
-        old_images = [c["image"] for c in template["spec"]["containers"]]
-        new_images = [c["image"] for c in restored["spec"]["containers"]]
-        return {"kind": "rollback", "level": 2, "verified_target": bool(verified),
-                "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}"
-                           + (" (last verified healthy release)" if verified else " (previous revision; none verified yet)"),
-                "changes": [{"images": [old_images, new_images], "revision": target["revision"]}],
-                "rationale": rationale, "precedent": precedent, "template": restored}
+    if crashing:
+        return rollback_plan(evidence, rationale, precedent)
     return None
+
+
+DB_SETTING = re.compile(r" env (?:\w+_)?(?:DB|DATABASE\w*|POSTGRES\w*|PG\w*|MYSQL\w*|MARIADB\w*|MONGO\w*|REDIS\w*|SQL\w*|DSN)"
+                        r"(?:_\w+)?: ", re.I)
+
+
+def current_revision(evidence):
+    return next((r["revision"] for r in reversed(evidence.get("revisions") or [])
+                 if r["template"].get("spec") == evidence["template"].get("spec")), None)
+
+
+def rollout_origin(evidence):
+    """(started, reason): did the failure start with the current revision? True when it was rolled out after the
+    last verified healthy revision (recorded by the watchdog after a passing business check), False when the current
+    revision itself was verified healthy before failing, None when there is no verified revision to compare."""
+    current, verified = current_revision(evidence), evidence.get("verified_revision")
+    if current is None or verified is None:
+        return None, "no verified healthy revision to compare the current one with"
+    if current == verified:
+        return False, f"revision {current} was verified healthy before this failure began"
+    return True, f"revision {current} was rolled out after the last verified healthy revision {verified}"
+
+
+def rollback_plan(evidence, rationale, precedent, reason=None):
+    """Restore the last verified healthy release (recorded by the watchdog after a business check), not merely
+    the previous revision: back-to-back bad releases make "previous" another broken one. None without one."""
+    template = evidence["template"]
+    previous = [r for r in evidence["revisions"][:-1] if r["template"]["spec"] != template["spec"]]
+    verified = [r for r in previous if r["revision"] == evidence.get("verified_revision")]
+    if not previous:
+        return None
+    target = verified[-1] if verified else previous[-1]
+    restored = copy.deepcopy(target["template"])
+    restored.setdefault("metadata", {}).pop("labels", None)
+    restored["metadata"]["labels"] = template.get("metadata", {}).get("labels", {})
+    old_images = [c["image"] for c in template["spec"]["containers"]]
+    new_images = [c["image"] for c in restored["spec"]["containers"]]
+    return {"kind": "rollback", "level": 2, "verified_target": bool(verified),
+            "summary": f"Roll back to the pod template of ReplicaSet revision {target['revision']}"
+                       + (" (last verified healthy release)" if verified else " (previous revision; none verified yet)"),
+            "changes": [{"images": [old_images, new_images], "revision": target["revision"]}],
+            "rationale": rationale + (f" Rollback justified: {reason}." if reason else ""), "precedent": precedent,
+            "template": restored}
+
+
+def recommendation(evidence, diagnosis):
+    """What a human should do when no bounded automatic remediation applies, from the diagnosed evidence."""
+    from backend.services.rag_service import probe_detail
+
+    found = diagnosis.get("signals") or {}
+    _, why = rollout_origin(evidence)
+    if incident_service.category(diagnosis) == "db_connectivity":
+        database = database_evidence(evidence) or {}
+        target = f" {database['target']}" if database.get("target") else ""
+        return (f"Database{target} unreachable ({database.get('error', 'connection error')}); the evidence does not tie it "
+                f"to a release ({why}). NEXORA makes no automatic database change: check the database Service endpoints, "
+                f"the credentials Secret and the network policy, or hand it to the database owner.")
+    if incident_service.category(diagnosis) == "probe_failing":
+        return (f"{probe_detail(found['probe_failing']) or 'Health probes fail'}; the evidence does not tie it to a "
+                f"release ({why}). Check what the health endpoint depends on, the container's start-up and port, and the "
+                "probe timeout.")
+    return "Diagnosed; no bounded automatic remediation applies. Review the diagnosis."
 
 
 # --------------------------------------------------------------------------- lifecycle
@@ -704,7 +789,8 @@ def _process(run_id, factory=None, cluster=None):
             plan = plan_remediation(evidence, diagnosis)
             if plan is None:
                 run.status = "needs_human"
-                run.message = "Diagnosed; no bounded automatic remediation applies. Review the diagnosis."
+                run.message = recommendation(evidence, diagnosis)[:1000]
+                run.evidence_json = {**run.evidence_json, "recommendation": run.message}
                 db.commit()
                 return
             run.plan_json, run.content_hash = plan, plan_hash(plan)

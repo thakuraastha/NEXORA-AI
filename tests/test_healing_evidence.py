@@ -449,12 +449,15 @@ def test_a_probe_on_a_path_the_app_does_not_serve_is_a_specific_cause_and_rolled
     assert restored["readinessProbe"]["httpGet"]["path"] == restored["livenessProbe"]["httpGet"]["path"] == "/health"
 
 
-def test_a_probe_failure_without_a_404_stays_generic_and_unready_pods_alone_plan_nothing():
+def test_a_probe_failure_without_a_404_is_not_a_missing_path_and_unready_pods_alone_plan_nothing():
     from backend.services import healing_service
     from backend.services.rag_service import deterministic_diagnosis, grade
 
     refused = deterministic_diagnosis('Readiness probe failed: Get "http://10.0.0.7:8000/health": connect: connection refused')
-    assert "probe_path_missing" not in refused["signals"] and refused["confidence"] == "probable"
+    assert "probe_path_missing" not in refused["signals"] and "probe_failing" in refused["signals"]
+    assert "connection refused" in refused["summary"] and "404" not in refused["summary"]
+    bare = deterministic_diagnosis("Readiness probe failed:")
+    assert list(bare["signals"]) == ["probe_failed"] and bare["confidence"] == "probable", "no status, no error: generic"
     item = probe_evidence(liveness_restarts=0)
     assert healing_service.plan_remediation(item, {"summary": "x", "signals": {}}) is None, "no signal, no restarts: a human decides"
     assert grade({"summary": "The readiness probe asks for a path the app does not serve"},
