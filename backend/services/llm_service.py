@@ -1,6 +1,10 @@
+from collections import deque
 import threading
+import time
 import httpx
 import json
+
+from prometheus_client import Counter as PromCounter
 
 from backend.core.resilience import CircuitBreaker
 from backend.core.config import settings
@@ -80,6 +84,34 @@ def model_looped(exc):
     return "repeat limit" in str(exc).lower()
 
 
+# FC-3: looping and malformed model output, kept in memory for the watchdog's model_output check (the watchdog
+# runs in this process), which turns them into deduplicated, escalating watchdog events.
+_anomalies = deque(maxlen=200)
+_anomalies_lock = threading.Lock()
+OUTPUT_ANOMALIES = PromCounter("nexora_model_output_anomalies_total", "Looping or malformed model output",
+                               ["kind", "outcome"])
+
+
+def note_output_anomaly(kind, model, recovered, detail):
+    """Record one anomaly: kind "loop" (Ollama stopped a model at its repeat limit) or "malformed" (output that is
+    not the requested JSON object, truncated, or failing its schema). model None: the configured model. Never raises."""
+    try:
+        OUTPUT_ANOMALIES.labels(kind, "recovered" if recovered else "not_recovered").inc()
+        model = model or settings().ollama_model
+        with _anomalies_lock:
+            _anomalies.append({"at": time.time(), "kind": kind, "model": str(model or "unknown")[:120],
+                               "recovered": bool(recovered), "detail": str(detail)[:300]})
+    except Exception:  # bookkeeping must never break a model call
+        pass
+
+
+def output_anomalies(within_seconds):
+    """Anomalies recorded in the last within_seconds, oldest first."""
+    cutoff = time.time() - within_seconds
+    with _anomalies_lock:
+        return [dict(item) for item in _anomalies if item["at"] >= cutoff]
+
+
 def grammar_unsupported(exc):
     text = str(exc).lower()
     return "grammar" in text and ("parse" in text or "sampler" in text)
@@ -148,7 +180,14 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
             return (prompt_for(instruction) | build(schema or "json", recovery=recovery)).invoke(payload)
         except Exception as exc:
             if model_looped(exc):
-                return (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
+                try:
+                    result = (prompt_for(instruction) | build(schema or "json", recovery=True)).invoke(payload)
+                except Exception as retry:
+                    note_output_anomaly("loop", selected_model, False, "the repeat-penalty retry failed too: "
+                                        + type(retry).__name__)
+                    raise
+                note_output_anomaly("loop", selected_model, True, "recovered by the repeat-penalty retry")
+                return result
             if schema and grammar_unsupported(exc):
                 # Older Ollama servers cannot compile some JSON-schema grammars. Retry once in
                 # plain JSON mode with the schema in the instructions; callers still validate it.
@@ -161,8 +200,14 @@ def complete_json(instruction, data, schema=None, model_name=None, output_tokens
         # deterministic paths (diagnosis, monitoring, recovery) carry on without the model.
         response = OLLAMA.call(invoke, counts=unavailable)
     if response.response_metadata.get("done_reason") == "length":
+        note_output_anomaly("malformed", selected_model, False, "output truncated at the output token limit")
         raise OutputTruncated("Model output truncated: increase the output/context budget or narrow the requested scope")
-    result = json.loads(response.content)
+    try:
+        result = json.loads(response.content)
+    except ValueError:
+        note_output_anomaly("malformed", selected_model, False, "output is not valid JSON")
+        raise
     if not isinstance(result, dict):
+        note_output_anomaly("malformed", selected_model, False, "output is JSON but not an object")
         raise ValueError("Expected a structured JSON object from the model")
     return result

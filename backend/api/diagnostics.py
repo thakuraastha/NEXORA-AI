@@ -26,8 +26,16 @@ def ai_call(fn):
 
 
 def remembered_diagnosis(db, log, project_id, source="diagnosis"):
-    """Diagnose with recall of similar past incidents, then remember this one."""
-    return incident_service.diagnose_with_memory(db, log, diagnose, project_id, source, call=ai_call)
+    """Diagnose with recall of similar past incidents, then remember this one. A CI failure log (scripts/ci/run.py
+    puts its STB-5 record on the first line) also gets its severity from that record; other pasted logs carry no
+    impact evidence and keep severity unknown."""
+    from backend.services import severity
+
+    row, incident, result = incident_service.diagnose_with_memory(db, log, diagnose, project_id, source, call=ai_call)
+    record = severity.ci_record(log)
+    if record is not None:
+        severity.assess(db, incident, kind="ci_step", ci_category=str(record.get("category") or ""))
+    return row, incident, result
 
 
 @router.post("/api/diagnose")

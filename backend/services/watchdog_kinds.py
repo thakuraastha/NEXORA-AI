@@ -4,6 +4,7 @@ KINDS = {
     "worker": {"worker_down"},
     "heartbeats": {"heartbeat_missed", "heartbeat_failed"},
     "ollama": {"ollama_unavailable"},
+    "model_output": {"model_output_loop", "model_output_malformed"},
     "vector_store": {"vector_store_unavailable"},
     "selftest": {"selftest_failed"},
     "kubernetes": {"validation_job_stuck", "lease_expired", "deployment_stuck"},

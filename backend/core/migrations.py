@@ -8,7 +8,7 @@ from alembic.config import Config
 from backend.core.config import ROOT
 
 # Latest Alembic revision; a database already at head skips the guarded upgrade path.
-HEAD = "0009_multi_tenant_access"
+HEAD = "0010_incident_severity_reason"
 
 
 def upgrade(engine):

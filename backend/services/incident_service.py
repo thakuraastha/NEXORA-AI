@@ -15,7 +15,7 @@ from backend.models.tables import Incident
 
 VALIDATION_STATES = {"not_run", "passed", "failed"}
 SEVERITIES = {"unknown", "info", "warning", "critical"}
-RECORD_FIELDS = {"application", "severity", "category", "confidence", "commit_sha", "image_digest",
+RECORD_FIELDS = {"application", "severity", "severity_reason", "category", "confidence", "commit_sha", "image_digest",
                  "deployment_version", "metrics", "events", "recovery_seconds", "lessons_learned"}
 DEPLOYMENT_STATES = {"not_deployed", "awaiting_approval", "deployed", "rolled_back", "rejected", "unverified"}
 # Cosine relevance (0..1) below which a past incident is not "similar"; tuned on the chaos lab set.
@@ -137,8 +137,8 @@ def enrich(db, row, **fields):
             row.metrics_json = {k: v for k, v in dict(value).items()}
         elif name == "events":
             row.events_json = [{k: redact(str(v))[:300] for k, v in e.items()} for e in list(value)[-10:]]
-        elif name in {"lessons_learned"}:
-            row.lessons_learned = redact(str(value))[:2000]
+        elif name in {"lessons_learned", "severity_reason"}:
+            setattr(row, name, redact(str(value))[:2000])
         else:
             setattr(row, name, value if name == "recovery_seconds" else str(value)[:300])
     db.flush()
@@ -228,7 +228,7 @@ def summary(row, relevance=None, end=None):
             "fix": (row.fix_json or {}).get("explanation", ""), "fix_file": (row.fix_json or {}).get("file_path", ""),
             "outcome": outcome(row, end), "occurrences": row.occurrences, "resolution": row.resolution,
             "trusted": trusted(row), "application": row.application, "severity": row.severity,
-            "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
+            "severity_reason": row.severity_reason, "category": row.category, "confidence": row.confidence, "commit_sha": row.commit_sha,
             "image_digest": row.image_digest, "deployment_version": row.deployment_version,
             "recovery_seconds": row.recovery_seconds, "lessons_learned": row.lessons_learned,
             "seen_at": row.updated_at.isoformat() if row.updated_at else None,

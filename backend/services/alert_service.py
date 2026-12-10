@@ -64,7 +64,7 @@ def open_peer(db, event):
 
 def ingest(db, alerts):
     """Returns {"created": [...], "refreshed": [...], "resolved": [...], "healing_runs": [...]} event ids."""
-    from backend.services import healing_service, incident_service
+    from backend.services import healing_service, incident_service, severity
     from backend.services.rag_service import deterministic_diagnosis
 
     report = {"created": [], "refreshed": [], "resolved": [], "healing_runs": []}
@@ -112,9 +112,11 @@ def ingest(db, alerts):
         incident = incident_service.record(db, signal=log, diagnosis=diagnosis, source="alertmanager")
         found = incident_service.category(diagnosis)
         incident_service.enrich(db, incident, application=event.correlation_key,
-                                severity=event.severity if event.severity in incident_service.SEVERITIES else "warning",
                                 category=found if found != "unknown" else f"alert:{name}"[:64],
                                 confidence=diagnosis.get("confidence", ""))
+        # The alert's severity label is one input; the alert's own evidence and its namespace weigh in too.
+        severity.assess(db, incident, namespace=labels.get("namespace"), labels=[("alert label", event.severity)],
+                        signals=diagnosis.get("signals"), alert=name)
         event.incident_id = incident.id
     db.commit()
     return report

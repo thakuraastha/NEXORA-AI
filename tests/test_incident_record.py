@@ -28,7 +28,10 @@ def test_a_healed_run_leaves_a_complete_trusted_record(client, healing, monkeypa
     db, run = run_to_validation(client, healing, cluster)
     incident = db.get(Incident, run.incident_id)
     assert incident.application == "nexora-chaos/shop"
-    assert incident.severity == "critical", "no Ready replica is an outage"
+    # No Ready replica is an outage (critical); the chaos lab is not production, so one level lower, with the reason.
+    assert incident.severity == "warning"
+    assert incident.severity_reason.startswith("critical: no Ready replica: user-facing outage")
+    assert "Lab namespace nexora-chaos: lowered from critical to warning" in incident.severity_reason
     assert incident.category == "oom_killed" and incident.confidence == "confirmed"
     assert incident.image_digest == DIGEST and incident.deployment_version == "revision 1"
     assert incident.metrics_json["memory_limit_ratio"] == 0.99 and incident.events_json[0]["reason"] == "BackOff"
