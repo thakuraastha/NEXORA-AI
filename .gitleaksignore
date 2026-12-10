@@ -3,4 +3,4 @@
 # expires: 2027-06-01 | File-mode fingerprint of the same PromQL label expression in platform_metrics (not a credential); used when the build scans files because GitHub CI could not run.
 /repo/backend/api/monitoring.py:generic-api-key:100
 # expires: 2027-06-01 | GITHUB_OAUTH_CLIENT_ID is the public client ID of the NEXORA STUDIO OAuth App (shown on its GitHub page, sent in every device-flow request); the client secret is not stored anywhere in the repository.
-/repo/deploy/gcp/deploy_on_vm.sh:generic-api-key:170
+/repo/deploy/gcp/deploy_on_vm.sh:generic-api-key:178
