@@ -1,7 +1,7 @@
 # NEXORA — Project Audit, Gap Analysis and Requirement Traceability
 
 Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16, the
-18-experiment chaos run after PRs #17–#20, and the evening releases #21–#39 with their live checks. Code audited:
+18-experiment chaos run after PRs #17–#20, and the evening releases #21–#39 with their live checks. Updated 10 Dec with the code-only PRs #58–#66 (section 4d); none of them is merged or deployed yet. Code audited:
 `main` at `c22ffc8`, then `35b8342`, `85233a5` and finally `1b044cf`. Live evidence was collected on the deployed system (VM
 `nexora-vm`, c3-standard-8, K3s, asia-south1-b).
 
@@ -199,6 +199,26 @@ Reproduce: `scripts/chaos_lab.py --baseline {B,C,D,E} --faults oom,crash-after-r
 (`--approve` for C/D/E, `--recovery-window 300` for B), on the VM with `NEXORA_API` and an operator
 `NEXORA_TOKEN`. Reports: `/var/lib/nexora/experiments/chaos-baseline-{B,C,D}.json`.
 
+## 4d. Code-only changes, 10 Dec (PRs #58–#66, open)
+
+Each PR is based on `main` at `4633ccf`; together they pass 876 tests (8 skipped) with Ruff clean. Nothing here
+ran against the deployed system: the VM was not reachable (expired `gcloud` sign-in) and GitHub Actions cannot run
+until 1 January. Rows they change are marked IMPLEMENTED BUT UNVERIFIED until they run live.
+
+| PR | Requirement | Change | Evidence so far |
+|---|---|---|---|
+| #58 | Spec 15, F8 monitoring | Filtered remote write to Grafana Cloud when the `nexora-grafana-cloud-token` secret exists | `helm template` renders it; no token yet, so no sample has reached Grafana Cloud |
+| #59 | SD-6 | Placeholder, stub and constant-response detection in the static check | 11 unit cases; all five starter templates clean |
+| #60 | F2-2 | Trivy scan of Python requirements and lock files, same rule and exceptions as the image scan | Pinned Trivy run locally on 10 Dec: 0 findings at the rule; planted vulnerable package fails; exception passes until expiry. chromadb 1.5.9 has 2 critical and 2 high CVEs with no fix (below the gate) |
+| #61 | CI-6, STB-6 | Integration tests in GitHub CI and Cloud Build; tests needing a cluster, credentials or the ML stack marked `live` | Selected test passed locally, also in a local copy of the Cloud Build step |
+| #62 | F6-5 | Knowledge-base version and embedding model on every document; version-safe search; reindex; retrieval evaluation script | Fixture run (20 incidents, 12 queries, real MiniLM and ChromaDB): recall@5 0.86, MRR 0.875; no untrusted fix in trusted results. Not run on the live collection |
+| #63 | F1-13 | Database connectivity, probe failure and CI failure diagnoses from evidence | Unit-tested only |
+| #64 | F1-5, FC-3 | Severity from evidence with a stored reason; model loop and malformed-output watchdog events | Unit-tested only |
+| #65 | DEP-10, DEP-11, CD-9 | Platform rollback to the last verified release; every platform deploy recorded and shown | Unit-tested; the deploy script path with a stand-in `kubectl` |
+| #66 | F5-6 | Terraform recovery runbook | Checked against the repository by tests; no step ever run |
+
+Merge order: #63, then #64, then #65 (each contains the previous one; migrations 0010 and 0011 chain). The rest are independent.
+
 ## 5. Resource utilization and cost
 
 Snapshots (`kubectl top`; single samples, not averages):
@@ -248,7 +268,7 @@ Expected output is the requirement itself.
 | SD-3 | Updates and feature modifications | PARTIALLY IMPLEMENTED | `diagnostics.py:73-93`, `repositories.py:411-456` | `test_repository_developer_flow.py` | No "add a feature to an existing project"; repo suggestions only get `compile()` |
 | SD-4 | Version-controlled source | IMPLEMENTED BUT UNVERIFIED | `github_service.py:148-209` (branch, commit, PR on the exact approved hash) | `test_github.py` | — |
 | SD-5 | Generate unit and integration tests | IMPLEMENTED BUT UNVERIFIED | `generator_service.py:85-152` (deterministic tests from acceptance checks) | `test_web_generation.py` | Template-based, not AI-authored |
-| SD-6 | Detect placeholder / hardcoded / incomplete output | NOT IMPLEMENTED | Prompt text only | — | Indirectly caught by the contract checks |
+| SD-6 | Detect placeholder / hardcoded / incomplete output | IMPLEMENTED BUT UNVERIFIED (PR #59) | `ast_service.placeholder_findings` in the static check; blocks approval and drives generation repair | `test_placeholder_check.py` | Heuristic: a handler that reads its input but computes the wrong answer is not caught |
 | SD-7 | Output satisfies the user's requirements | IMPLEMENTED BUT UNVERIFIED | Route scope, static contract, runtime examples | `test_ci_smoke.py` | — |
 
 ### 3.2 Continuous integration
@@ -260,7 +280,7 @@ Expected output is the requirement itself.
 | CI-3 | Lint and static analysis | VERIFIED AND PASSING | `ruff check .`, Bandit | CI | Bandit blocks HIGH only |
 | CI-4 | Security checks | VERIFIED AND PASSING | Trivy config and image, Gitleaks, Kyverno CLI | `test_cloud_build_and_publish_require_all_security_gates` | — |
 | CI-5 | Reproducible pinned dependencies | VERIFIED AND PASSING | `--require-hashes`; images and actions pinned by digest | `test_ci_audit.py` | — |
-| CI-6 | Unit and integration tests | PARTIALLY IMPLEMENTED | `pytest -m 'not integration'` | — | `test_integration.py`, `test_artifact_runtime.py` never run in a pipeline |
+| CI-6 | Unit and integration tests | IMPLEMENTED BUT UNVERIFIED (PR #61) | `pytest -m 'not integration'`, then `-m 'integration and not live'` in ci.yml and Cloud Build | `test_ci_audit.py` | Cluster, credential and ML-stack tests (`live`) still run only by hand |
 | CI-7 | Build application and container images | VERIFIED AND PASSING (demo app) / PARTIALLY IMPLEMENTED (platform) | `ci.yml:87-107`, `verify_containers.sh` | `test_ci_smoke.py` | Platform images are built and scanned but not health-tested in CI |
 | CI-8 | Structured test and build reports | PARTIALLY IMPLEMENTED | JUnit, `events.jsonl`, scan JSON as `ci-evidence-*` artifacts | `test_failed_command_is_not_retried…` | No reporter or annotations; 7-day retention |
 | CI-9 | Failed or insecure builds blocked | VERIFIED AND PASSING | `publish` needs all jobs; `github_gate.py` | `test_ci_audit.py` | Gate refused `143eb6c` |
@@ -279,7 +299,7 @@ Expected output is the requirement itself.
 | CD-6 | Generate and validate manifests | VERIFIED AND PASSING | Kyverno CLI with negative fixtures, `trivy config` | `test_admission_policies_cover_every_workload_kind…` | No schema check (kubeconform) |
 | CD-7 | Staging and production configurations | IMPLEMENTED BUT UNVERIFIED (release path) / VERIFIED AND PASSING (namespace) | `backend/services/environments.py`, `kubernetes/staging.yaml` | `test_staging_environment.py` | Namespace, quota and policy live; no staging release run yet |
 | CD-8 | Release approval gate | VERIFIED AND PASSING | App: `deployments.py:111-189`; platform: Cloud Build trigger `approval_config` | `test_registry_retention_and_release_approval_are_declared` | Builds observed PENDING until approved |
-| CD-9 | Release history and traceability | PARTIALLY IMPLEMENTED | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history` | `test_delivery.py` | Platform results only in Cloud Build logs |
+| CD-9 | Release history and traceability | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history`; platform: `/api/platform-releases` and the VM journal | `test_delivery.py`, `test_platform_release_history.py` | Platform recording not yet run live |
 
 ### 3.4 Continuous deployment and release management
 
@@ -294,8 +314,8 @@ Expected output is the requirement itself.
 | DEP-7 | Rolling updates | PARTIALLY IMPLEMENTED | App RollingUpdate; platform backend `Recreate` | — | G14 |
 | DEP-8 | Progressive deployment | VERIFIED AND PASSING (lab app) | Argo Rollouts canary | `test_progressive_delivery_promotes_only_on_healthy_metrics` | Not used for the platform |
 | DEP-9 | Detect unsuccessful deployments | VERIFIED AND PASSING | `deploy_on_vm.sh` `on_exit` | `test_failed_rollout_restores_templates…` | — |
-| DEP-10 | Restore the last verified healthy release | PARTIALLY IMPLEMENTED | Platform restores the *previous* template; lab healing restores the verified revision (now recorded live, revision 28) | `test_rollback_targets_the_last_verified_release…` | Platform deploy does not use the verified marker |
-| DEP-11 | Record deployment outcomes | PARTIALLY IMPLEMENTED | App DB; platform logs | — | G9 |
+| DEP-10 | Restore the last verified healthy release | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | Platform restores the `nexora.ai/verified-revision` release, else the previous template (logged); lab healing restores the verified revision (recorded live, revision 28) | `test_rollback_targets_the_last_verified_release…`, `test_platform_release_history.py` | Not yet run on K3s |
+| DEP-11 | Record deployment outcomes | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | App DB; platform deploys recorded with commit, digest, times, result and rollback target | `test_platform_release_history.py` | Runs refused by the lease or lock stay in Cloud Build logs only |
 
 ### 3.5 Operations and SRE
 
@@ -318,7 +338,7 @@ Expected output is the requirement itself.
 |---|---|---|---|
 | FC-1 | Business logic and output verified, not just HTTP 200 | VERIFIED AND PASSING | Blackbox body checks (`"total":20`); `NexoraLabAppIncorrect` fired on a wrong answer with HTTP 200 |
 | FC-2 | AI outputs validated against schemas | IMPLEMENTED BUT UNVERIFIED | `DiagnosisResult` Pydantic validation, JSON schema for the model |
-| FC-3 | Detect loops and malformed output | PARTIALLY IMPLEMENTED | Repeat-penalty retry in `llm_service.py`; no watchdog event |
+| FC-3 | Detect loops and malformed output | IMPLEMENTED BUT UNVERIFIED (PR #64) | Repeat-penalty retry in `llm_service.py`; anomalies counted and raised as `model_output_*` watchdog events |
 | FC-4 | Diagnoses grounded, confirmed / probable / insufficient, can abstain | VERIFIED AND PASSING (deterministic, and model headlines checked against measurements since PR #26) / model text alone is weak: its headline contradicted the measured timeout in 4 of 4 live slow-response runs | G3 |
 | FC-5 | Post-deploy smoke tests and digest match | VERIFIED AND PASSING | `verify_rollout.py` |
 | FC-6 | Roll back healthy-but-wrong deployments | VERIFIED AND PASSING | Wrong output with HTTP 200 healed live at 332 s, `functional_output` true |
@@ -331,8 +351,8 @@ Expected output is the requirement itself.
 | STB-2 | Concurrency, job dependencies, timeouts | VERIFIED AND PASSING | `ci.yml` concurrency; job and step timeouts |
 | STB-3 | Structured errors and failure artifacts | VERIFIED AND PASSING | `scripts/ci/run.py` |
 | STB-4 | Bounded retries only for transient failures | VERIFIED AND PASSING | GHCR read-after-write retry; `test_publish_retries_only_…` |
-| STB-5 | Automated failure classification | PARTIALLY IMPLEMENTED | Classified as an artifact; not fed to RAG automatically |
-| STB-6 | End-to-end regression | PARTIALLY IMPLEMENTED | Integration suite not run in CI |
+| STB-5 | Automated failure classification | IMPLEMENTED BUT UNVERIFIED (PR #63) | Classified as an artifact; the CI-failure incident now reads it and is filed as quality gate or infrastructure |
+| STB-6 | End-to-end regression | IMPLEMENTED BUT UNVERIFIED (PR #61) | Docker integration test in CI; cluster tests by hand |
 | STB-7 | arm64 and amd64 | VERIFIED AND PASSING (demo app) | Platform amd64 only |
 
 ### 6. Feature 1 — self-healing
@@ -343,7 +363,7 @@ Expected output is the requirement itself.
 | F1-2 | Events and logs collected | VERIFIED AND PASSING | `healing_service.Cluster.evidence` |
 | F1-3 | Prometheus metrics retrieved as evidence | VERIFIED AND PASSING | After PR #23: 5 of 5 metrics measured in 4 of 4 live runs (1 Dec 11:10); before it, every query got HTTP 400 |
 | F1-4 | Correlate metrics, logs and deploy history | PARTIALLY IMPLEMENTED | Revisions only |
-| F1-5 | Severity classification | PARTIALLY IMPLEMENTED | Alert labels only |
+| F1-5 | Severity classification | IMPLEMENTED BUT UNVERIFIED (PR #64) | `services/severity.py`: evidence, label and environment, with a stored reason |
 | F1-6 | RAG over historical incidents | VERIFIED AND PASSING | `incident_service.similar` |
 | F1-7 | Code or configuration patches | PARTIALLY IMPLEMENTED | Bounded template patches; the AI code-fix flow is separate and manual |
 | F1-8 | Isolated validation of fixes | VERIFIED AND PASSING | Clone validation passed in both HTTP runs |
@@ -358,15 +378,15 @@ Expected output is the requirement itself.
 | CrashLoopBackOff | yes (live ×3) | specific (missing configuration key) | rollback (live, healed ×3) |
 | ImagePullBackOff | yes (live ×3) | specific | rollback (live, healed ×3) |
 | HTTP 503 | yes (live) | business-check 5xx signature (unit-tested) | rollback (live, healed) |
-| Readiness / liveness | default rules | generic | heuristic |
+| Readiness / liveness | `probe_failing` from the kubelet event (PR #63) | specific (status code or error) | rollback when the release is newer than the verified one, else human |
 | OOMKilled | yes (live ×3) | specific | memory ×2 (live, healed ×3) |
 | CPU throttling | yes (live ×5, `NexoraHealingCPUThrottled`) | specific, from the measured throttled ratio (live ×2 after PR #23) | CPU ×2, cap 1000m (live, healed ×5) |
 | Slow responses | yes (live ×7, functional check) | `slow_response` from the measured timeout; headline is the measured cause since PR #26 (live ×2), the model's reading kept as a labelled cause | rollback (live, healed ×7) |
 | Invalid env vars | yes (live ×3) | specific | rollback (live, healed ×3) |
 | Dependency install | CI | specific | manual code fix |
-| Database connectivity | no | generic | no |
+| Database connectivity | host:port connection errors with readiness (PR #63) | specific | rollback only for a newer release or changed database settings, else human; never a database change |
 | Configuration errors | yes | specific | rollback |
-| Failed CI/CD | yes (live) | title only | no |
+| Failed CI/CD | yes (live) | failed step and STB-5 class (PR #63) | no |
 | Failed releases | yes | no incident | auto rollback |
 
 ### 7. Feature 2 — DevSecOps
@@ -374,11 +394,11 @@ Expected output is the requirement itself.
 | ID | Requirement | Status | Evidence / limitation |
 |---|---|---|---|
 | F2-1 | AST, Ruff, Bandit, SAST | VERIFIED AND PASSING | CI |
-| F2-2 | Dependency vulnerability scan | PARTIALLY IMPLEMENTED | Image scan only |
+| F2-2 | Dependency vulnerability scan | IMPLEMENTED BUT UNVERIFIED (PR #60) | Image scan plus Trivy scan of requirements and lock files; run locally with the pinned Trivy, not yet in a pipeline |
 | F2-3 | Trivy image scan | VERIFIED AND PASSING | CI and Cloud Build |
 | F2-4 | Gitleaks | VERIFIED AND PASSING | CI `secrets` job, full history, redacted |
 | F2-5 | Kyverno enforcement (privileged, hostPath, limits, non-root, digests) | VERIFIED AND PASSING | Enforced in 4 namespaces; negative fixtures in CI |
-| F2-6 | SBOM | NOT IMPLEMENTED | G5 |
+| F2-6 | SBOM | VERIFIED AND PASSING (Cloud Build) | Same as CD-4: CycloneDX in build `a5f0407c` (this row said NOT IMPLEMENTED by mistake) |
 | F2-7 | Least-privilege RBAC | VERIFIED AND PASSING | `kubernetes/rbac.yaml`; the lab Role was *too* narrow (G1) |
 | F2-8 | Secret management | VERIFIED AND PASSING | Secret Manager → K8s Secret via stdin |
 | F2-9 | Security report and configurable thresholds | VERIFIED AND PASSING (thresholds) / PARTIALLY IMPLEMENTED (report) | One thresholds file (PR #17); SBOM and scan JSON per build; CVE history API (PR #33) |
@@ -418,7 +438,7 @@ Expected output is the requirement itself.
 | F5-3 | Plan in CI | VERIFIED AND PASSING | Keyless WIF; run 46592645149 passed |
 | F5-4 | Secure state, no secrets | VERIFIED AND PASSING | GCS backend, versioning, public-access prevention |
 | F5-5 | No auto-apply, no destroy | VERIFIED AND PASSING | Only manual applies |
-| F5-6 | Recovery procedure documented | PARTIALLY IMPLEMENTED | Comments only |
+| F5-6 | Recovery procedure documented | IMPLEMENTED BUT UNVERIFIED (PR #66) | `docs/TERRAFORM_RECOVERY_RUNBOOK.md`; no step ever run |
 
 ### 11. Feature 6 — incident memory
 
@@ -428,7 +448,7 @@ Expected output is the requirement itself.
 | F6-2 | Chunking, embeddings, persistent vectors, semantic search | VERIFIED AND PASSING | Chroma, MiniLM; RAG top-1 14/14 (`OBSERVED_RESULTS.md`) |
 | F6-3 | Only verified fixes trusted; failed ones labelled | IMPLEMENTED BUT UNVERIFIED (live) | `incident_service.py:120`; unit-tested |
 | F6-4 | Deduplication | VERIFIED AND PASSING | Live 1 Dec 12:21: 4 failures → 3 incidents, 0 alert-only duplicates, 8 of 8 alert events linked (PR #24); an identical recurrence increments `occurrences`. Recurrences merge only when no pod name appears in the evidence |
-| F6-5 | Metadata filtering, retention, versioning, retrieval evaluation | PARTIALLY IMPLEMENTED | Filtering and retention merged (PR #20, unit-tested; a live retention removal has not been observed yet). Versioning and retrieval evaluation still missing |
+| F6-5 | Metadata filtering, retention, versioning, retrieval evaluation | IMPLEMENTED BUT UNVERIFIED (PR #62 adds versioning and evaluation) | Filtering and retention merged (PR #20, unit-tested; a live retention removal has not been observed yet). Evaluation measured on fixtures only (section 4d) |
 | F6-6 | Redaction | VERIFIED AND PASSING | `security.redact`; `test_redaction` |
 
 ### 12. Feature 7 — chaos lab
