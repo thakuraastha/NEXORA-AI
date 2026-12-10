@@ -12,6 +12,7 @@ for image in "$PLATFORM_IMAGE" "$VALIDATION_IMAGE"; do
 done
 COMMIT_SHA=${3:?Full tested commit SHA required}
 [[ "$COMMIT_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo 'Full commit SHA required' >&2; exit 2; }
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 umask 077
 exec 9>"${NEXORA_DEPLOY_LOCK_FILE:-/var/lock/nexora-platform-deploy.lock}"
 flock -w 600 9 || { echo 'Platform deployment lock timed out' >&2; exit 1; }
@@ -50,6 +51,8 @@ on_exit() {
     kubectl -n nexora get pods -o wide
     kubectl -n nexora get events --field-selector=type=Warning --sort-by=.lastTimestamp | tail -30
     if [ "$changed" = true ]; then
+      # Restores the rollback target chosen before any change: the last verified release, or the previous one
+      # when no verified marker exists (logged by platform_release.py plan).
       recovery=verified
       for name in nexora-backend nexora-frontend; do
         if [ ! -s "$state/$name.json" ]; then recovery=no_previous_template; continue; fi
@@ -59,10 +62,22 @@ on_exit() {
         container=api; [ "$name" != nexora-frontend ] || container=ui
         python3 "$SRC/scripts/ci/verify_rollout.py" "$name" "$image" "$container" || recovery=rollback_failed
       done
+      if [ "$recovery" = verified ]; then
+        # The restored release passed the same verification; Kubernetes renumbered its revision, so record it again.
+        for name in nexora-backend nexora-frontend; do
+          container=api; [ "$name" != nexora-frontend ] || container=ui
+          python3 "$SRC/scripts/ci/platform_release.py" mark-verified "$name" "$container" "$(cat "$state/$name.image")" \
+            "$(cat "$state/$name.commit" 2>/dev/null)" || echo "WARNING $name: last-verified marker not refreshed" >&2
+        done
+      fi
     fi
   fi
   if [ -n "$lease_holder" ]; then
     python3 "$SRC/scripts/ci/platform_lease.py" release "$lease_holder" || result=1
+    # Release history (commit, image digest, start/finish, result, rollback target) for the backend to show;
+    # only for a run that held the lease. Best effort: recording never changes the deploy's result.
+    python3 "$SRC/scripts/ci/platform_release.py" record "$state" "$COMMIT_SHA" "$PLATFORM_IMAGE" "$STARTED" \
+      "$result" "$recovery" || echo 'WARNING platform release outcome not recorded' >&2
   fi
   printf '{"commit_sha":"%s","exit_code":%s,"recovery":"%s"}\n' "$COMMIT_SHA" "$result" "$recovery" | tee "$state/result.json"
   exit "$result"
@@ -85,17 +100,10 @@ if [ "${ready:-0}" -ge 1 ]; then
 else
   echo "Backend has no ready pod; no in-process generation can be running"
 fi
-for name in nexora-backend nexora-frontend; do
-  if kubectl -n nexora get deployment "$name" -o json > "$state/current.json" 2>/dev/null; then
-    python3 - "$state/current.json" "$state/$name" <<'PYCODE'
-import json, sys
-from pathlib import Path
-value = json.loads(Path(sys.argv[1]).read_text())
-Path(sys.argv[2] + '.json').write_text(json.dumps([{'op': 'replace', 'path': '/spec/template', 'value': value['spec']['template']}]))
-Path(sys.argv[2] + '.image').write_text(value['spec']['template']['spec']['containers'][0]['image'])
-PYCODE
-  fi
-done
+# Rollback targets, chosen before any change: the last verified release (nexora.ai/verified-revision), falling
+# back to the template running now when no verified marker exists.
+python3 "$SRC/scripts/ci/platform_release.py" plan nexora-backend api "$state"
+python3 "$SRC/scripts/ci/platform_release.py" plan nexora-frontend ui "$state"
 
 echo "== AppArmor profile nexora-workload"
 install -m 0644 "$SRC/kubernetes/platform/apparmor/nexora-workload" /etc/apparmor.d/nexora-workload
@@ -259,7 +267,13 @@ kubectl -n nexora exec deployment/nexora-backend -- python -m rag.ingest
 kubectl -n nexora rollout status deployment/nexora-frontend --timeout=10m
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-backend "$PLATFORM_IMAGE" api
 python3 "$SRC/scripts/ci/verify_rollout.py" nexora-frontend "$PLATFORM_IMAGE" ui
-kubectl -n nexora get deployments -o wide
+# Both passed post-deploy verification: this revision is now the last verified release, the target of the next
+# automatic rollback. A missing marker only leaves the older verified release as that target.
+for pair in nexora-backend:api nexora-frontend:ui; do
+  python3 "$SRC/scripts/ci/platform_release.py" mark-verified "${pair%%:*}" "${pair##*:}" "$PLATFORM_IMAGE" "$COMMIT_SHA" ||
+    echo "WARNING ${pair%%:*}: last-verified marker not recorded; the verified release is unaffected" >&2
+done
+kubectl -n nexora get deployments -o wide || true
 # CVE history: record this build's Trivy scans of the exact deployed digests. The operator token goes to the
 # recorder on stdin, never on a command line. Best effort: a recording problem never fails the release.
 scans=()

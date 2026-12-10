@@ -22,6 +22,7 @@ from backend.api import (
     repositories,
     github_account,
     security_scans,
+    platform_releases,
     auth,
 )
 
@@ -105,5 +106,6 @@ app.include_router(workflow.router)
 app.include_router(repositories.router)
 app.include_router(github_account.router)
 app.include_router(security_scans.router)
+app.include_router(platform_releases.router)
 
 app.include_router(studio.router)
