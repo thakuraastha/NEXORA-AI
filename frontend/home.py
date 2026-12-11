@@ -4,6 +4,12 @@ import insights
 import status
 
 setup("Dashboard")
+st.markdown(
+    '<div class="nx-hero"><span class="nx-eyebrow">Platform overview</span>'
+    '<p class="nx-hero-line">Build, release and <span class="nx-accent">heal</span> from one workspace.</p>'
+    '<p class="nx-hero-copy">Health, delivery and recovery for every workload, read live from the NEXORA backend.</p></div>',
+    unsafe_allow_html=True,
+)
 if st.button("Refresh dashboard", icon=":material/refresh:"):
     from client import invalidate
     invalidate("dash.projects", "dash.runs", "dash.verified_ci", "dash.cloud_builds", "dash.deployments", "models", "dash.operations", "dash.health",
@@ -145,6 +151,9 @@ with right:
     st.page_link("views/20_Security.py", label="Inspect security findings and CI gates")
     st.page_link("views/14_Operations.py", label="Inspect watchdog and heartbeats")
 st.subheader("Application lifecycle")
-for col, (label, path) in zip(st.columns(5), [("Plan / generate", "2_AI_Generator"), ("Review / validate", "3_AST_Review"),
-    ("Secure / build / test", "16_Pipelines"), ("Release / deploy", "4_CI_CD"), ("Monitor", "6_Monitoring")]):
+stages = [("Plan / generate", "2_AI_Generator"), ("Review / validate", "3_AST_Review"),
+          ("Secure / build / test", "16_Pipelines"), ("Release / deploy", "4_CI_CD"), ("Monitor", "6_Monitoring")]
+for number, (col, (label, path)) in enumerate(zip(st.columns(5), stages), start=1):
+    col.markdown(f'<span class="nx-step-num">{number:02}</span><span class="nx-step-label">Stage {number}</span>',
+                 unsafe_allow_html=True)
     col.page_link(f"views/{path}.py", label=label)

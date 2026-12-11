@@ -179,7 +179,17 @@ def setup(title):
               "Workspace operations": "Workspace tools", "Incident memory": "Incidents", "Operations": "Watchdog"}
     heading = titles.get(title, title)
     st.set_page_config(page_title="NEXORA STUDIO | " + heading, page_icon=":material/terminal:", layout="wide")
+    st.markdown(f'<span class="nx-eyebrow">{eyebrow(heading)}</span>', unsafe_allow_html=True)
     st.title(heading)
+
+
+def eyebrow(heading):
+    """The uppercase label above a page title: the page's menu group, from the one navigation registry."""
+    import html
+    from navigation import entries
+
+    group = next((group for group, _, title, _ in entries() if title == heading), None)
+    return html.escape((group or "NEXORA Studio").upper())
 
 
 def apply_pending_token():
