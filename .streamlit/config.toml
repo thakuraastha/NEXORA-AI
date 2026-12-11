@@ -1,19 +1,57 @@
+# NEXORA Studio theme: one steel-blue hue on deep navy (dark, the default) or white (light).
+# Fonts load from Google Fonts in the visitor's browser: Inter for text, DM Serif Display for headings.
 [theme]
 base = "dark"
-primaryColor = "#D5B893"
-backgroundColor = "#0e1621"
-secondaryBackgroundColor = "#121e2e"
-textColor = "#cdd6e4"
-font = "sans-serif"
-borderColor = "#304055"
-codeBackgroundColor = "#0a0f18"
-dataframeHeaderBackgroundColor = "#25344F"
-chartCategoricalColors = ["#D5B893", "#a8bfd4", "#617891", "#4ec98f", "#d78a83", "#aa9bd1"]
-[theme.sidebar]
-backgroundColor = "#0a0f18"
-secondaryBackgroundColor = "#17253a"
-textColor = "#cdd6e4"
-primaryColor = "#D5B893"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@300..700&display=swap, system-ui, sans-serif"
+headingFont = "DM Serif Display:https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&display=swap, Georgia, serif"
+headingFontWeights = [400, 400, 400, 600, 600, 600]
+headingFontSizes = ["2.6rem", "1.7rem", "1.35rem", "1.1rem", "1rem", "0.9rem"]
+baseRadius = "12px"
+buttonRadius = "full"
+linkUnderline = false
+showSidebarBorder = true
+chartCategoricalColors = ["#4a91c2", "#1eaab9", "#0db896", "#7dbfe6", "#8b7fd1", "#e0a458"]
+
+[theme.dark]
+base = "dark"
+primaryColor = "#4a91c2"
+backgroundColor = "#0b1a2e"
+secondaryBackgroundColor = "#0f2640"
+textColor = "#e0ecf5"
+linkColor = "#7dbfe6"
+borderColor = "#1a3a5c"
+dataframeBorderColor = "#1a3a5c"
+codeBackgroundColor = "#081525"
+dataframeHeaderBackgroundColor = "#152d4a"
+blueColor = "#4a91c2"
+
+[theme.dark.sidebar]
+backgroundColor = "#091626"
+secondaryBackgroundColor = "#0f2640"
+textColor = "#b0d4f0"
+primaryColor = "#4a91c2"
+borderColor = "#1a3a5c"
+
+[theme.light]
+base = "light"
+primaryColor = "#2a6bb5"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#eef5fb"
+textColor = "#1a3a5c"
+linkColor = "#225a9a"
+borderColor = "#d8e8f5"
+dataframeBorderColor = "#d8e8f5"
+codeBackgroundColor = "#f4f8fc"
+dataframeHeaderBackgroundColor = "#eef5fb"
+blueColor = "#2a6bb5"
+
+[theme.light.sidebar]
+backgroundColor = "#f7fafd"
+secondaryBackgroundColor = "#eef5fb"
+textColor = "#1a3a5c"
+primaryColor = "#2a6bb5"
+borderColor = "#d8e8f5"
+
 [server]
 address = "127.0.0.1"
 headless = true
