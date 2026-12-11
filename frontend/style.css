@@ -84,6 +84,10 @@ html body .stApp{
 [data-testid="stMetricDelta"]{font-size:.78rem;max-width:100%;border-radius:10px}
 [data-testid="stMetricDelta"] *{white-space:normal!important;overflow:visible!important;text-overflow:clip!important}
 [data-testid="stMetric"] :is([data-testid="stMetricLabel"],[data-testid="stMetricValue"]) *,[data-testid="stMetricValue"]{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;line-height:1.2}
+/* Rows made only of metric tiles wrap instead of squeezing six tiles into a narrow screen; words stay whole. */
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:only-child > [data-testid="stMetric"]){flex-wrap:wrap!important}
+[data-testid="stColumn"]:has(> [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:only-child > [data-testid="stMetric"]){flex:1 1 160px!important;min-width:160px!important}
+[data-testid="stMetric"] *{overflow-wrap:normal!important;word-break:normal!important}
 [data-testid="stForm"]{padding:1.25rem}
 .stMainBlockContainer [data-testid="stExpander"] details{overflow:hidden}
 .stMainBlockContainer [data-testid="stExpander"] summary:hover{color:var(--nx-500)}
