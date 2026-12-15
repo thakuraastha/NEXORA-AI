@@ -328,8 +328,8 @@ def test_a_failed_verification_never_overwrites_someone_elses_later_change(clien
     from tests.test_self_healing import AUTH, FakeCluster, evidence, pod, run_to_validation
 
     class Contended(FakeCluster):
-        def replace_template(self, namespace, name, template):
-            super().replace_template(namespace, name, template)
+        def replace_template(self, namespace, name, template, expected_generation=None):
+            super().replace_template(namespace, name, template, expected_generation)
             return 5
 
         def generation(self, namespace, name):

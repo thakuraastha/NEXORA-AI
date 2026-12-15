@@ -9,7 +9,10 @@
 * Validation: the remediated template runs as a clone in the isolated nexora-validation namespace
   (deny-all network, restricted pod security, quota, Kyverno admission) and must become Ready and stay
   Ready without restarts.
-* Approval: nothing changes in the target namespace until an operator approves the exact plan hash.
+* Approval: nothing changes in the target namespace until an operator approves the exact plan hash. The
+  approval is a compare-and-set on the run status (one approval wins) and an append-only ApprovalRecord; the
+  target Deployment must still be at the generation recorded when its evidence was collected, and the patch
+  carries that generation as a JSON-patch test, so a Deployment changed meanwhile is refused as stale.
   The redeployment is verified; a failed one is reverted to the pre-approval template.
 
 Only Deployments in settings().healing_namespaces are ever touched; NEXORA never heals its own platform.
@@ -27,8 +30,10 @@ from prometheus_client import Counter
 
 from backend.core.config import settings
 from backend.core.security import redact
+from sqlalchemy import update
+
 from backend.models.tables import HealingRun, Incident
-from backend.services import incident_service, research
+from backend.services import approvals, incident_service, research
 from backend.services.rag_service import diagnose
 
 OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
@@ -131,6 +136,9 @@ class Cluster:
         revisions.sort(key=lambda r: r["revision"])
         verified = (deployment["metadata"].get("annotations") or {}).get("nexora.ai/verified-revision")
         return {"namespace": namespace, "deployment": name, "template": deployment["spec"]["template"],
+                # The spec version this evidence (and so the plan built from it) describes; checked at approval.
+                "generation": deployment["metadata"].get("generation"),
+                "resource_version": deployment["metadata"].get("resourceVersion"),
                 "verified_revision": int(verified) if verified and verified.isdigit() else None,
                 "replicas": deployment["spec"].get("replicas", 1), "pods": pods, "events": events, "logs": logs,
                 "revisions": revisions[-4:],
@@ -224,9 +232,14 @@ class Cluster:
                 except Exception:
                     LOG.warning("Validation clone cleanup incomplete for run %s", run_id)
 
-    def replace_template(self, namespace, name, template):
-        """Apply the template; returns the Deployment generation it produced (to detect later edits)."""
+    def replace_template(self, namespace, name, template, expected_generation=None):
+        """Apply the template; returns the Deployment generation it produced (to detect later edits).
+
+        With expected_generation the API server applies the patch only if the Deployment spec is still at that
+        generation (JSON-patch "test"), so a change made after approval is never overwritten."""
         patch = [{"op": "replace", "path": "/spec/template", "value": template}]
+        if expected_generation is not None:
+            patch.insert(0, {"op": "test", "path": "/metadata/generation", "value": expected_generation})
         result = self.apps.patch_namespaced_deployment(name, namespace, patch, _request_timeout=15)
         return getattr(getattr(result, "metadata", None), "generation", None)
 
@@ -813,7 +826,9 @@ def _process(run_id, factory=None, cluster=None):
             run.status, run.message = "validating", "Running the remediated template in the isolated validation namespace"
             db.commit()
             result = k.run_clone(run.id, run.namespace, plan["template"], settings().healing_validation_seconds)
-            run.validation_json, run.validated_at = result, now()
+            # The Deployment version the plan was built from: approval refuses to apply it to any other version.
+            target = {"generation": evidence.get("generation"), "resource_version": evidence.get("resource_version")}
+            run.validation_json, run.validated_at = {**result, "target": target}, now()
             incident_service.update(db, incident, fix={"explanation": plan["summary"], "file_path": f"deployment/{run.deployment}"},
                                     validation_status="passed" if result["passed"] else "failed",
                                     deployment_status="awaiting_approval" if result["passed"] else "not_deployed")
@@ -831,17 +846,62 @@ def _process(run_id, factory=None, cluster=None):
             LOG.warning("Healing run %s failed: %s", run_id, type(exc).__name__)
 
 
-def approve(db, run, content_hash, actor, cluster=None):
+def approve(db, run, content_hash, actor, cluster=None, role="operator"):
     if run.status != "awaiting_approval":
         raise ValueError(f"Run is {run.status}; only a validated plan awaiting approval can be applied")
     if content_hash != run.content_hash or plan_hash(run.plan_json) != run.content_hash:
         raise ValueError("Approval hash does not match the validated plan")
+    # Read the target first: an unreachable cluster leaves the run awaiting approval, as before.
     k = cluster or Cluster()
-    before = k.deployment(run.namespace, run.deployment)["spec"]["template"]
-    run.status, run.approved_by, run.message = "approved", actor, "Approved; redeploying the validated template"
+    current = k.deployment(run.namespace, run.deployment)
+    # Compare-and-set: of two concurrent approvals exactly one moves the run out of awaiting_approval, and only
+    # that one goes on to change the cluster. approved_by is written here once and never by a later transition.
+    won = db.execute(update(HealingRun)
+                     .where(HealingRun.id == run.id, HealingRun.status == "awaiting_approval",
+                            HealingRun.content_hash == content_hash)
+                     .values(status="approved", approved_by=actor,
+                             message="Approved; redeploying the validated template")).rowcount
+    if won != 1:
+        db.rollback()
+        db.refresh(run)
+        raise ValueError(f"Run is {run.status}; it was approved or changed by another request")
+    recorded = ((run.validation_json or {}).get("target") or {}).get("generation")
+    try:
+        approvals.record(db, subject_type=approvals.HEALING, subject_id=run.id, content_hash=content_hash,
+                         approver=actor, role=role, use_key=f"healing_run:{run.id}",
+                         reason=f"redeploy {run.namespace}/{run.deployment} validated at generation {recorded}")
+    except approvals.AlreadyApproved as exc:  # record() rolled the status change back
+        db.refresh(run)
+        raise ValueError("This run was already approved; an approval is single use") from exc
     db.commit()
+    db.refresh(run)
     incident = db.get(Incident, run.incident_id) if run.incident_id else None
-    applied = k.replace_template(run.namespace, run.deployment, run.plan_json["template"])
+    observed = (current.get("metadata") or {}).get("generation")
+    if recorded is None or observed != recorded:
+        # The plan was built from another version of the Deployment: applying it could undo someone's change.
+        run.status, run.resolved_at = "stale", now()
+        run.message = (f"Approved, but not applied: the Deployment changed since validation (generation {recorded} "
+                       f"-> {observed}); start a new run")
+        if incident:
+            incident_service.update(db, incident, deployment_status="not_deployed")
+        OUTCOMES.labels("stale").inc()
+        db.commit()
+        raise ValueError(f"Stale plan: the Deployment is at generation {observed}, the plan was validated against "
+                         f"generation {recorded}; start a new run")
+    before = current["spec"]["template"]
+    try:
+        applied = k.replace_template(run.namespace, run.deployment, run.plan_json["template"],
+                                     expected_generation=recorded)
+    except Exception as exc:
+        # Typically the generation test failed: the Deployment changed between approval and apply.
+        run.status, run.resolved_at = "redeploy_failed", now()
+        run.message = (f"Redeploy was not applied ({type(exc).__name__}); the Deployment may have changed after "
+                       "approval. Nothing was changed; start a new run")
+        if incident:
+            incident_service.update(db, incident, deployment_status="not_deployed")
+        OUTCOMES.labels(run.status).inc()
+        db.commit()
+        raise ValueError(run.message) from exc
     verification = {"passed": False, "checks": {"rollout_healthy": False}}
     if k.wait_healthy(run.namespace, run.deployment, 180):
         verification = k.verify(run.namespace, run.deployment, run.plan_json["template"], VERIFY_SECONDS)
@@ -882,8 +942,9 @@ def approve(db, run, content_hash, actor, cluster=None):
 def reject(db, run, actor, reason=""):
     if run.status not in {"awaiting_approval", "validation_failed", "needs_human"}:
         raise ValueError(f"Run is {run.status} and cannot be rejected")
-    run.status, run.approved_by = "rejected", actor
-    run.message = "Rejected by operator" + (f": {reason}" if reason else "")
+    # approved_by only ever names the approver; the rejecting operator is named in the message.
+    run.status = "rejected"
+    run.message = f"Rejected by operator {actor}" + (f": {reason}" if reason else "")
     if run.incident_id and (incident := db.get(Incident, run.incident_id)):
         incident_service.update(db, incident, deployment_status="rejected", resolution=run.message)
     db.commit()

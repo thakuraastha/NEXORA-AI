@@ -31,7 +31,7 @@ def aware(value):
 # because the failure stopped on its own, a research baseline that deliberately does not heal, or still in
 # progress. They are reported, but not counted as failed heals.
 NOT_DECIDED = {"superseded", "cleared", "skipped_baseline", "detected", "diagnosing", "validating",
-               "awaiting_approval", "approved"}
+               "awaiting_approval", "approved", "stale"}
 
 
 RECENT_RUNS = 20  # rolling window: the newest decided self-healing runs, whatever their age
