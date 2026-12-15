@@ -100,6 +100,17 @@ def cases():
             [event("Killing", "Container app failed startup probe, will be restarted", type_="Normal", count=3)]),
          {}, rc.STARTUP_TIMEOUT),
         ("slow start", rolling(started=False, ready=False), {"expired": "startup"}, rc.STARTUP_TIMEOUT),
+        ("slow start refusing connections", snapshot(
+            deployment(total=2, ready=1, updated=1, available=1, unavailable=1),
+            [pod(name=OLD_POD, template_hash=OLD_HASH), pod(started=False, ready=False)],
+            [event("Unhealthy", 'Startup probe failed: Get "http://10.42.0.17:8000/health": dial tcp '
+                                "10.42.0.17:8000: connect: connection refused", count=28)]),
+         {"expired": "startup"}, rc.STARTUP_TIMEOUT),
+        ("unhealthy answer during startup", snapshot(
+            deployment(total=2, ready=1, updated=1, available=1, unavailable=1),
+            [pod(name=OLD_POD, template_hash=OLD_HASH), pod(started=False, ready=False)],
+            [event("Unhealthy", "Startup probe failed: HTTP probe failed with statuscode: 503", count=28)]),
+         {"expired": "startup"}, rc.READINESS_PROBE_FAILURE),
         ("still creating", rolling(state=waiting("ContainerCreating"), started=False, ready=False, phase="Pending"),
          {"expired": "startup"}, rc.STARTUP_TIMEOUT),
         ("no new pod", snapshot(deployment(total=1, ready=1, updated=0, available=1),
@@ -204,6 +215,8 @@ def test_fatal_signals_stop_early_only_on_decisive_evidence():
     assert fatal_signals(rolling(state=terminated("OOMKilled", 137), started=False, ready=False))
     assert fatal_signals(rolling(restarts=1, last_state=terminated("Error", 1)))
     assert fatal_signals(rolling(phase="Failed", reason="Evicted", containers=False, ready=False))
+    assert fatal_signals(rolling(state=terminated("Error", 1), started=False, ready=False))  # exited, not restarted yet
+    assert not fatal_signals(rolling(state=terminated("Completed", 0), started=False, ready=False))
     # A registry can recover and probes are judged against their deadlines.
     assert not fatal_signals(rolling(state=waiting("ImagePullBackOff", "Back-off pulling image"), started=False,
                                      ready=False, phase="Pending"))

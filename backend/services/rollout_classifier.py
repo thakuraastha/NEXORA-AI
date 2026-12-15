@@ -38,7 +38,10 @@ Precedence (the first rule that matches decides; the order is part of the contra
                             RunContainerError), was restarted after failing its livenessProbe, or
                             restarted for a reason the observation does not show.
  9. readiness_probe_failure containers started but the pod is not Ready, and either the kubelet
-                            reported a failing readinessProbe or the readiness deadline expired.
+                            reported a failing readinessProbe or the readiness deadline expired; or the
+                            startup deadline expired while the running container answered its
+                            startupProbe with an HTTP 4xx/5xx status (it serves, but reports itself
+                            unhealthy; "connection refused" stays a startup_timeout).
 10. startup_timeout         the startup deadline expired before every candidate container started.
 11. health_check_failure    Kubernetes reported the release Ready but NEXORA's own HTTP check of the
                             Service failed.
@@ -105,6 +108,9 @@ PULL_EVENT = re.compile(r"Failed to pull image|Back-off pulling image|ErrImagePu
 STARTUP_KILL = re.compile(r"failed startup probe", re.I)
 LIVENESS_KILL = re.compile(r"failed liveness probe", re.I)
 READINESS_FAILED = re.compile(r"Readiness probe failed", re.I)
+# The startupProbe reached the application and got an HTTP error status: it runs and answers, but reports itself
+# unhealthy. "connection refused" or a timeout instead means it is not serving yet (a slow start).
+STARTUP_ANSWERED_ERROR = re.compile(r"Startup probe failed: HTTP probe failed with statuscode: [45]\d\d", re.I)
 
 MAX_EVIDENCE = 12
 MAX_LINE = 600  # registry errors put the decisive part ("no such host", "not found") at the end
@@ -262,6 +268,9 @@ def fatal_signals(snapshot):
             if int(container.get("restartCount") or 0) > 0:
                 found.append(_line(f"pod {_pod_name(pod)} container {container.get('name')} restarted "
                                    f"{container.get('restartCount')} time(s)"))
+            current = (container.get("state") or {}).get("terminated") or {}
+            if current and current.get("exitCode") not in (0, None):
+                found.append(_state_line(pod, container, "is", {"terminated": current}))
             for which in ("state", "lastState"):
                 terminated = (container.get(which) or {}).get("terminated") or {}
                 if terminated.get("reason") == "OOMKilled":
@@ -427,6 +436,13 @@ def classify(snapshot, *, expired=None, phase=None, health_check_error=None, api
             evidence.append(_line(f"pod {_pod_name(pod)} containers started but Ready={ready.get('status', 'Unknown')} "
                                   f"{ready.get('reason', '')}"))
         evidence.extend(_event_line(e) for e in probe_events)
+        return result(READINESS_PROBE_FAILURE, evidence)
+    answered = [e for e in events if e.get("reason") == "Unhealthy"
+                and STARTUP_ANSWERED_ERROR.search(e.get("message") or "")]
+    if expired == "startup" and answered and pods and all(
+            "running" in ((c.get("state") or {})) for p in pods for c in _statuses(p)):
+        evidence.append("the application runs and answers its health probe, but with an HTTP error status")
+        evidence.extend(_event_line(e) for e in answered)
         return result(READINESS_PROBE_FAILURE, evidence)
 
     # 10. startup deadline
