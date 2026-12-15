@@ -433,3 +433,21 @@ def test_ci_runs_the_integration_tests_it_can_and_excludes_only_live_ones():
     ids = [line for line in live.stdout.splitlines() if "::" in line]
     assert len(ids) == 11 and all(i.startswith(("tests/test_artifact_runtime.py::", "tests/test_integration.py::test_real_",
                                                 "tests/test_rag.py::test_real_retrieval")) for i in ids)
+
+
+def test_ci_runs_generated_app_tests_in_a_locked_down_container():
+    import yaml
+
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["verify"]["steps"]
+    pytest_step = next(s for s in steps if s.get("name") == "Pytest")["run"]
+    assert 'bash scripts/ci/app_tests.sh "$APP_ROOT"' in pytest_step
+    assert 'PYTHONPATH="$APP_ROOT"' not in pytest_step and '"$APP_ROOT/tests"' not in pytest_step
+    script = (ROOT / "scripts/ci/app_tests.sh").read_text()
+    test_run = script[script.index("--network=none"):]
+    for flag in ("--network=none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges",
+                 '--user "$user"', "--pids-limit", "--memory", '"$PWD/$app:/src:ro"', '"$deps:/deps:ro"'):
+        assert flag in test_run, flag
+    # Dependencies come only from the reviewed, hash-pinned lock, installed before any generated file is mounted.
+    install = script[:script.index("--network=none")]
+    assert "--require-hashes" in install and "requirements-ci.lock" in install and "$app" not in install.split("docker run", 1)[1]
+    assert "python:3.13.18-slim@sha256:" in script

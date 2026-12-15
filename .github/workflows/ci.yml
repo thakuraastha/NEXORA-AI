@@ -55,7 +55,9 @@ jobs:
       run: |-
         python scripts/ci/run.py --name pytest --timeout 300 -- python -m pytest -m 'not integration' -q --junitxml=.ci-evidence/pytest.xml
         if [ "$APP_ROOT" != "." ]; then
-          PYTHONPATH="$APP_ROOT" python scripts/ci/run.py --name app-pytest --timeout 120 -- python -m pytest -q "$APP_ROOT/tests" --junitxml=.ci-evidence/app-pytest.xml
+          # Generated-app tests are generated code: they run in a container with no network, no capabilities, a
+          # read-only root filesystem and no runner environment, never directly on the runner (scripts/ci/app_tests.sh).
+          python scripts/ci/run.py --name app-pytest --timeout 420 -- bash scripts/ci/app_tests.sh "$APP_ROOT"
         fi
     - name: Integration tests (Docker; live-cluster tests excluded)
       # Tests marked `integration` that the runner can satisfy: the generated-app container is built and must
