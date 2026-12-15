@@ -53,7 +53,7 @@ def classify(runs, fetch_jobs):
 QUALITY_GATE = {"test_failure", "security_gate"}
 INFRASTRUCTURE = {"resource_exhaustion", "architecture", "authentication", "network", "timeout", "cancelled"}
 # Commands that are gates by design: a plain non-zero exit (category command_failure) is their verdict.
-GATE_STEPS = re.compile(r"(security-exceptions|ast|ruff|pytest|app-pytest|bandit-[\w-]+|kyverno-policies|trivy-[\w-]+|"
+GATE_STEPS = re.compile(r"(security-exceptions|ast|ruff|pytest|app-pytest|bandit-[\w-]+|kyverno-policies|kubeconform|trivy-[\w-]+|"
                         r"terraform-fmt|terraform-validate|helm-lint[\w-]*|gitleaks|security-controls|container-health)")
 EVIDENCE_ARTIFACT = re.compile(r"(ci|delivery)-evidence")
 MAX_ARTIFACT_BYTES = 40 * 1024 * 1024  # the evidence zip holds logs and scan JSON; larger is not read

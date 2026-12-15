@@ -113,6 +113,19 @@ jobs:
           $HELM template nexora /charts/nexora --set image.digest=$DIGEST > .ci-evidence/helm-production.yaml
           $HELM template nexora /charts/nexora -f /charts/nexora/values-staging.yaml --set image.digest=$DIGEST > .ci-evidence/helm-staging.yaml
         fi
+    - name: Kubernetes manifest schemas (kubeconform, strict)
+      run: |-
+        # Platform repository only: standalone generated-app repositories do not carry the script. Same pinned,
+        # sha256-verified binary and schemas as the Cloud Build fallback (scripts/ci/cloud_ci.sh), plus the rendered chart.
+        if [ -f scripts/ci/kubeconform.sh ]; then
+          python scripts/ci/run.py --name ci-tools --timeout 300 -- python scripts/ci/tools.py --env-file .ci-bin/tools.env kubeconform
+          . .ci-bin/tools.env
+          rendered=()
+          for file in .ci-evidence/helm-production.yaml .ci-evidence/helm-staging.yaml; do
+            if [ -f "$file" ]; then rendered+=("$file"); fi
+          done
+          python scripts/ci/run.py --name kubeconform --timeout 300 -- bash scripts/ci/kubeconform.sh "$KUBECONFORM" "${rendered[@]}"
+        fi
     - name: Select immutable image
       id: image
       env:

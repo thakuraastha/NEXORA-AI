@@ -26,12 +26,19 @@ def kyverno(resources):
         for index, path in enumerate(resources):
             text = Path(path).read_text().replace("PLATFORM_IMAGE", PLACEHOLDER).replace("VALIDATION_IMAGE", PLACEHOLDER)
             Path(directory, f"{index}.yaml").write_text(text)
-        # Run as the calling user: the temporary directory is private (0700) to that user on Linux.
-        args = ["docker", "run", "--rm", "--network=none", "--user", f"{os.getuid()}:{os.getgid()}",
-                "-v", f"{POLICIES}:/policy.yaml:ro", "-v", f"{directory}:/res:ro", CLI,
-                "apply", "/policy.yaml"]
+        binary = os.environ.get("NEXORA_KYVERNO_BIN")
+        if binary:
+            # Cloud Build fallback (no Docker daemon): the same version's release binary, fetched and
+            # sha256-verified by scripts/ci/tools.py, applied to the same policies and resources.
+            args, policy, folder = [binary, "apply"], str(POLICIES), directory
+        else:
+            # Run as the calling user: the temporary directory is private (0700) to that user on Linux.
+            args = ["docker", "run", "--rm", "--network=none", "--user", f"{os.getuid()}:{os.getgid()}",
+                    "-v", f"{POLICIES}:/policy.yaml:ro", "-v", f"{directory}:/res:ro", CLI, "apply"]
+            policy, folder = "/policy.yaml", "/res"
+        args.append(policy)
         for index in range(len(resources)):
-            args += ["--resource", f"/res/{index}.yaml"]
+            args += ["--resource", f"{folder}/{index}.yaml"]
         result = subprocess.run(args, capture_output=True, text=True, timeout=180)
     output = result.stdout + result.stderr
     summary = re.search(r"pass: (\d+), fail: (\d+), warn: (\d+), error: (\d+), skip: (\d+)", output)

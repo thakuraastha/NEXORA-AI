@@ -394,7 +394,10 @@ def test_build_runs_the_ci_checks_itself_when_github_could_not():
     assert gate.index("github_gate.py admit") < gate.index("cloud-ci-required") < gate.index("scripts/ci/cloud_ci.sh")
     script = (ROOT / "scripts/ci/cloud_ci.sh").read_text()
     for check in ("--require-hashes -r requirements-ci.lock", "exceptions_check.py", "ast_check.py", "ruff check .",
-                  "pytest -m 'not integration'", "bandit -q -r backend rag scripts", "security-policy.env"):
+                  "pytest -m 'not integration'", "bandit -q -r backend rag scripts", 'bandit -q -r "$APP_ROOT/app"',
+                  "security-policy.env", "scripts/ci/policy_check.py", 'config --skip-version-check',
+                  '--severity "$TRIVY_SEVERITY" --exit-code 1 --ignorefile .trivyignore.yaml',
+                  "scripts/ci/kubeconform.sh", "tools.py --env-file .ci-bin/tools.env kyverno trivy kubeconform"):
         assert check in script, check
     assert script.startswith("#!/usr/bin/env bash") and "set -euo pipefail" in script
     scan = steps["scan-built-images"]["args"][-1]
@@ -433,6 +436,157 @@ def test_ci_runs_the_integration_tests_it_can_and_excludes_only_live_ones():
     ids = [line for line in live.stdout.splitlines() if "::" in line]
     assert len(ids) == 11 and all(i.startswith(("tests/test_artifact_runtime.py::", "tests/test_integration.py::test_real_",
                                                 "tests/test_rag.py::test_real_retrieval")) for i in ids)
+
+
+def run_step_names(text):
+    """Gate names a CI definition records through scripts/ci/run.py (--name ...)."""
+    import re
+
+    return set(re.findall(r'--name "?([\w$-]+)', text))
+
+
+# ci.yml gates that the Cloud Build fallback covers outside cloud_ci.sh: (file, text proving it runs there).
+FALLBACK_ELSEWHERE = {
+    "integration-pytest": ("deploy/gcp/cloudbuild.yaml", '--name integration-pytest'),
+    "trivy-dependencies": ("deploy/gcp/cloudbuild.yaml", "--file-patterns 'pip:requirements[^/]*\\.(txt|lock)'"),
+    "gitleaks": ("deploy/gcp/cloudbuild.yaml", "gitleaks:v8.30.1@sha256:"),
+    "platform-build": ("deploy/gcp/cloudbuild.yaml", "docker build -f kubernetes/platform/Containerfile"),
+    "platform-trivy": ("deploy/gcp/cloudbuild.yaml", "image --format json --output /evidence/cloud-$$name-trivy.json"),
+    "platform-sbom": ("deploy/gcp/cloudbuild.yaml", "convert --format cyclonedx --output /evidence/cloud-$$name-sbom.cdx.json"),
+}
+# ci.yml gates the fallback intentionally does not run, each with the reason. Adding a gate to ci.yml without
+# adding it to cloud_ci.sh (or here, with a reason) fails test_fallback_gates_match_ci_yml.
+NOT_IN_FALLBACK = {
+    "app-pytest": "Generated-app tests are generated code and run only in a network-less container; the trusted-ci "
+                  "step has no Docker daemon and holds the GitHub CI token, so it never executes them",
+    "build-$arch": "Builds the generated-app candidate image for GHCR publication; the build deploys the platform and "
+                   "validation images instead, built and Trivy-scanned in their own steps",
+    "container-health": "Health of the generated-app candidate image above, which the build does not publish",
+    "trivy-$arch": "Image scan of the generated-app candidate image above; the build scans the images it deploys",
+    "sbom-$arch": "SBOM of the generated-app candidate image above; the build keeps SBOMs of the images it deploys",
+    "security-controls": "Negative controls run the scanners as Docker containers; the trusted-ci step has no Docker "
+                         "daemon. The same pinned scanners still gate the build",
+    "helm-lint": "Lints charts/nexora, which only the staging Argo CD application renders; the build deploys "
+                 "kubernetes/ manifests, which kyverno-policies, trivy-config and kubeconform check",
+    "helm-lint-staging": "Same chart as helm-lint, with staging values",
+    "terraform-fmt": "Infrastructure formatting only; Terraform is never applied from CI or Cloud Build, the owner "
+                     "applies an approved saved plan (docs/TERRAFORM_RECOVERY_RUNBOOK.md)",
+    "terraform-validate": "Same as terraform-fmt; validation also needs the Terraform CLI and provider downloads",
+    "terraform-plan": "Needs GitHub OIDC federation to the project, which a Cloud Build fallback cannot present",
+    "published-manifest": "Checks the GHCR publication that the publish job performs; the build pushes to Artifact "
+                          "Registry and deploys only the pushed digests",
+}
+
+
+def test_fallback_gates_match_ci_yml():
+    """The Cloud Build fallback must run every ci.yml gate, or name where else it runs, or say why it does not."""
+    ci = run_step_names((ROOT / ".github/workflows/ci.yml").read_text())
+    cloud = run_step_names((ROOT / "scripts/ci/cloud_ci.sh").read_text())
+    missing = ci - cloud - set(FALLBACK_ELSEWHERE) - set(NOT_IN_FALLBACK)
+    assert not missing, f"ci.yml gates with no Cloud Build fallback and no recorded reason: {sorted(missing)}"
+    assert not cloud - ci, f"Fallback-only gates (add them to ci.yml): {sorted(cloud - ci)}"
+    stale = (set(FALLBACK_ELSEWHERE) | set(NOT_IN_FALLBACK)) - ci
+    assert not stale, f"Allow-list entries for gates ci.yml no longer runs: {sorted(stale)}"
+    assert not cloud & (set(FALLBACK_ELSEWHERE) | set(NOT_IN_FALLBACK)), "a gate cloud_ci.sh runs is also allow-listed"
+    for gate, (path, proof) in FALLBACK_ELSEWHERE.items():
+        assert proof in (ROOT / path).read_text(), f"{gate}: {path} no longer runs it ({proof!r})"
+    assert all(len(reason) >= 40 for reason in NOT_IN_FALLBACK.values())
+    # The security gates themselves are all in the fallback script.
+    assert {"security-exceptions", "ast", "ruff", "pytest", "bandit-platform", "bandit-app", "kyverno-policies",
+            "trivy-config", "kubeconform"} <= cloud
+
+
+def test_fallback_scanners_use_the_versions_ci_yml_pins():
+    """cloud_ci.sh runs release binaries where ci.yml runs containers: same versions, same arguments, pinned sha256."""
+    import re
+
+    from scripts.ci import policy_check, tools
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    script = (ROOT / "scripts/ci/cloud_ci.sh").read_text()
+    for name, (version, url, digest, member) in tools.TOOLS.items():
+        assert re.fullmatch(r"[0-9a-f]{64}", digest) and url.startswith("https://github.com/") and f"v{version}/" in url
+        assert member == name or (name, member) == ("kyverno", "kyverno")
+    assert f"aquasec/trivy:{tools.TOOLS['trivy'][0]}@sha256:" in workflow
+    assert f"kyverno-cli:v{tools.TOOLS['kyverno'][0]}@sha256:" in policy_check.CLI
+    # trivy config: the same severity policy, ignore file and skipped directories as ci.yml.
+    ci_config = re.search(r" config (.*?) /repo\n", workflow).group(1).replace("/repo/", "")
+    cloud_config = re.search(r'"\$TRIVY" config (.*) \.\n', script).group(1)
+    arguments = re.findall(r"--[\w-]+(?: (?!--)\S+)?", ci_config)
+    assert len(arguments) == 9
+    for argument in arguments:
+        assert argument in cloud_config, argument
+    # kubeconform: both definitions call the one shared script with the one pinned binary.
+    assert workflow.count("bash scripts/ci/kubeconform.sh \"$KUBECONFORM\"") == 1
+    assert "tools.py --env-file .ci-bin/tools.env kubeconform" in workflow
+    shared = (ROOT / "scripts/ci/kubeconform.sh").read_text()
+    command = shared[shared.index('exec "$binary"'):]
+    assert "-strict" in command and "-ignore-missing-schemas" not in command and "-skip" not in command
+    assert re.search(r"kubernetes-json-schema/[0-9a-f]{40}/", shared) and re.search(r"CRDs-catalog/[0-9a-f]{40}/", shared)
+    startup = (ROOT / "deploy/gcp/vm_startup.sh").read_text()
+    version = re.search(r"KUBERNETES_VERSION=(\S+)", shared).group(1)
+    assert f"INSTALL_K3S_VERSION=v{version}+k3s" in startup, "schemas must match the K3s version the VM installs"
+    assert ".ci-bin/" in (ROOT / ".gitignore").read_text().splitlines()
+
+
+def test_policy_check_runs_the_verified_kyverno_binary_when_there_is_no_docker(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts.ci import policy_check
+
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(stdout="pass: 7, fail: 0, warn: 0, error: 0, skip: 0", stderr="", returncode=0)
+
+    monkeypatch.setattr(policy_check.subprocess, "run", run)
+    manifest = ROOT / "kubernetes/security/tests/compliant.yaml"
+    monkeypatch.setenv("NEXORA_KYVERNO_BIN", "/workspace/.ci-bin/kyverno-1.19.2/kyverno")
+    assert policy_check.kyverno([manifest])[:3] == (7, 0, 0)
+    args = calls[-1]
+    assert args[:3] == ["/workspace/.ci-bin/kyverno-1.19.2/kyverno", "apply", str(policy_check.POLICIES)]
+    assert args[3] == "--resource" and args[4].endswith("/0.yaml") and "docker" not in args
+    # Without the variable it is still the digest-pinned container, offline, as in ci.yml.
+    monkeypatch.delenv("NEXORA_KYVERNO_BIN")
+    policy_check.kyverno([manifest])
+    assert calls[-1][:4] == ["docker", "run", "--rm", "--network=none"] and policy_check.CLI in calls[-1]
+    assert calls[-1][-3:] == ["/policy.yaml", "--resource", "/res/0.yaml"]
+
+def test_pinned_tool_fetch_fails_closed_on_a_checksum_mismatch(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+
+    from scripts.ci import tools
+
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w:gz") as bundle:
+        data = b"#!/bin/sh\necho kubeconform\n"
+        info = tarfile.TarInfo("kubeconform")
+        info.size = len(data)
+        bundle.addfile(info, io.BytesIO(data))
+    archive = payload.getvalue()
+    url = "https://github.com/example/kubeconform/releases/download/v0.0.1/kubeconform-linux-amd64.tar.gz"
+    downloads = []
+
+    def fetcher(source, target):
+        downloads.append(source)
+        target.write_bytes(archive)
+
+    monkeypatch.setitem(tools.TOOLS, "kubeconform", ("0.0.1", url, hashlib.sha256(archive).hexdigest(), "kubeconform"))
+    binary = tools.fetch("kubeconform", tmp_path, fetcher)
+    assert binary.read_bytes() == data and binary.stat().st_mode & 0o111 and len(downloads) == 1
+    # A cached archive is re-verified and reused; a tampered extracted binary is replaced from it.
+    binary.write_bytes(b"tampered")
+    assert tools.fetch("kubeconform", tmp_path, fetcher).read_bytes() == data and len(downloads) == 1
+    # A tampered cache is downloaded again; a download that does not match the pin is never extracted.
+    (tmp_path / "kubeconform-linux-amd64.tar.gz").write_bytes(b"tampered")
+    binary.unlink()
+    monkeypatch.setitem(tools.TOOLS, "kubeconform", ("0.0.1", url, "0" * 64, "kubeconform"))
+    with pytest.raises(tools.ChecksumMismatch):
+        tools.fetch("kubeconform", tmp_path, fetcher)
+    assert not binary.exists() and not list(tmp_path.glob("*.partial"))
 
 
 def test_ci_runs_generated_app_tests_in_a_locked_down_container():
