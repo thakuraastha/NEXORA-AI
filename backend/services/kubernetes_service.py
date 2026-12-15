@@ -266,6 +266,60 @@ class KubernetesService:
             raise RuntimeError("Application health endpoint did not confirm status=ok")
         return {"path": "/health", "status": "ok"}
 
+    def rollout_snapshot(self, name, event_limit=30):
+        """One bounded observation of a release for rollout_classifier: the Deployment, its ReplicaSets, its
+        pods (status fields only) and the most recent events about them. Reading the Deployment must succeed;
+        ReplicaSets and events are best effort and a failure to read them is listed under "errors"."""
+        from backend.core.security import redact
+
+        deployment = self.raw(name)
+        selector = ",".join(f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items())
+        serialize = self.api_client.sanitize_for_serialization
+        snapshot = {"deployment": deployment, "replica_sets": [], "pods": [], "events": [], "errors": []}
+        try:
+            items = serialize(self.apps.list_namespaced_replica_set(
+                self.namespace, label_selector=selector, limit=50, _request_timeout=10))["items"]
+            snapshot["replica_sets"] = [
+                {"metadata": {"name": rs["metadata"]["name"], "labels": rs["metadata"].get("labels") or {},
+                              "annotations": {k: v for k, v in (rs["metadata"].get("annotations") or {}).items()
+                                              if k == "deployment.kubernetes.io/revision"}},
+                 "status": rs.get("status") or {}}
+                for rs in items
+            ]
+        except Exception as exc:
+            snapshot["errors"].append(f"replicasets unavailable ({type(exc).__name__})")
+        items = serialize(self.core.list_namespaced_pod(
+            self.namespace, label_selector=selector, limit=50, _request_timeout=10))["items"]
+        image = next((c["image"] for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "app"),
+                     None)
+        for pod in items:
+            status = pod.get("status") or {}
+            trimmed = {
+                "metadata": {k: pod["metadata"].get(k) for k in ("name", "labels", "creationTimestamp", "deletionTimestamp")},
+                "spec": {"nodeName": (pod.get("spec") or {}).get("nodeName")},
+                "status": {k: status.get(k) for k in ("phase", "reason", "message", "conditions", "startTime",
+                                                      "containerStatuses", "initContainerStatuses")},
+            }
+            if not snapshot["replica_sets"]:  # fallback candidate marking when ReplicaSets cannot be read
+                trimmed["nexora_candidate"] = not pod["metadata"].get("deletionTimestamp") and image in [
+                    c.get("image") for c in (pod.get("spec") or {}).get("containers") or []]
+            snapshot["pods"].append(trimmed)
+        names = {name} | {p["metadata"]["name"] for p in snapshot["pods"]} | {
+            rs["metadata"]["name"] for rs in snapshot["replica_sets"]}
+        try:
+            events = serialize(self.core.list_namespaced_event(self.namespace, limit=500, _request_timeout=10))["items"]
+            relevant = [e for e in events if (e.get("involvedObject") or {}).get("name") in names]
+            relevant.sort(key=lambda e: str(e.get("lastTimestamp") or e.get("eventTime") or e.get("firstTimestamp") or ""))
+            snapshot["events"] = [
+                {"type": e.get("type"), "reason": e.get("reason"), "message": redact(e.get("message") or "")[:500],
+                 "count": e.get("count"), "involvedObject": {k: (e.get("involvedObject") or {}).get(k) for k in ("kind", "name")},
+                 "firstTimestamp": e.get("firstTimestamp"), "lastTimestamp": e.get("lastTimestamp") or e.get("eventTime")}
+                for e in relevant[-event_limit:]
+            ]
+        except Exception as exc:
+            snapshot["errors"].append(f"events unavailable ({type(exc).__name__})")
+        return snapshot
+
     def failure_details(self, name):
         from backend.core.security import redact
 

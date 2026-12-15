@@ -8,8 +8,9 @@ refresh = st.button("Refresh rollback history")
 record = snapshot("rollback.history", "/api/rollback-history", refresh)
 snapshot_note(record)
 if record["value"]:
-    st.dataframe([{"state": status.label(row.get("status")), **row} for row in record["value"]], width="stretch",
-                 hide_index=True)
+    st.dataframe([{"state": status.label(row.get("status")), **{k: v for k, v in row.items() if k != "failure"},
+                   "failure_message": (row.get("failure") or {}).get("message")} for row in record["value"]],
+                 width="stretch", hide_index=True)
 elif record["value"] == []:
     st.info("No rollback attempts recorded.")
 

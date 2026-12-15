@@ -4,12 +4,20 @@ import time
 from fastapi import HTTPException
 from backend.core.config import settings
 from backend.services.kubernetes_service import healthy
-from backend.models.tables import Deployment, RollbackEvent
+from backend.models.tables import Deployment, OperationReceipt, RollbackEvent
 from backend.core.telemetry import operation, OUTCOMES
 from backend.services.environments import PRODUCTION, environment, running_digest
+from backend.services.rollout_classifier import (
+    HEALTH_CHECK_FAILURE, HEALTHY, INFRASTRUCTURE_FAILURE, MESSAGES, READINESS_PROBE_FAILURE, Classification,
+)
+from backend.services.rollout_verification import deadlines_for, verify_rollout
 
 HEALTHY_TEMPLATE = "nexora.ai/healthy-template"
 HEALTHY_REVISION = "nexora.ai/healthy-revision"
+
+
+def failure_receipt_id(deployment_id):
+    return f"release-failure:{deployment_id}"
 
 
 def contains_expected(actual, expected):
@@ -34,6 +42,72 @@ def wait_healthy(kube, name):
             raise TimeoutError("Kubernetes progress deadline exceeded")
         time.sleep(2)
     raise TimeoutError("Deployment readiness verification timed out")
+
+
+class RolloutRejected(Exception):
+    """The phased verification rejected the release; `outcome` carries its class, evidence and timings."""
+
+    def __init__(self, outcome):
+        super().__init__(outcome.classification.message)
+        self.outcome = outcome
+
+
+def classify_exception(exc):
+    """Class for a failure that did not come from the phased verifier: an observer without pod/event access
+    (wait_healthy fallback), a smoke failure on that path, or a check that runs after acceptance."""
+    text = str(exc)[:200]
+    if isinstance(exc, TimeoutError):
+        return Classification(READINESS_PROBE_FAILURE, MESSAGES[READINESS_PROBE_FAILURE], [
+            f"single rollout deadline expired: {text}",
+            "observer has no pod/event access: the phase that ran out of time is not known"], "readiness")
+    if isinstance(exc, RuntimeError) and ("health endpoint" in text or "smoke endpoint" in text):
+        return Classification(HEALTH_CHECK_FAILURE, MESSAGES[HEALTH_CHECK_FAILURE], [text], "health_check")
+    if isinstance(exc, RuntimeError) and "digest" in text:
+        return Classification(INFRASTRUCTURE_FAILURE, "The pods run an image digest other than the one verified in "
+                              "staging (the registry served a different image for this reference)", [text], "accepted")
+    if isinstance(exc, RuntimeError) and "Unexpected image" in text:
+        return Classification(INFRASTRUCTURE_FAILURE, "Kubernetes runs a pod template other than the one NEXORA "
+                              "applied (a concurrent change to the Deployment)", [text], "accepted")
+    return Classification(INFRASTRUCTURE_FAILURE, MESSAGES[INFRASTRUCTURE_FAILURE],
+                          [f"{type(exc).__name__} while verifying the release"], None)
+
+
+def verify_release(kube, name):
+    """Phased verification when the controller can observe pods and events, else the single-deadline wait.
+    Returns (deployment, outcome); outcome is None on the fallback path."""
+    if not hasattr(kube, "rollout_snapshot"):
+        current = wait_healthy(kube, name)
+        kube.smoke(name)
+        return current, None
+    outcome = verify_rollout(kube, name, deadlines_for(kube), smoke=kube.smoke)
+    if not outcome.accepted:
+        raise RolloutRejected(outcome)
+    return outcome.deployment, outcome
+
+
+def failure_record(exc, deadlines):
+    """The stored and returned description of a rejected release. `cause` keeps the exception name the API
+    returned before failure classes existed (TimeoutError for an expired deadline, RuntimeError otherwise)."""
+    from backend.core.security import redact
+
+    if isinstance(exc, RolloutRejected):
+        outcome = exc.outcome
+        classification = outcome.classification
+        cause = "TimeoutError" if outcome.expired else "RuntimeError"
+        extra = {"expired_deadline": outcome.expired, "timings": outcome.timings, "restarts": outcome.restarts}
+    else:
+        classification = classify_exception(exc)
+        cause = type(exc).__name__
+        extra = {"expired_deadline": None, "timings": {}, "restarts": {}}
+    return {
+        "failure_class": classification.failure_class,
+        "message": classification.message,
+        "evidence": [redact(line) for line in classification.evidence],
+        "phase": classification.phase,
+        "cause": cause,
+        "deadlines": deadlines.as_dict(),
+        **extra,
+    }
 
 
 def record_deployment(db, kube, data, status, project_id=None, image_digest=""):
@@ -133,11 +207,11 @@ def deploy(kube, name, image, db, project_id=None, expected_digest=""):
                 },
             },
         )
+        deadlines = deadlines_for(kube)
         try:
-            current = wait_healthy(kube, name)
+            current, outcome = verify_release(kube, name)
             if not contains_expected(current["spec"]["template"]["spec"]["containers"], template["spec"]["containers"]):
                 raise RuntimeError("Unexpected image during rollout verification")
-            kube.smoke(name)
             digest = running_digest(kube, name, image)
             if expected_digest and digest != expected_digest:
                 raise RuntimeError("Running image digest differs from the digest verified in staging")
@@ -149,8 +223,15 @@ def deploy(kube, name, image, db, project_id=None, expected_digest=""):
                 "image": image,
                 "environment": target.name,
                 "image_digest": digest,
+                "failure_class": HEALTHY,
+                "verification": {
+                    "deadlines": deadlines.as_dict(),
+                    "timings": outcome.timings if outcome else {},
+                    "restarts": outcome.restarts if outcome else {},
+                },
             }
         except Exception as exc:
+            failure = failure_record(exc, deadlines)
             try:
                 failed = kube.raw(name)
             except Exception:
@@ -159,11 +240,16 @@ def deploy(kube, name, image, db, project_id=None, expected_digest=""):
                 failed["metadata"]["annotations"]["deployment.kubernetes.io/revision"] = "unknown"
             diagnostics = kube.failure_details(name) if hasattr(kube, "failure_details") else []
             row = record_deployment(db, kube, failed, "failed", project_id)
+            # The class and its evidence are kept as a receipt of this deployment row (no schema change): the
+            # deployment and rollback history endpoints return it with the row.
+            db.merge(OperationReceipt(id=failure_receipt_id(row.id), result=failure))
+            db.commit()
+            reason = f"New release failed: {failure['failure_class']}: {failure['message']} ({failure['cause']})"
             result = restore(
                 kube,
                 name,
                 db,
-                f"New release failed: {type(exc).__name__}",
+                reason[:500],
                 previous,
                 (failed["metadata"].get("annotations") or {}).get("deployment.kubernetes.io/revision", ""),
                 row.id,
@@ -175,7 +261,9 @@ def deploy(kube, name, image, db, project_id=None, expected_digest=""):
                 "environment": target.name,
                 "image": image,
                 "recovery": result,
-                "cause": type(exc).__name__,
+                "cause": failure["cause"],
+                "failure_class": failure["failure_class"],
+                "failure": failure,
                 "diagnostics": details,
             }
     finally:
