@@ -648,9 +648,75 @@
       ]
     },
     {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Generation queue depth",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (status) (nexora_generation_queue_depth)",
+          "legendFormat": "{{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Runtime validation results (1 h)",
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result, stage) (increase(nexora_runtime_validation_total[1h]))",
+          "legendFormat": "{{result}} at {{stage}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
+    },
+    {
       "type": "row",
       "title": "CI/CD and delivery",
-      "id": 22,
+      "id": 24,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -661,7 +727,7 @@
       "panels": []
     },
     {
-      "id": 23,
+      "id": 25,
       "type": "stat",
       "title": "CI success ratio (last 30 runs)",
       "gridPos": {
@@ -694,7 +760,7 @@
       ]
     },
     {
-      "id": 24,
+      "id": 26,
       "type": "stat",
       "title": "CI mean duration",
       "gridPos": {
@@ -727,7 +793,7 @@
       ]
     },
     {
-      "id": 25,
+      "id": 27,
       "type": "bargauge",
       "title": "CI runs by conclusion",
       "gridPos": {
@@ -760,7 +826,7 @@
       ]
     },
     {
-      "id": 26,
+      "id": 28,
       "type": "table",
       "title": "GitOps sync status",
       "gridPos": {
@@ -797,7 +863,7 @@
     {
       "type": "row",
       "title": "Watchdog and incidents",
-      "id": 27,
+      "id": 29,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -808,7 +874,7 @@
       "panels": []
     },
     {
-      "id": 28,
+      "id": 30,
       "type": "table",
       "title": "Watchdog checks (1 = ok)",
       "gridPos": {
@@ -843,7 +909,7 @@
       ]
     },
     {
-      "id": 29,
+      "id": 31,
       "type": "stat",
       "title": "Seconds since last watchdog cycle",
       "gridPos": {
@@ -876,7 +942,7 @@
       ]
     },
     {
-      "id": 30,
+      "id": 32,
       "type": "table",
       "title": "Heartbeat age",
       "gridPos": {
@@ -911,7 +977,7 @@
       ]
     },
     {
-      "id": 31,
+      "id": 33,
       "type": "stat",
       "title": "Open circuits",
       "gridPos": {
@@ -944,7 +1010,7 @@
       ]
     },
     {
-      "id": 32,
+      "id": 34,
       "type": "bargauge",
       "title": "Firing alerts by severity",
       "gridPos": {
@@ -977,7 +1043,7 @@
       ]
     },
     {
-      "id": 33,
+      "id": 35,
       "type": "table",
       "title": "Recovery attempts (24 h)",
       "gridPos": {
@@ -1012,7 +1078,7 @@
       ]
     },
     {
-      "id": 34,
+      "id": 36,
       "type": "stat",
       "title": "Open / escalated events",
       "gridPos": {
@@ -1056,7 +1122,7 @@
     {
       "type": "row",
       "title": "Recovery performance",
-      "id": 35,
+      "id": 37,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1067,7 +1133,7 @@
       "panels": []
     },
     {
-      "id": 36,
+      "id": 38,
       "type": "stat",
       "title": "MTTD",
       "gridPos": {
@@ -1100,7 +1166,7 @@
       ]
     },
     {
-      "id": 37,
+      "id": 39,
       "type": "stat",
       "title": "MTTR",
       "gridPos": {
@@ -1133,7 +1199,7 @@
       ]
     },
     {
-      "id": 38,
+      "id": 40,
       "type": "stat",
       "title": "Self-healing MTTR (detection to verified heal)",
       "gridPos": {
@@ -1166,7 +1232,7 @@
       ]
     },
     {
-      "id": 39,
+      "id": 41,
       "type": "stat",
       "title": "Self-healing success ratio",
       "gridPos": {
@@ -1199,7 +1265,7 @@
       ]
     },
     {
-      "id": 40,
+      "id": 42,
       "type": "bargauge",
       "title": "Self-healing outcomes",
       "gridPos": {
@@ -1234,7 +1300,7 @@
     {
       "type": "row",
       "title": "Backups and storage",
-      "id": 41,
+      "id": 43,
       "gridPos": {
         "h": 1,
         "w": 24,
@@ -1245,7 +1311,7 @@
       "panels": []
     },
     {
-      "id": 42,
+      "id": 44,
       "type": "stat",
       "title": "Hours since last verified backup",
       "gridPos": {
@@ -1278,7 +1344,7 @@
       ]
     },
     {
-      "id": 43,
+      "id": 45,
       "type": "stat",
       "title": "Last backup size",
       "gridPos": {
@@ -1311,7 +1377,7 @@
       ]
     },
     {
-      "id": 44,
+      "id": 46,
       "type": "stat",
       "title": "Free disk",
       "gridPos": {

@@ -61,6 +61,25 @@ def test_source_auto_review_zip_and_exact_version(client, artifact):
     assert response.headers["X-Content-Hash"] == output["content_hash"]
 
 
+def test_runtime_validation_result_is_counted_on_metrics(client, artifact, monkeypatch):
+    from prometheus_client import REGISTRY
+
+    output, request = artifact
+    pid, version = output["project_id"], output["content_hash"]
+    monkeypatch.setattr(
+        "backend.services.artifact_validation.validate_runtime",
+        lambda files: {"status": "failed", "executor": "kubernetes", "job_name": "validate-x", "job_uid": "u",
+                       "pods": [], "detail": "test double"},
+    )
+    labels = {"result": "failed", "stage": "tests"}
+    before = REGISTRY.get_sample_value("nexora_runtime_validation_total", labels) or 0
+    assert client.post(f"/api/projects/{pid}/approve", json={"content_hash": version}, headers=AUTH).status_code == 200
+    validated = client.post(f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True}, headers=AUTH)
+    assert validated.json()["status"] == "failed"
+    assert REGISTRY.get_sample_value("nexora_runtime_validation_total", labels) == before + 1
+    assert 'nexora_runtime_validation_total{result="failed",stage="tests"}' in client.get("/metrics").text
+
+
 def test_runtime_and_publication_require_exact_human_approval(client, artifact, monkeypatch):
     output, request = artifact
     pid, version = output["project_id"], output["content_hash"]

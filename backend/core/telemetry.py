@@ -9,7 +9,7 @@ import time
 import uuid
 import threading
 from contextlib import contextmanager
-from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
+from prometheus_client import REGISTRY, Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
 from fastapi import Response
 
 _trace_cleanup_lock = threading.Lock()
@@ -49,6 +49,67 @@ MODEL_TIME = Histogram(
     buckets=(1, 5, 15, 30, 60, 120, 180, 300),
 )
 OUTCOMES = Counter("nexora_operation_results_total", "Operation results", ["operation", "outcome"])
+RUNTIME_VALIDATIONS = Counter(
+    "nexora_runtime_validation_total", "Isolated runtime validation results of generated projects", ["result", "stage"]
+)
+RUNTIME_RESULTS = ("passed", "failed", "unavailable")
+
+
+def runtime_validation_stage(result):
+    """How far an isolated validation got, read from the evidence fields artifact_validation adds as it goes:
+    config (no pinned validator image; nothing ran), submit (no Job created: capacity limit or cluster API
+    error), run (the Job started but gave no verdict: deadline or API error), tests (verdict from the tests
+    and HTTP checks)."""
+    if "job_name" not in result:
+        return "config"
+    if "job_uid" not in result:
+        return "submit"
+    return "tests" if "pods" in result else "run"
+
+
+def record_runtime_validation(result):
+    """Count one runtime validation result with bounded labels (unknown statuses become "other")."""
+    status = result.get("status")
+    RUNTIME_VALIDATIONS.labels(status if status in RUNTIME_RESULTS else "other", runtime_validation_stage(result)).inc()
+
+
+class GenerationQueueCollector:
+    """nexora_generation_queue_depth{status="queued"|"running"}, read from the job table at scrape time, so
+    every replica reports the same global value (aggregate with max, not sum). If the database cannot be
+    read no sample is exported, and the absence is visible rather than a misleading zero."""
+
+    def __init__(self, sessions=None):
+        self.sessions = sessions
+
+    def describe(self):
+        return []
+
+    def collect(self):
+        from prometheus_client.core import GaugeMetricFamily
+
+        try:
+            from backend.services.job_service import QUEUE_LIMIT, queue_depth
+
+            if self.sessions is None:
+                from backend.core.database import SessionLocal as sessions
+            else:
+                sessions = self.sessions
+            with sessions() as db:
+                depth = queue_depth(db)
+        except Exception:
+            log.debug("Generation queue depth unavailable")
+            return
+        family = GaugeMetricFamily(
+            "nexora_generation_queue_depth",
+            f"Generation jobs queued or running (a workspace at {QUEUE_LIMIT} gets 429)",
+            labels=["status"],
+        )
+        for status, count in depth.items():
+            family.add_metric([status], count)
+        yield family
+
+
+_queue_collector = None
 
 
 def record_span(name, outcome, duration):
@@ -255,6 +316,11 @@ def instrument(app):
                 scope.reset(scope_token)
             if principal_token is not None:
                 current.reset(principal_token)
+
+    global _queue_collector
+    if _queue_collector is None:
+        _queue_collector = GenerationQueueCollector()
+        REGISTRY.register(_queue_collector)
 
     @app.get("/metrics", include_in_schema=False)
     def metrics():

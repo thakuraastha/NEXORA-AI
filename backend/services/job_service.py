@@ -5,7 +5,7 @@ import fcntl
 import logging
 import uuid
 from backend.core.telemetry import request_id
-from sqlalchemy import select
+from sqlalchemy import func, select
 from fastapi import HTTPException
 from backend.core.database import SessionLocal
 from backend.core.config import ROOT
@@ -173,8 +173,25 @@ def start_worker():
     threading.Thread(target=supervised_work, daemon=True, name="nexora-generation").start()
 
 
+# A workspace may hold this many queued or running generation jobs; the next request is answered 429.
+QUEUE_LIMIT = 5
+QUEUE_STATUSES = ("queued", "running")
+
+
+def queue_depth(db):
+    """Queued and running generation jobs across every workspace (one worker serves them all)."""
+    rows = db.execute(
+        select(GenerationJob.status, func.count())
+        .where(GenerationJob.status.in_(QUEUE_STATUSES))
+        .group_by(GenerationJob.status)
+        .execution_options(all_workspaces=True)
+    )
+    counts = dict(rows.all())
+    return {status: counts.get(status, 0) for status in QUEUE_STATUSES}
+
+
 def submit(body, db):
-    if len(list(db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["queued", "running"]))))) >= 5:
+    if len(list(db.scalars(select(GenerationJob).where(GenerationJob.status.in_(QUEUE_STATUSES))))) >= QUEUE_LIMIT:
         raise HTTPException(429, "Generation queue is full; try again later")
     job = GenerationJob(
         id=uuid.uuid4().hex,

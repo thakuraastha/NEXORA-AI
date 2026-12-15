@@ -314,9 +314,11 @@ def validate(project_id: int, body: VersionApproval, db: Session = Depends(get_d
         or content_hash(project.files) != body.content_hash
     ):
         raise HTTPException(409, "Review and approve this exact source before isolated execution")
+    from backend.core.telemetry import record_runtime_validation
     from backend.services.artifact_validation import validate_runtime
 
     result = validate_runtime(dict(project.files))
+    record_runtime_validation(result)
     db.add(
         ArtifactCheck(
             id=uuid.uuid4().hex, project_id=project_id, content_hash=body.content_hash, kind="runtime", result=result
