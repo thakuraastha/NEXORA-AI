@@ -130,8 +130,16 @@ def test_production_digest_mismatch_is_recovered(client, ready):
 
 
 def release_env(client, monkeypatch):
-    """A reviewed project whose runtime, image and preflight gates pass; records cluster calls."""
+    """A reviewed, operator-approved project whose runtime, image and preflight gates pass; records cluster calls."""
+    from backend.core.security import content_hash
+    from backend.models.tables import Project
+
     project = client.post("/api/projects", json={"project_name": "staged-app"}, headers=AUTH).json()
+    db = session()
+    db.get(Project, project["id"]).files = {"app/main.py": "VALUE = 1\n"}
+    db.commit()
+    assert client.post(f"/api/projects/{project['id']}/approve", json={"content_hash": content_hash(
+        {"app/main.py": "VALUE = 1\n"})}, headers=AUTH).status_code == 200
     calls = []
 
     class GitHub:
@@ -147,7 +155,7 @@ def release_env(client, monkeypatch):
 
     def fake_deploy(kube, name, image, db, project_id, expected_digest):
         calls.append(("deploy", expected_digest))
-        return {"status": "healthy", "image": image}
+        return {"status": "healthy", "image": image, "image_digest": DIGEST}
 
     monkeypatch.setattr("backend.api.deployments.deploy", fake_deploy)
     return project["id"], calls
@@ -169,6 +177,9 @@ def test_release_api_refuses_production_before_staging(client, monkeypatch):
 
 def test_release_api_promotes_with_staging_pass(client, monkeypatch):
     project_id, calls = release_env(client, monkeypatch)
+    # The staging release binds the approval to the digest it resolved (the fake deploy records no row).
+    assert client.post("/api/deployments/nexora-app/release",
+                       json={"image": IMAGE, "project_id": project_id, "environment": "staging"}, headers=AUTH).status_code == 200
     db = session()
     db.add(Deployment(namespace="nexora-staging", environment="staging", deployment_name="nexora-app",
                       image_reference=IMAGE, image_digest=DIGEST, status="healthy"))
@@ -176,7 +187,8 @@ def test_release_api_promotes_with_staging_pass(client, monkeypatch):
     result = client.post("/api/deployments/nexora-app/release",
                          json={"image": IMAGE, "project_id": project_id, "environment": "production"}, headers=AUTH)
     assert result.status_code == 200
-    assert calls == [("kube", "production"), ("deploy", DIGEST)]
+    assert calls == [("kube", "staging"), ("deploy", ""), ("kube", "production"), ("deploy", DIGEST)]
+    assert result.json()["image"] == "ghcr.io/test/repo@" + DIGEST, "production runs the digest approved in staging"
 
 
 def docs(path):

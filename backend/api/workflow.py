@@ -280,6 +280,9 @@ def review(project_id: int, db: Session = Depends(get_db)):
         db.add(static)
         db.commit()
         checks.insert(0, static)
+    from backend.services import approvals
+
+    approval = approvals.source_view(db, project)
     return {
         "project": {
             "id": project.id,
@@ -287,7 +290,8 @@ def review(project_id: int, db: Session = Depends(get_db)):
             "prompt": project.prompt,
             "files": project.files,
             "content_hash": version,
-            "approved": project.approved_hash == version,
+            "approved": approval is not None,
+            "approval": approval,
             "pull_request": project.repository_url,
         },
         "checks": [
@@ -307,13 +311,12 @@ class VersionApproval(BaseModel):
 
 @router.post("/api/projects/{project_id}/validate", dependencies=[Depends(admin)])
 def validate(project_id: int, body: VersionApproval, db: Session = Depends(get_db)):
+    from backend.services import approvals
+
     project = fetch(db, project_id)
-    if (
-        not body.approved
-        or project.approved_hash != body.content_hash
-        or content_hash(project.files) != body.content_hash
-    ):
+    if not body.approved or content_hash(project.files) != body.content_hash:
         raise HTTPException(409, "Review and approve this exact source before isolated execution")
+    approvals.require_source_approval(db, project, body.content_hash)
     from backend.services.artifact_validation import validate_runtime
 
     result = validate_runtime(dict(project.files))

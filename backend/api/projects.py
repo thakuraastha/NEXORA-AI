@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select, update, delete
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
-from backend.core.security import admin, content_hash
+from backend.core.security import admin, content_hash, operator_required
 from backend.models.tables import Project, CodeReview, PipelineRun, Deployment, Diagnosis
 from backend.schemas.requests import ProjectCreate, ProjectUpdate, ApproveRequest
 
@@ -41,8 +41,8 @@ def detail(project_id: int, db: Session = Depends(get_db)):
     return serialize(fetch(db, project_id))
 
 
-@router.post("/{project_id}/approve", dependencies=[Depends(admin)])
-def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)):
+@router.post("/{project_id}/approve", dependencies=[Depends(operator_required)])
+def approve(project_id: int, body: ApproveRequest, request: Request, db: Session = Depends(get_db)):
     p = fetch(db, project_id)
     if not p.files or body.content_hash != content_hash(p.files):
         raise HTTPException(409, "Content changed or no generated files; review again")
@@ -65,9 +65,15 @@ def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)
             "Current source must pass static syntax and security checks before approval"
             + (": " + "; ".join(errors[:5]) if errors else ""),
         )
+    from backend.services import approvals
+
+    # The append-only record is what release decisions read; approved_hash stays for older readers.
+    approval = approvals.record(db, subject_type=approvals.SOURCE, subject_id=p.id, content_hash=body.content_hash,
+                                approver=request.state.actor, role=request.state.role, workspace_id=p.workspace_id,
+                                reason="source reviewed: syntax, ruff and bandit checks passed")
     p.approved_hash = body.content_hash
     db.commit()
-    return {"approved": True, "content_hash": p.approved_hash}
+    return {"approved": True, "content_hash": p.approved_hash, "approval": approvals.view(approval)}
 
 
 @router.patch("/{project_id}", dependencies=[Depends(admin)])
@@ -109,13 +115,17 @@ def journey(project_id: int, db: Session = Depends(get_db)):
     from sqlalchemy import select
     import re
 
+    from backend.services import approvals
+
     project = fetch(db, project_id)
-    exact = bool(project.files) and project.approved_hash == content_hash(project.files)
+    approval = approvals.source_view(db, project)
+    exact = approval is not None
     result = {
         "project_id": project_id,
         "name": project.name,
         "generation": "saved" if project.files else "not generated",
         "review": "approved exact source" if exact else "review required",
+        "approval": approval,
         "pull_request": project.repository_url or None,
         # Say what unlocks each stage instead of an opaque "not linked".
         "ci": NOT_PUBLISHED_CI,
@@ -230,9 +240,17 @@ def journey(project_id: int, db: Session = Depends(get_db)):
                 for container in current["spec"]["template"]["spec"]["containers"]
                 if container["name"] == "app"
             ]
+            from backend.models.tables import ApprovalRecord
+
+            # Releases are pinned to the approved digest (repo@sha256:…), which is the same merged image.
+            allowed = {result["image"]} | {
+                approvals.pinned(result["image"], digest)
+                for digest in db.scalars(select(ApprovalRecord.image_digest).where(
+                    ApprovalRecord.source_revision == sha, ApprovalRecord.image_digest.is_not(None)))
+            }
             result["monitoring"] = (
                 "running exact merged image"
-                if images == [result["image"]] and healthy(current)
+                if len(images) == 1 and images[0] in allowed and healthy(current)
                 else "merged image is not currently healthy on the cluster"
             )
         except Exception:

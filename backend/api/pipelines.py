@@ -109,8 +109,11 @@ def publish(project_id: int, body: PublishRequest, db: Session = Depends(get_db)
     from backend.api.workflow import require_runtime
 
     require_runtime(db, project)
+    from backend.services import approvals
     from backend.services.github_connections import project_service
 
+    # Publication needs a recorded approval of exactly this content hash (not only the legacy column).
+    approvals.require_source_approval(db, project, body.content_hash)
     result = project_service(db, project_id).publish(project, body)
     project.repository_url = result["pull_request_url"]
     db.commit()
@@ -160,5 +163,8 @@ def deliveries(db: Session = Depends(get_db)):
         if receipt and receipt.result.get("recovery", {}).get("status") == "recovered":
             item["stage"] = "failed → recovered"
         item["ci_stage"] = "CI passed"
+        from backend.services import approvals
+
+        item["approval"] = approvals.view(approvals.latest(db, approvals.DELIVERY, item["delivery_id"]))
         result.append(item)
     return result
