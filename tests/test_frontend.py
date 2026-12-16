@@ -100,7 +100,9 @@ class UIBackend:
                 self.failures[path], json={"detail": "External integration unavailable"}, request=request
             )
         if method == "POST" and path == "/api/generation-jobs":
-            result = self.client.post("/api/generate", json=kwargs["json"], headers=headers)
+            from tests.generation_helpers import generate
+
+            result = generate(self.client, kwargs["json"], headers)
             if result.status_code != 201:
                 return httpx.Response(result.status_code, json=result.json(), request=request)
             self.job_result = result.json()
@@ -175,7 +177,9 @@ def ui(client, monkeypatch):
         with contextmanager(app.dependency_overrides[get_db])() as db:
             p = db.get(Project, result.json()["id"])
             p.files = {
-                "app/main.py": 'def greet():\n    """Greet the caller."""\n    return "Hello"\n',
+                # A minimal app that passes every generation gate, so findings do not block approval here.
+                "app/main.py": (ROOT / "templates/fastapi-hello/app/main.py").read_text(),
+                "app/greeting.py": 'def greet():\n    """Greet the caller."""\n    return "Hello"\n',
                 "requirements.txt": "fastapi==0.162.0\n",
                 "README.md": name,
             }
@@ -507,7 +511,8 @@ def test_unavailable_analyzer_cannot_enable_approval(ui, monkeypatch):
     view = page("3_AST_Review.py")
     field(view, "Workspace token").input("test-secret").run()
     next(item for item in view.checkbox if item.label.startswith("I reviewed this exact")).check().run()
-    button(view, "Approve reviewed source").click().run()
+    # A tool that did not run is an error finding: approval is disabled before anyone can click it.
+    assert button(view, "Approve reviewed source").disabled
     assert view.error
     assert button(view, "Publish approved code to GitHub").disabled
 
@@ -690,7 +695,12 @@ def test_generator_without_models_preserves_saved_source(ui):
 def test_starter_ideas_update_prompt_and_template(ui):
     view = page("2_AI_Generator.py")
     button(view, "Study notes").click().run()
-    assert next(item for item in view.selectbox if item.label == "Template").value == "fastapi-notes"
+    template = next(item for item in view.selectbox if item.label == "Template")
+    assert template.value == "fastapi-notes"
+    # The page offers exactly the profiles /api/generation-capabilities advertises.
+    from backend.services.generator_service import PROFILES
+
+    assert list(template.options) == [item["name"] for item in PROFILES]
     assert "study notes" in view.text_area[0].value
     assert not any(method == "POST" for method, _, _ in ui.calls)
     clean(view)

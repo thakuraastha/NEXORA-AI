@@ -569,10 +569,10 @@ def test_looping_model_is_reported_as_a_model_outcome_not_an_outage(client, monk
     from backend.core.config import settings
 
     monkeypatch.setattr(settings(), "generation_mode", "template")
-    response = client.post(
-        "/api/generate",
-        json={"project_name": "loop-demo", "prompt": "A task API with create and list", "template": "fastapi-tasks"},
-        headers={"Authorization": "Bearer test-secret"},
+    from tests.generation_helpers import generate
+
+    response = generate(
+        client, {"project_name": "loop-demo", "prompt": "A task API with create and list", "template": "fastapi-tasks"}
     )
     assert response.status_code == 422 and "stuck repeating" in response.json()["detail"]
 

@@ -263,7 +263,7 @@ Expected output is the requirement itself.
 
 | ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
 |---|---|---|---|---|---|
-| SD-1 | AI writes functional app code | IMPLEMENTED BUT UNVERIFIED (this audit) | `backend/services/generator_service.py`, `POST /api/generate` | `test_generator.py`, `test_workflow.py` | Earlier sessions generated apps and ran them; not re-run in this audit |
+| SD-1 | AI writes functional app code | IMPLEMENTED BUT UNVERIFIED (this audit) | `backend/services/generator_service.py`, `POST /api/generation-jobs` (the synchronous `POST /api/generate` is retired: 410) | `test_generator.py`, `test_workflow.py` | Earlier sessions generated apps and ran them; not re-run in this audit |
 | SD-2 | Validate generated code before accepting | IMPLEMENTED BUT UNVERIFIED | `api/projects.py:44-60` (AST, Ruff, Bandit), `artifact_validation.py` (isolated K8s Job: pytest, HTTP, examples) | `test_ast.py`, `test_workflow.py` | Integration-marked runtime tests are never run in CI |
 | SD-3 | Updates and feature modifications | PARTIALLY IMPLEMENTED | `diagnostics.py:73-93`, `repositories.py:411-456` | `test_repository_developer_flow.py` | No "add a feature to an existing project"; repo suggestions only get `compile()` |
 | SD-4 | Version-controlled source | IMPLEMENTED BUT UNVERIFIED | `github_service.py:148-209` (branch, commit, PR on the exact approved hash) | `test_github.py` | — |

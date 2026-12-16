@@ -51,7 +51,7 @@ MAPPING = {
     "escalated": "blocked", "rejected": "blocked", "superseded": "blocked", "inactive": "blocked",
     "cancelled": "blocked", "action_required": "blocked", "stale": "blocked",
     "paused": "blocked", "paused to save resources": "blocked", "suspended": "blocked",
-    "review_required": "blocked", "not configured": "blocked",
+    "review_required": "blocked", "review_blocked": "blocked", "not configured": "blocked",
     "fix passed isolated validation, not yet deployed": "blocked",
     # degraded: partly working, unverified, or an active fault signal
     "degraded": "degraded", "unverified": "degraded", "not_verified": "degraded", "not_ready": "degraded",
@@ -85,6 +85,8 @@ HINTS = {
     "paused to save resources": "Paused deliberately to save resources; start it from Workspace tools when needed.",
     "not configured": "Not configured in this backend; configure the integration to retrieve live state.",
     "review_required": "Review the generated change before it can be published.",
+    "review_blocked": "The generated source has error findings that block approval; open its review to see them, "
+                      "then fix the source or regenerate.",
     "validation_failed": "The proposed fix failed isolated validation; review the diagnosis and evidence.",
     "redeploy_failed": "Post-deploy verification failed; check whether the template was reverted, then diagnose.",
     "deployment_failed": "Rollout did not become healthy; inspect events and logs, or use Recovery to roll back.",

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import update
 from backend.core.database import get_db
@@ -25,10 +25,8 @@ def generation(body: GenerateRequest, db, job_id=None):
             from backend.services.model_service import validate_model
 
             validate_model(body.model)
-        scope = approved_scope(body, db)
-        options = {"model_name": body.model}
-        if scope:
-            options.update(scope=scope, strategy=body.strategy)
+        scope = approved_scope(body, db, consumed=True)
+        options = {"model_name": body.model, "scope": scope, "strategy": body.strategy}
         result = generate(body.prompt, body.template, **options)
     except HTTPException:
         raise
@@ -59,6 +57,7 @@ def generation(body: GenerateRequest, db, job_id=None):
     db.add(p)
     db.flush()
     from backend.models.tables import ArtifactCheck
+    from backend.services import generation_findings
     import uuid
 
     db.add(
@@ -70,14 +69,22 @@ def generation(body: GenerateRequest, db, job_id=None):
             result={key: result.get(key) for key in ["scope", "timing", "model_used", "generation_mode"]},
         )
     )
-    output = {"project_id": p.id, **result, "file_list": list(p.files), "content_hash": content_hash(p.files)}
+    # Every finding of the final attempt is kept with the exact source it describes; approval reads them.
+    findings = result.get("findings")
+    if findings is None:
+        findings = generation_findings.collect(dict(p.files), scope)
+    generation_findings.record(db, p, findings, "generation")
+    blocking = generation_findings.errors(findings)
+    output = {"project_id": p.id, **result, "findings": findings, "review_blocked": bool(blocking),
+              "file_list": list(p.files), "content_hash": content_hash(p.files)}
     if job_id:
         from backend.models.tables import now
 
         job = db.get(GenerationJob, job_id)
-        job.status = "completed"
+        # A saved project whose final attempt still has error findings is not "ready": say what blocks it.
+        job.status = "review_blocked" if blocking else "completed"
         job.result_json = output
-        job.message = "Ready for review"
+        job.message = ("Review blocked: " + generation_findings.summary(findings)) if blocking else "Ready for review"
         job.updated_at = now()
     db.commit()
     # Project review immediately includes a durable static scan of this saved version.
@@ -92,17 +99,29 @@ def generation(body: GenerateRequest, db, job_id=None):
     return output
 
 
-@router.post("/api/generate", status_code=201, deprecated=True)
-def legacy_generation(body: GenerateRequest, db: Session = Depends(get_db)):
-    return generation(body, db)
+@router.post("/api/generate", status_code=410, deprecated=True)
+def legacy_generation():
+    """Retired: synchronous generation bypassed the durable job, its cancellation and the single-use plan."""
+    raise HTTPException(
+        410,
+        "POST /api/generate is retired. Create and approve a scope plan (POST /api/generation-plans, "
+        "/api/generation-plans/manual), submit it with POST /api/generation-jobs and poll "
+        "GET /api/generation-jobs/{job_id}.",
+    )
 
 
 @router.post("/api/generation-jobs", status_code=202)
-def create_job(body: GenerateRequest, db: Session = Depends(get_db)):
+def create_job(body: GenerateRequest, request: Request, db: Session = Depends(get_db)):
     from backend.services.job_service import submit
-    from backend.api.workflow import approved_scope
+    from backend.api.workflow import approved_scope, consume_plan
 
     approved_scope(body, db)
+    if body.model is not None:
+        from backend.services.model_service import validate_model
+
+        validate_model(body.model)  # an unknown or unreachable model is refused before a job is queued
+    # Single use: the plan is consumed in the same transaction that queues the job.
+    consume_plan(db, body, request)
     return submit(body, db)
 
 
@@ -163,21 +182,14 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)):
 
 @router.get("/api/generation-capabilities")
 def capabilities():
+    from backend.services.generator_service import PROFILES
+
     return {
-        "profiles": [
-            {
-                "id": "fastapi-web",
-                "name": "Browser application",
-                "stack": "HTML, CSS, JavaScript and Python FastAPI",
-                "validation": "Python static checks, JavaScript syntax, isolated tests, HTTP startup, connected local assets and approved HTTP examples",
-            },
-            {
-                "id": "fastapi-hello",
-                "name": "Custom Python API",
-                "stack": "FastAPI, Pydantic and Python standard library",
-                "validation": "Python static checks, isolated tests and approved HTTP examples",
-            },
-        ],
+        "profiles": PROFILES,
+        "strategies": {
+            "starter": "the profile's trusted starter, unchanged (no model call)",
+            "custom": "the local model rewrites the starter against an approved scope",
+        },
         "domain_scope": "Prompts can describe different application domains; generated behavior remains subject to scope review and independent validation.",
         "unavailable_profiles": [
             "Native iOS/Android",

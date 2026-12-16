@@ -192,9 +192,10 @@ def test_unrepaired_placeholder_blocks_approval_with_file_line_and_reason(client
 
     monkeypatch.setattr(settings(), "generation_mode", "template")
     auth = {"Authorization": "Bearer test-secret"}
-    generated = client.post(
-        "/api/generate", json={"project_name": "stub-api", "prompt": "Create a task API", "template": "fastapi-tasks"}, headers=auth
-    ).json()
+    from tests.generation_helpers import generate
+
+    generated = generate(client, {"project_name": "stub-api", "prompt": "Create a task API", "template": "fastapi-tasks"},
+                         auth).json()
     session = next(app.dependency_overrides[get_db]())
     project = session.get(Project, generated["project_id"])
     main = project.files["app/main.py"].replace(

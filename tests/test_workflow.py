@@ -11,6 +11,7 @@ from backend.core.config import settings
 from backend.models.tables import Project
 from backend.services.project_context import retrieve_source, starter_files
 from tests.staged_model import staged
+from tests.generation_helpers import generate
 
 AUTH = {"Authorization": "Bearer test-secret"}
 
@@ -32,16 +33,19 @@ def artifact(client, monkeypatch):
     plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"}).json()
     assert plan["proposed_additions"] == []
     request.update(plan_id=plan["plan_id"], scope_approved=True)
-    response = client.post("/api/generate", json=request, headers={"Authorization": "Bearer test-secret"})
+    response = generate(client, request)
     assert response.status_code == 201, response.text
     return response.json(), request
 
 
 def test_plan_requires_explicit_unchanged_approval(client, artifact):
     output, request = artifact
-    assert client.post("/api/generate", json={**request, "scope_approved": False}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
-    assert client.post("/api/generate", json={**request, "prompt": "Changed app requirement"}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
-    assert client.post("/api/generate", json={**request, "approved_additions": ["surprise-auth"]}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
+    jobs = "/api/generation-jobs"
+    assert client.post(jobs, json={**request, "prompt": "Changed app requirement"}, headers=AUTH).status_code == 409
+    assert client.post(jobs, json={**request, "approved_additions": ["surprise-auth"]}, headers=AUTH).status_code == 409
+    # The plan was consumed by the job that generated the artifact: reusing it is refused.
+    reused = client.post(jobs, json=request, headers=AUTH)
+    assert reused.status_code == 409 and "single-use" in reused.json()["detail"]
     assert client.post("/api/generation-jobs", json={**request, "scope_approved": False}, headers={"Authorization": "Bearer test-secret"}).status_code == 409
     assert output["scope"]["features"][0]["id"] == "requirement-1"
 

@@ -1,3 +1,6 @@
+from tests.generation_helpers import generate
+
+
 def test_projects(client):
     assert client.get("/health").json()["status"] == "ok"
     result = client.post("/api/projects", json={"project_name": "task-manager"}, headers={"Authorization": "Bearer test-secret"})
@@ -18,10 +21,7 @@ def test_generate_approve_hash_and_errors(client, monkeypatch):
     from backend.core.config import settings
 
     monkeypatch.setattr(settings(), "generation_mode", "template")
-    result = client.post(
-        "/api/generate",
-        json={"project_name": "generated-api", "prompt": "Create a task API", "template": "fastapi-tasks"},
-     headers={"Authorization": "Bearer test-secret"})
+    result = generate(client, {"project_name": "generated-api", "prompt": "Create a task API", "template": "fastapi-tasks"})
     assert result.status_code == 201
     generated = result.json()
     assert generated["generation_mode"] == "template"
@@ -36,8 +36,10 @@ def test_generate_approve_hash_and_errors(client, monkeypatch):
     assert client.get("/api/pipelines").status_code == 503
     assert (
         client.post(
-            "/api/generate", json={"project_name": "new-app", "prompt": "Create an API", "template": "unknown"}
-        , headers={"Authorization": "Bearer test-secret"}).status_code
+            "/api/generation-plans",
+            json={"project_name": "new-app", "prompt": "Create an API", "template": "unknown", "strategy": "starter"},
+            headers={"Authorization": "Bearer test-secret"},
+        ).status_code
         == 422
     )
 
@@ -46,9 +48,7 @@ def test_fix_approval_stages_and_clears_review(client, monkeypatch):
     from backend.core.config import settings
 
     monkeypatch.setattr(settings(), "generation_mode", "template")
-    generated = client.post(
-        "/api/generate", json={"project_name": "fix-project", "prompt": "Create a hello API"}
-    , headers={"Authorization": "Bearer test-secret"}).json()
+    generated = generate(client, {"project_name": "fix-project", "prompt": "Create a hello API"}).json()
     pid = generated["project_id"]
     path = "README.md"
     before = generated["files"][path]
