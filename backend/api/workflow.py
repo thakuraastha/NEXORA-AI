@@ -194,15 +194,17 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
     return {"plan_id": row.id, **row.plan}
 
 
-def approved_scope(body, db):
-    if not body.plan_id:
-        from backend.core.config import settings
+def approved_scope(body, db, consumed=False):
+    """The approved scope of a generation request. Every generation needs one, in every GENERATION_MODE: a
+    starter plan, a model plan or a developer-authored (manual) plan, explicitly approved and unchanged.
 
-        if settings().generation_mode == "llm":
-            raise HTTPException(409, "Review and explicitly approve an app scope before model generation")
-        if body.approved_additions or body.strategy == "starter":
-            raise HTTPException(409, "Review and approve a scope plan first")
-        return None
+    consumed=True (the job worker) additionally requires that a job already consumed the plan."""
+    if not body.plan_id:
+        raise HTTPException(
+            409,
+            "Review and explicitly approve an app scope before generation: create a plan with "
+            "POST /api/generation-plans (strategy starter needs no model) or /api/generation-plans/manual",
+        )
     row = db.get(GenerationPlan, body.plan_id)
     if not row or any(
         row.request_json.get(key) != body.model_dump().get(key)
@@ -214,6 +216,11 @@ def approved_scope(body, db):
     allowed = {item["id"] for item in row.plan["proposed_additions"]}
     if not set(body.approved_additions) <= allowed:
         raise HTTPException(409, "Unknown optional addition")
+    if consumed:
+        from backend.services import approvals
+
+        if approvals.latest(db, approvals.PLAN, row.id) is None:
+            raise HTTPException(409, "This scope plan was not submitted through a generation job")
     features = row.plan["requirements"] + [
         item for item in row.plan["proposed_additions"] if item["id"] in body.approved_additions
     ]
@@ -225,6 +232,32 @@ def approved_scope(body, db):
         "approved_additions": body.approved_additions,
         "acceptance_checks": row.plan.get("acceptance_checks", []),
     }
+
+
+def plan_hash(row, approved_additions):
+    import hashlib
+
+    data = json.dumps({"plan": row.plan, "request": row.request_json, "additions": sorted(approved_additions)},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def consume_plan(db, body, request):
+    """Record the developer's scope approval as a single-use ApprovalRecord (flushed, not committed).
+
+    The unique use key makes this atomic: a second job for the same plan, even a concurrent one, gets 409."""
+    from backend.services import approvals
+
+    row = db.get(GenerationPlan, body.plan_id)
+    try:
+        return approvals.record(db, subject_type=approvals.PLAN, subject_id=row.id,
+                                content_hash=plan_hash(row, body.approved_additions),
+                                approver=getattr(request.state, "actor", None), role=getattr(request.state, "role", None),
+                                use_key=f"{approvals.PLAN}:{row.id}", workspace_id=row.workspace_id,
+                                reason="scope approved and consumed by one generation job")
+    except approvals.AlreadyApproved as exc:
+        raise HTTPException(409, "This scope plan was already used by a generation job; plans are single-use. "
+                                 "Review and approve a new plan to generate again") from exc
 
 
 @router.get("/api/projects/{project_id}/bundle")
@@ -280,8 +313,10 @@ def review(project_id: int, db: Session = Depends(get_db)):
         db.add(static)
         db.commit()
         checks.insert(0, static)
-    from backend.services import approvals
+    from backend.services import approvals, generation_findings
 
+    findings = generation_findings.current(db, project, reports=static.result["reports"])
+    db.commit()
     approval = approvals.source_view(db, project)
     return {
         "project": {
@@ -293,7 +328,10 @@ def review(project_id: int, db: Session = Depends(get_db)):
             "approved": approval is not None,
             "approval": approval,
             "pull_request": project.repository_url,
+            # Error findings for this hash make the approval endpoint refuse (409).
+            "approval_blocked": findings.result["blocking"] > 0,
         },
+        "findings": generation_findings.view(findings),
         "checks": [
             {"id": row.id, "kind": row.kind, "result": row.result, "created_at": row.created_at} for row in checks
         ],

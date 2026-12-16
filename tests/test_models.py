@@ -5,6 +5,7 @@ import pytest
 from backend.core.config import settings, ROOT
 from backend.services import model_service
 from tests.staged_model import staged
+from tests.generation_helpers import generate
 
 
 def response(payload, code=200):
@@ -47,10 +48,8 @@ def test_unknown_or_unavailable_model_cannot_generate(client, monkeypatch, name,
         "installed_models",
         lambda: {"connected": connected, "models": [{"name": "coder:latest"}], "message": "Start Ollama"},
     )
-    result = client.post(
-        "/api/generate",
-        json={"project_name": "model-test", "prompt": "Create a task API", "template": "fastapi-tasks", "model": name},
-     headers={"Authorization": "Bearer test-secret"})
+    result = generate(client, {"project_name": "model-test", "prompt": "Create a task API", "template": "fastapi-tasks",
+                               "model": name})
     assert result.status_code == status
     assert client.get("/api/projects").json() == []
 
@@ -94,10 +93,7 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
         "model": "coder:latest",
     }
     plan = client.post("/api/generation-plans", json=request, headers={"Authorization": "Bearer test-secret"}).json()
-    result = client.post(
-        "/api/generate",
-        json={**request, "plan_id": plan["plan_id"], "scope_approved": True},
-     headers={"Authorization": "Bearer test-secret"})
+    result = generate(client, {**request, "plan_id": plan["plan_id"], "scope_approved": True})
     assert result.status_code == 201
     assert result.json()["model_used"] == "coder:latest"
     assert result.json()["provider"] == "ollama"
@@ -107,7 +103,7 @@ def test_model_choice_reaches_llm_without_changing_default(client, monkeypatch):
 
 def test_model_name_cannot_be_an_arbitrary_endpoint(client):
     result = client.post(
-        "/api/generate",
+        "/api/generation-jobs",
         json={
             "project_name": "model-test",
             "prompt": "Create a task API",

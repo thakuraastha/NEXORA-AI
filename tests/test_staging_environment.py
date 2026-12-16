@@ -136,10 +136,14 @@ def release_env(client, monkeypatch):
 
     project = client.post("/api/projects", json={"project_name": "staged-app"}, headers=AUTH).json()
     db = session()
-    db.get(Project, project["id"]).files = {"app/main.py": "VALUE = 1\n"}
+    from backend.services.project_context import starter_files
+
+    # A minimal app that passes every generation gate, so findings do not block approval.
+    files = {path: source for path, source in starter_files("fastapi-hello").items() if path.startswith("app/")}
+    db.get(Project, project["id"]).files = files
     db.commit()
-    assert client.post(f"/api/projects/{project['id']}/approve", json={"content_hash": content_hash(
-        {"app/main.py": "VALUE = 1\n"})}, headers=AUTH).status_code == 200
+    assert client.post(f"/api/projects/{project['id']}/approve", json={"content_hash": content_hash(files)},
+                       headers=AUTH).status_code == 200
     calls = []
 
     class GitHub:

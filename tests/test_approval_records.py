@@ -15,6 +15,7 @@ from backend.core.security import content_hash, operator_required
 from backend.main import app
 from backend.models.tables import ApprovalRecord, Deployment, HealingRun, ImmutableRecordError, Project
 from backend.services import approvals
+from backend.services.project_context import starter_files
 from tests.test_self_healing import AUTH, FakeCluster, evidence, healing, pod, run_to_validation  # noqa: F401
 
 OPERATOR = {"Authorization": "Bearer ops-token"}
@@ -22,7 +23,8 @@ DEVELOPER = {"Authorization": "Bearer dev-token"}
 REPO = "ghcr.io/test/repo"
 SHA_A, SHA_B = "a" * 40, "b" * 40
 DIGEST, OTHER_DIGEST = "sha256:" + "d" * 64, "sha256:" + "e" * 64
-FILES = {"app/main.py": 'def greet():\n    """Hello."""\n    return "hello"\n'}
+# A minimal app that passes every generation gate (findings must not block approval here).
+FILES = {path: source for path, source in starter_files("fastapi-hello").items() if path.startswith("app/")}
 
 
 @pytest.fixture

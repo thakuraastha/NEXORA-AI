@@ -46,31 +46,29 @@ def approve(project_id: int, body: ApproveRequest, request: Request, db: Session
     p = fetch(db, project_id)
     if not p.files or body.content_hash != content_hash(p.files):
         raise HTTPException(409, "Content changed or no generated files; review again")
-    from backend.services.ast_service import analyze
+    from backend.services import generation_findings
 
-    reports = [analyze(source, path) for path, source in p.files.items() if path.endswith(".py")]
-    if not reports or any(
-        not report["valid"]
-        or any(report.get("tools", {}).get(tool, {}).get("status") != "completed" for tool in ["ruff", "bandit"])
-        for report in reports
-    ):
-        errors = [
-            f"{item['file']} line {item['line']}: {item['description']}"
-            for report in reports
-            for item in report["issues"]
-            if item["severity"] == "error"
-        ]
+    # The persisted findings of this exact hash (generation, fix or review); computed now if none exist.
+    found = generation_findings.current(db, p, origin="approval")
+    blocking = generation_findings.errors(found.result["findings"])
+    if blocking:
+        db.commit()  # keep the findings evidence even though approval is refused
         raise HTTPException(
             409,
-            "Current source must pass static syntax and security checks before approval"
-            + (": " + "; ".join(errors[:5]) if errors else ""),
+            f"Content hash {body.content_hash} has unresolved error findings; static syntax, security, contract "
+            "and wiring checks must pass before approval: "
+            + "; ".join(f"[{item['stage']}] {item['file'] or ''}"
+                        + (f" line {item['line']}" if item.get("line") else "") + f": {item['message'][:200]}"
+                        for item in blocking[:5])
+            + (f" (+{len(blocking) - 5} more)" if len(blocking) > 5 else ""),
         )
     from backend.services import approvals
 
     # The append-only record is what release decisions read; approved_hash stays for older readers.
     approval = approvals.record(db, subject_type=approvals.SOURCE, subject_id=p.id, content_hash=body.content_hash,
                                 approver=request.state.actor, role=request.state.role, workspace_id=p.workspace_id,
-                                reason="source reviewed: syntax, ruff and bandit checks passed")
+                                reason="source reviewed: no error findings for this content hash "
+                                       f"(findings record {found.id})")
     p.approved_hash = body.content_hash
     db.commit()
     return {"approved": True, "content_hash": p.approved_hash, "approval": approvals.view(approval)}

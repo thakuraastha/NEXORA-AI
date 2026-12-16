@@ -145,15 +145,14 @@ with config:
     )
     with st.form("generate"):
         name = st.text_input("Project name", "task-manager", key="generate.name", max_chars=62, persist_state="session")
+        # The same profiles the backend advertises (and its starters genuinely support).
+        profiles = {item["id"]: item for item in (capabilities or {}).get("profiles", [])}
+        if not profiles:
+            st.error("Generation profiles are unavailable from the backend; reload when it is reachable.")
         template = st.selectbox(
             "Template",
-            ["fastapi-web", "fastapi-tasks", "fastapi-notes", "fastapi-hello"],
-            format_func=lambda value: {
-                "fastapi-web": "Browser app · HTML/CSS/JavaScript + Python API",
-                "fastapi-tasks": "Task manager · organize and track",
-                "fastapi-notes": "Notes app · capture and search",
-                "fastapi-hello": "Simple API · start with the basics",
-            }[value],
+            list(profiles),
+            format_func=lambda value: profiles[value]["name"],
             key="generate.template",
             persist_state="session",
         )
@@ -273,10 +272,13 @@ if job_id:
                 st.query_params.pop("generation_job", None)
                 st.rerun()
             return
-        if job["status"] in {"completed", "failed", "cancelled", "interrupted"} and not st.session_state.get(terminal_key):
+        if job["status"] in {"completed", "review_blocked", "failed", "cancelled", "interrupted"} and not st.session_state.get(terminal_key):
             st.session_state[terminal_key] = True
             st.rerun()
-        st.info(job["status"].title() + " · " + job["message"])
+        if job["status"] == "review_blocked":
+            st.warning("Review blocked · " + job["message"])
+        else:
+            st.info(job["status"].title() + " · " + job["message"])
         supervision = job.get("watchdog")
         if supervision:
             st.caption(f"Watchdog: {supervision['state']} · job age {job['elapsed_seconds']:.0f}s · last update {supervision['heartbeat_age_seconds']:.0f}s ago · heartbeat deadline {supervision['heartbeat_deadline_seconds']}s")
@@ -290,7 +292,7 @@ if job_id:
             if st.button("Cancel generation"):
                 api("POST", f"/api/generation-jobs/{job_id}/cancel")
                 st.rerun()
-        elif job["status"] == "completed":
+        elif job["status"] in {"completed", "review_blocked"}:
             if st.button("Open generated project", type="primary"):
                 result = job["result"]
                 st.session_state["generated"] = {**result, "approved_hash": ""}

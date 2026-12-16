@@ -11,6 +11,8 @@ What one approval authorises ("single use"), per subject:
   the staging digest it is pinned to.
 - healing_run: one validated remediation plan hash for one run, approved once (unique use key
   ``healing_run:<id>`` plus a compare-and-set on the run status).
+- generation_plan: a developer's approval of one scope plan (content_hash is the plan hash), consumed by
+  exactly one generation job (unique use key ``generation_plan:<id>``); reusing the plan is refused (409).
 """
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -23,6 +25,7 @@ SOURCE = "project_source"
 RELEASE = "release"
 DELIVERY = "delivery"
 HEALING = "healing_run"
+PLAN = "generation_plan"
 
 
 class AlreadyApproved(Exception):

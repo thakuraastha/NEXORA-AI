@@ -16,6 +16,13 @@ BODY = {"project_name": "durable-demo", "prompt": "Create a simple hello API", "
 AUTH = {"Authorization": "Bearer test-secret"}
 
 
+def approved(client, headers=AUTH):
+    """BODY with a fresh approved starter plan: every job needs one, and a plan serves exactly one job."""
+    from tests.generation_helpers import plan
+
+    return plan(client, BODY, headers)
+
+
 @pytest.fixture(autouse=True)
 def queue_without_model_inference(monkeypatch):
     # Queue durability/roles tests exercise deterministic starters, not scope planning.
@@ -23,7 +30,7 @@ def queue_without_model_inference(monkeypatch):
 
 
 def test_queued_job_survives_poll_and_cancel(client):
-    response = client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"})
+    response = client.post("/api/generation-jobs", json=approved(client), headers={"Authorization": "Bearer test-secret"})
     assert response.status_code == 202
     job = response.json()["job_id"]
     assert client.get("/api/generation-jobs/" + job, headers=AUTH).json()["status"] == "queued"
@@ -34,12 +41,13 @@ def test_queued_job_survives_poll_and_cancel(client):
 
 def test_generation_result_and_job_receipt_commit_together(client, monkeypatch):
     monkeypatch.setattr(settings(), "generation_mode", "template")
-    job = client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"}).json()["job_id"]
+    body = approved(client)
+    job = client.post("/api/generation-jobs", json=body, headers={"Authorization": "Bearer test-secret"}).json()["job_id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
         row = db.get(GenerationJob, job)
         row.status = "running"
         db.commit()
-        result = generation(GenerateRequest(**BODY), db, job_id=job)
+        result = generation(GenerateRequest(**body), db, job_id=job)
         assert db.get(GenerationJob, job).result_json["project_id"] == result["project_id"]
         assert db.get(GenerationJob, job).status == "completed"
     assert client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"}).json()["status"] == "completed"
@@ -47,19 +55,20 @@ def test_generation_result_and_job_receipt_commit_together(client, monkeypatch):
 
 def test_cancelled_result_cannot_create_project(client, monkeypatch):
     monkeypatch.setattr(settings(), "generation_mode", "template")
-    job = client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"}).json()["job_id"]
+    body = approved(client)
+    job = client.post("/api/generation-jobs", json=body, headers={"Authorization": "Bearer test-secret"}).json()["job_id"]
     client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"})
     with contextmanager(app.dependency_overrides[get_db])() as db:
         with pytest.raises(Exception) as error:
-            generation(GenerateRequest(**BODY), db, job_id=job)
+            generation(GenerateRequest(**body), db, job_id=job)
         assert error.value.status_code == 409
         assert list(db.scalars(select(Project))) == []
 
 
 def test_queue_admission_is_bounded(client):
     for _ in range(5):
-        assert client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"}).status_code == 202
-    assert client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer test-secret"}).status_code == 429
+        assert client.post("/api/generation-jobs", json=approved(client), headers={"Authorization": "Bearer test-secret"}).status_code == 202
+    assert client.post("/api/generation-jobs", json=approved(client), headers={"Authorization": "Bearer test-secret"}).status_code == 429
 
 
 def test_named_roles_enforce_reads_and_operator_controls(client, monkeypatch):
@@ -79,11 +88,11 @@ def test_named_roles_enforce_reads_and_operator_controls(client, monkeypatch):
     assert client.get("/api/projects").status_code == 401
     assert client.get("/api/projects", headers={"Authorization": "Bearer viewer-token"}).status_code == 200
     assert (
-        client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer viewer-token"}).status_code
+        client.post("/api/generation-jobs", json=approved(client), headers={"Authorization": "Bearer viewer-token"}).status_code
         == 403
     )
     assert (
-        client.post("/api/generation-jobs", json=BODY, headers={"Authorization": "Bearer developer-token"}).status_code
+        client.post("/api/generation-jobs", json=approved(client), headers={"Authorization": "Bearer developer-token"}).status_code
         == 202
     )
     assert client.get("/api/backups", headers={"Authorization": "Bearer developer-token"}).status_code == 403
