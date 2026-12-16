@@ -309,7 +309,11 @@ def test_deploy_script_uses_the_verified_marker_and_records_every_started_releas
     assert "|| echo 'WARNING platform release outcome not recorded' >&2" in vm
     # The lease, digest check and automatic rollback stay in place.
     assert "flock -w 600 9" in vm and "Digest-pinned images required" in vm
-    assert 'verify_rollout.py" "$name" "$image" "$container" || recovery=rollback_failed' in vm
+    assert 'verify_rollout.py" "$name" "$image" "$container" || recovery=$(worse "$recovery" rollback_failed)' in vm
+    # The rollback is fenced and verified by the phased verifier before the digest/HTTP checks.
+    assert vm.index('platform_lease.py" renew "$lease_holder"') < vm.index('platform_release.py" restore "$name"')
+    assert vm.index('platform_release.py" restore "$name"') < vm.index('verify_recovery.py" "$name"')
+    assert vm.index('verify_recovery.py" "$name"') < vm.index('verify_rollout.py" "$name" "$image"')
 
 
 def test_recovery_page_shows_platform_release_history(ui):  # noqa: F811 (pytest fixture)

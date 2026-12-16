@@ -26,7 +26,11 @@ PLATFORM_TARGET = "nexora-platform"
 NAMESPACE = "nexora"
 MAX_BODY_BYTES = 16_000
 IMAGE = r"^[a-z0-9.-]+/[A-Za-z0-9_./-]+@sha256:[a-f0-9]{64}$"
-RECOVERY = Literal["not_required", "verified", "rollback_failed", "no_previous_template"]
+# superseded_by_newer_deployment: the rollback found a newer deployment than this deploy's own (another
+# generation) and did not overwrite it; fenced_out: another operation owns the Deployment (newer fence token or
+# lost Lease); interrupted: the deploy was killed before it could record anything (found by the next deploy).
+RECOVERY = Literal["not_required", "verified", "rollback_failed", "no_previous_template",
+                   "superseded_by_newer_deployment", "fenced_out", "interrupted"]
 
 
 def bounded_body(request: Request):
@@ -50,21 +54,32 @@ class RollbackTarget(BaseModel):
     commit_sha: str = Field(default="", pattern=r"^$|^[a-f0-9]{40}$")
 
 
+class Observed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deployment: Literal["nexora-backend", "nexora-frontend"]
+    image: str = Field(default="", max_length=300)
+    revision: str = Field(default="", max_length=12, pattern=r"^[0-9]*$")
+
+
 class PlatformRelease(BaseModel):
     model_config = ConfigDict(extra="forbid")
     commit_sha: str = Field(pattern=r"^[a-f0-9]{40}$")
     image: str = Field(max_length=300, pattern=IMAGE)
     started_at: AwareDatetime
     finished_at: AwareDatetime
-    result: Literal["success", "rolled_back", "failed"]
+    result: Literal["success", "rolled_back", "failed", "interrupted"]
     recovery: RECOVERY = "not_required"
-    exit_code: int = Field(default=0, ge=0, le=255)
+    exit_code: int | None = Field(default=0, ge=0, le=255)  # None only for an interrupted deploy (never exited)
     rollback_target: list[RollbackTarget] = Field(default_factory=list, max_length=2)
+    observed: list[Observed] = Field(default_factory=list, max_length=2)  # running when an interruption was found
 
     @model_validator(mode="after")
     def consistent(self):
         if self.finished_at < self.started_at:
             raise ValueError("finished_at is before started_at")
+        if (self.result == "interrupted") != (self.recovery == "interrupted") or \
+                (self.result == "interrupted") != (self.exit_code is None):
+            raise ValueError("an interrupted deploy has recovery interrupted and no exit code")
         if (self.result == "success") != (self.exit_code == 0):
             raise ValueError("a release succeeds exactly when the deploy exited 0")
         if (self.result == "rolled_back") != (self.recovery == "verified"):
@@ -129,6 +144,12 @@ def record_release(body: PlatformRelease, response: Response, db: Session = Depe
         reason = f"Platform deploy exited {body.exit_code}; automatic rollback to the last verified release"
         if unverified:
             reason += " (previous release for " + ", ".join(unverified) + ": no last-verified marker)"
+        if body.recovery in ("superseded_by_newer_deployment", "fenced_out"):
+            reason += f"; rollback stopped: {body.recovery} (a newer deployment was left in place)"
+        if body.recovery == "interrupted":
+            running = "; ".join(f"{o.deployment} {o.image or '?'} revision {o.revision or '?'}" for o in body.observed)
+            reason = ("Platform deploy was killed before it recorded an outcome (found by the next deploy); running "
+                      f"then: {running or 'not observed'}; nothing was redeployed")
         event = RollbackEvent(
             deployment_id=row.id, deployment_name=PLATFORM_TARGET, failed_revision=body.commit_sha,
             restored_revision=target_text(targets), reason=reason, created_at=naive_utc(body.finished_at),

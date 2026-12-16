@@ -43,7 +43,8 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     resourceNames: [nexora-operation-lock]
-    verbs: [get, delete]
+    # update: the holder renews the Lease (resourceVersion-conditioned replace) before every fenced write.
+    verbs: [get, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
