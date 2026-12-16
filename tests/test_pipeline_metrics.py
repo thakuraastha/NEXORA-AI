@@ -37,24 +37,24 @@ def samples(collector):
     return {sample.labels["status"]: sample.value for family in collector.collect() for sample in family.samples}
 
 
-def test_queue_depth_counts_queued_and_running_jobs_of_every_workspace(sessions):
+def test_queue_depth_counts_queued_and_in_flight_jobs_of_every_workspace(sessions):
     from backend.core.tenancy import scope
 
     add_jobs(sessions, ["queued", "queued", "running", "completed", "failed", "cancelled", "saving"])
     add_jobs(sessions, ["queued"], workspace_id=2)
     collector = telemetry.GenerationQueueCollector(sessions)
-    assert samples(collector) == {"queued": 3, "running": 1}
+    assert samples(collector) == {"queued": 3, "running": 1, "validating": 0, "saving": 1}
     # The one worker serves all workspaces: a request-scoped session still sees the global queue.
     token = scope.set(1)
     try:
         with sessions() as db:
-            assert queue_depth(db) == {"queued": 3, "running": 1}
+            assert queue_depth(db) == {"queued": 3, "running": 1, "validating": 0, "saving": 1}
     finally:
         scope.reset(token)
 
 
 def test_queue_depth_reports_zero_when_idle_and_nothing_when_the_database_is_unreadable(sessions):
-    assert samples(telemetry.GenerationQueueCollector(sessions)) == {"queued": 0, "running": 0}
+    assert samples(telemetry.GenerationQueueCollector(sessions)) == {"queued": 0, "running": 0, "validating": 0, "saving": 0}
 
     def broken():
         raise RuntimeError("database unavailable")
@@ -99,9 +99,10 @@ def test_runtime_validation_stages_match_the_evidence_validate_runtime_records()
     source = (ROOT / "backend/services/artifact_validation.py").read_text()
     for key in ('"job_name"', 'evidence["job_uid"]', '"pods": statuses'):
         assert key in source, key
-    workflow = (ROOT / "backend/api/workflow.py").read_text()
-    call = workflow.index("result = validate_runtime(")
-    assert workflow.index("record_runtime_validation(result)", call) < workflow.index("ArtifactCheck(", call)
+    # The durable validation worker records each finished run's result before storing it.
+    worker = (ROOT / "backend/services/validation_runs.py").read_text()
+    call = worker.index("result = (validate or _validate_runtime())(files)")
+    assert worker.index("record_runtime_validation(result)", call) < worker.index("finish(factory, identifier, result)", call)
 
 
 def rules():
