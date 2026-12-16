@@ -598,7 +598,45 @@ def validate_generated_modules(files):
                     raise ValueError(f"{path}: execution primitive {name} is not allowed")
 
 
+# The generation profiles, one per starter under templates/. Each is a trusted FastAPI scaffold that both
+# strategies support: "starter" returns it unchanged, "custom" has the model rewrite app/main.py (and, for
+# fastapi-web only, web/index.html and web/assets/app.js) against an approved scope. All four are validated
+# by the same gates; only fastapi-web has a browser UI, so only it gets JavaScript and UI-wiring checks.
+# /api/generation-capabilities and the Create app page both list exactly these.
+PROFILES = [
+    {
+        "id": "fastapi-web",
+        "name": "Browser app · HTML/CSS/JavaScript + Python API",
+        "stack": "HTML, CSS, JavaScript and Python FastAPI",
+        "starter": "Greeting page wired to POST /api/greet",
+        "validation": "Python static checks, JavaScript syntax (node --check), UI request targets against the "
+        "generated routes, isolated tests, HTTP startup, connected local assets and approved HTTP examples",
+    },
+    {
+        "id": "fastapi-tasks",
+        "name": "Task manager API · organize and track",
+        "stack": "FastAPI, Pydantic and Python standard library",
+        "starter": "In-memory task CRUD: POST/GET /tasks, PUT/DELETE /tasks/{item_id}",
+        "validation": "Python static checks, isolated tests and approved HTTP examples",
+    },
+    {
+        "id": "fastapi-notes",
+        "name": "Notes API · capture and search",
+        "stack": "FastAPI, Pydantic and Python standard library",
+        "starter": "In-memory note CRUD: POST/GET /notes, PUT/DELETE /notes/{item_id}",
+        "validation": "Python static checks, isolated tests and approved HTTP examples",
+    },
+    {
+        "id": "fastapi-hello",
+        "name": "Simple API · start with the basics",
+        "stack": "FastAPI, Pydantic and Python standard library",
+        "starter": "GET / and GET /health",
+        "validation": "Python static checks, isolated tests and approved HTTP examples",
+    },
+]
+
 TEMPLATES = {
+    # Accepted for older clients; not advertised (it is fastapi-hello).
     "fastapi-basic": "fastapi-hello",
     "fastapi-hello": "fastapi-hello",
     "fastapi-tasks": "fastapi-tasks",
@@ -607,14 +645,23 @@ TEMPLATES = {
 }
 
 
+class JavaScriptNotChecked(RuntimeError):
+    """node is not installed, so browser JavaScript could not be parsed. Never treated as a pass."""
+
+
+NODE_MISSING = "JavaScript not checked: node missing"
+
+
 def check_javascript(name, source):
-    """Parse (never execute) browser JavaScript with node --check when Node is available."""
+    """Parse (never execute) browser JavaScript with node --check.
+
+    Without node this raises JavaScriptNotChecked: an unchecked script is never reported as valid."""
     import shutil
     import subprocess
 
     node = shutil.which("node")
     if not node:
-        return  # The isolated validation runner still checks it.
+        raise JavaScriptNotChecked(f"{name}: {NODE_MISSING}")
     result = subprocess.run(
         [node, "--check", "--input-type=module"], input=source, capture_output=True, text=True, timeout=10
     )
@@ -631,7 +678,11 @@ def check_javascript(name, source):
         raise ValueError(f"{name}: JavaScript syntax error: " + " | ".join(lines[:4])[:300])
 
 
-def validate_files(files):
+def validate_files(files, require_node=True):
+    """Bounded file map, Python syntax and JavaScript syntax.
+
+    require_node=False is for generation only: a missing node is then recorded as an error finding of the
+    saved project (which blocks approval) instead of failing every attempt for a reason a repair cannot fix."""
     if not isinstance(files, dict) or len(files) > 30:
         raise ValueError("Expected a bounded map of generated files")
     for name, source in files.items():
@@ -648,8 +699,64 @@ def validate_files(files):
                 where = f" line {exc.lineno}" if exc.lineno else ""
                 raise ValueError(f"{name}{where}: {exc.msg}" + (f". Offending code: {line}" if line else "")) from exc
         if name.endswith(".js"):
-            files[name] = check_javascript(name, source) or source
+            try:
+                files[name] = check_javascript(name, source) or source
+            except JavaScriptNotChecked as exc:
+                if require_node:
+                    raise ValueError(str(exc)) from exc
     return files
+
+
+def route_set_problem(files, scope, web):
+    """The approved route set compared with the generated one; None when they match."""
+    from backend.services.project_context import routes
+
+    expected = {route for feature in scope["features"] for route in feature["routes"]} | {
+        "GET /health",
+        "GET /",
+        "GET /metrics",
+    }
+    if web:
+        expected.add("GET /assets")
+
+    def shape(route):
+        return re.sub(r"\{[^}]+\}", "{}", route)
+
+    # Compare path shapes (parameter names may differ) but report the approved spelling:
+    # a repair prompt naming "GET /tasks/{}" leaves the model guessing which route it is.
+    written = {shape(route): route for route in routes(files)}
+    approved = {shape(route): route for route in sorted(expected)}
+    missing = sorted(approved[key] for key in approved.keys() - written.keys())
+    unexpected = sorted(written[key] for key in written.keys() - approved.keys())
+    if not missing and not unexpected:
+        return None
+    return (
+        "Generated routes do not match the approved scope; missing: "
+        + (", ".join(missing) or "none")
+        + "; unexpected: "
+        + (", ".join(unexpected) or "none")
+        + ". Define every approved route as its own @app.<method>(path) function."
+    )
+
+
+def scaffold_problem(files):
+    """None when app/main.py keeps GET /health and the /metrics mount."""
+    tree = ast.parse(files.get("app/main.py", ""))
+
+    def present(attr, path):
+        return any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == attr
+            and n.args
+            and isinstance(n.args[0], ast.Constant)
+            and n.args[0].value == path
+            for n in ast.walk(tree)
+        )
+
+    if not present("get", "/health") or not present("mount", "/metrics"):
+        return "Generated app must retain /health and /metrics routes"
+    return None
 
 
 def generate(prompt, template, model_name=None, scope=None, strategy="custom"):
@@ -661,11 +768,11 @@ def generate(prompt, template, model_name=None, scope=None, strategy="custom"):
     for attempt in range(attempts):
         try:
             result = _generate_once(prompt, template, model_name, scope, strategy, feedback)
+            from backend.services.generation_findings import repairable
+
+            # Error findings a new attempt could fix (not e.g. a missing node or analysis tool).
             errors = [
-                f"{path} line {item.get('line')}: {item['description']}"
-                for path, report in result["validation"].items()
-                for item in report.get("issues", [])
-                if item.get("severity") == "error"
+                f"{item['file']} line {item.get('line')}: {item['message']}" for item in repairable(result["findings"])
             ]
             if errors and attempt + 1 < attempts:
                 # Static analysis errors (e.g. an undefined name) would fail at runtime: repair now.
@@ -769,7 +876,7 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
                 if path.endswith(".py"):
                     source = fix_parameter_order(source)
                 try:
-                    source = validate_files({path: source})[path]
+                    source = validate_files({path: source}, require_node=False)[path]
                     break
                 except ValueError as exc:
                     if file_attempt == 1:
@@ -794,7 +901,7 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         # Tests are written by the platform from the approved contract, never by the model.
         updates["tests/test_main.py"] = platform_tests(updates, scope, web)
         result = {"files": updates}
-        updates = validate_files(result.get("files"))
+        updates = validate_files(result.get("files"), require_node=False)
         if not set(required) <= updates.keys():
             raise ValueError(
                 "LLM must return complete application source, connected browser files when requested, and tests"
@@ -814,46 +921,24 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         files.update(updates)
     elif mode != "template":
         raise ValueError("GENERATION_MODE must be llm or template")
-    validate_files(files)
+    validate_files(files, require_node=False)
     if mode == "llm":
         validate_generated_modules(files)
     contract_problems = []
     if mode == "llm":
-        # Contract findings are reviewable errors, not a lost generation: they drive repairs
-        # and, if they remain, block approval with the exact reason.
+        # Contract findings are reviewable errors, not a lost generation: they drive repairs and,
+        # if they remain, are persisted as error findings of the saved version (generation_findings),
+        # which the approval endpoint refuses while they are unresolved for the current content hash.
         for check in (validate_framework_usage, lambda f: validate_acceptance_contract(f, scope)):
             try:
                 check(files)
             except ValueError as exc:
                 contract_problems.append(str(exc))
     if scope:
-        from backend.services.project_context import routes
-
         validate_routing_contract(files)
-        expected = {route for feature in scope["features"] for route in feature["routes"]} | {
-            "GET /health",
-            "GET /",
-            "GET /metrics",
-        }
-        if selected == "fastapi-web":
-            expected.add("GET /assets")
-        def shape(route):
-            return re.sub(r"\{[^}]+\}", "{}", route)
-
-        # Compare path shapes (parameter names may differ) but report the approved spelling:
-        # a repair prompt naming "GET /tasks/{}" leaves the model guessing which route it is.
-        written = {shape(route): route for route in routes(files)}
-        approved = {shape(route): route for route in sorted(expected)}
-        missing = sorted(approved[key] for key in approved.keys() - written.keys())
-        unexpected = sorted(written[key] for key in written.keys() - approved.keys())
-        if missing or unexpected:
-            raise ValueError(
-                "Generated routes do not match the approved scope; missing: "
-                + (", ".join(missing) or "none")
-                + "; unexpected: "
-                + (", ".join(unexpected) or "none")
-                + ". Define every approved route as its own @app.<method>(path) function."
-            )
+        problem = route_set_problem(files, scope, selected == "fastapi-web")
+        if problem:
+            raise ValueError(problem)
         files["NEXORA_SCOPE.json"] = json.dumps(
             {
                 "request": prompt,
@@ -874,27 +959,9 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
     from backend.services.web_contract import validate_web
 
     validate_web(files)
-    tree = ast.parse(files["app/main.py"])
-    has_health = any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "get"
-        and n.args
-        and isinstance(n.args[0], ast.Constant)
-        and n.args[0].value == "/health"
-        for n in ast.walk(tree)
-    )
-    has_metrics = any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and n.func.attr == "mount"
-        and n.args
-        and isinstance(n.args[0], ast.Constant)
-        and n.args[0].value == "/metrics"
-        for n in ast.walk(tree)
-    )
-    if not has_health or not has_metrics:
-        raise ValueError("Generated app must retain /health and /metrics routes")
+    problem = scaffold_problem(files)
+    if problem:
+        raise ValueError(problem)
     reports = {p: analyze(s, p) for p, s in files.items() if p.endswith(".py")}
     for problem in contract_problems:
         report = reports["app/main.py"]
@@ -909,9 +976,13 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
             }
         )
         report["valid"] = False
+    from backend.services.generation_findings import collect, errors
+
+    findings = collect(files, scope, reports=reports, contract_problems=contract_problems)
     output = {
         "files": files,
         "validation": reports,
+        "findings": findings,
         "generation_mode": mode,
         "model_used": (model_name or settings().ollama_model) if mode == "llm" else None,
         "provider": "ollama" if mode == "llm" else None,
@@ -919,7 +990,7 @@ def _generate_once(prompt, template, model_name=None, scope=None, strategy="cust
         "scope": scope,
         "timing": {"total_seconds": round(time.perf_counter() - started, 4), "cache_hit": False},
     }
-    if all(report["valid"] for report in reports.values()):
+    if all(report["valid"] for report in reports.values()) and not errors(findings):
         with _cache_lock:
             _cache[content_cache_key] = copy.deepcopy(output)
             while len(_cache) > 4:

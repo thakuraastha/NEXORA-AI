@@ -1,0 +1,190 @@
+{
+  "id": "api-due-dates",
+  "title": "Tasks with due dates and overdue view",
+  "profile": "fastapi-tasks",
+  "categories": [
+    "crud",
+    "validation",
+    "search-filter",
+    "unknown-id",
+    "error-handling"
+  ],
+  "requirement": "Build a task API with due dates. POST /tasks with {title, due} creates a task (title 1-200 characters, due a valid calendar date written YYYY-MM-DD, otherwise 422) and returns {id, title, due, done} with done false and status 201. GET /tasks lists tasks. GET /tasks/overdue?today=YYYY-MM-DD lists tasks that are not done and whose due date is before today, ordered by due date (422 if today is missing or not a valid date). POST /tasks/{task_id}/complete marks a task done and returns it (404 for an unknown id). Dates are returned exactly as YYYY-MM-DD strings.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create a task with a due date; 201; 422 invalid",
+        "routes": [
+          "POST /tasks"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List tasks",
+        "routes": [
+          "GET /tasks"
+        ]
+      },
+      {
+        "id": "overdue",
+        "description": "Undone tasks due before today, ordered by due date; 422 invalid today",
+        "routes": [
+          "GET /tasks/overdue"
+        ]
+      },
+      {
+        "id": "complete",
+        "description": "Mark a task done; 404 unknown",
+        "routes": [
+          "POST /tasks/{task_id}/complete"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/tasks",
+        "status": 201,
+        "request_json": {
+          "title": "Renew passport",
+          "due": "2026-01-15"
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Renew passport",
+          "due": "2026-01-15",
+          "done": false
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/tasks",
+        "status": 422,
+        "request_json": {
+          "title": "Bad date",
+          "due": "2026-02-30"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/tasks/1/complete",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "done": true
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/tasks/9/complete",
+        "status": 404
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/tasks",
+      "summary": "Create a task",
+      "request": {
+        "title": "string, 1-200",
+        "due": "string, valid date YYYY-MM-DD"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "due": "YYYY-MM-DD",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title invalid or due not a valid YYYY-MM-DD date"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/tasks",
+      "summary": "List tasks",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "due": "YYYY-MM-DD",
+            "done": "boolean"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/tasks/overdue",
+      "summary": "Overdue tasks",
+      "query": {
+        "today": "required, YYYY-MM-DD"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "due": "YYYY-MM-DD",
+            "done": "boolean"
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "today missing or not a valid YYYY-MM-DD date"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/tasks/{task_id}/complete",
+      "summary": "Complete a task",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "due": "YYYY-MM-DD",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_due_dates.py"
+}

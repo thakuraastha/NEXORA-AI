@@ -34,7 +34,8 @@ kubectl --kubeconfig=data/k3s-kubeconfig -n nexora get secret nexora-settings \
 Paste it into the password field. This command reads the live Kubernetes Secret.
 Changing a host `.env` file alone does not change the already deployed pod.
 Workspace roles can be configured through `ACCESS_USERS_JSON`: viewers read,
-developers review source, and operators perform deployment/recovery/backup actions.
+developers generate and review source, and operators approve it and perform
+deployment/recovery/backup actions (see section 7).
 The legacy `ADMIN_TOKEN` maps to the local operator. This is a local workspace trust
 model, not a complete multi-tenant identity provider.
 
@@ -147,3 +148,47 @@ That kubeconfig is not a website login code.
 - Loopback UI is unavailable after a pod replacement: restore owned forwards with
   `python -m scripts.kubernetes_runtime start`; if a stale forward remains, stop and
   start that manager. Do not restart the historical native backend as a workaround.
+
+## 7. Artifact-bound approvals and the role matrix
+
+An approval is an append-only `approval_records` row (migration `0012_approval_records`): the resolved
+identity and role of the approver, the time, and the exact artifact it authorises — the source content hash,
+the commit SHA and the image digest once a release resolved them, a delivery id, or a self-healing plan hash.
+Rows are never updated or deleted (SQLAlchemy `before_update`/`before_delete` listeners and SQLite triggers
+refuse it). `projects.approved_hash` is still written for older readers, but release decisions read the records.
+
+| Action | Endpoint | viewer | developer | operator / `ADMIN_TOKEN` |
+|---|---|---|---|---|
+| Generate, review, validate, publish a PR | `/api/generation-plans…`, `/api/generation-jobs…`, `/api/projects/{id}/validate`, `/publish` | – | yes | yes |
+| Approve source | `POST /api/projects/{id}/approve` | – | **403** | yes |
+| Release to staging/production | `POST /api/deployments/{name}/release` | – | **403** | yes |
+| Roll back | `POST /api/deployments/{name}/rollback` | – | **403** | yes |
+| Approve a delivery | `POST /api/deliveries/{id}/approve` | – | **403** | yes |
+| Approve / reject a self-healing redeploy | `POST /api/healing/runs/{id}/approve`, `/reject` | – | **403** | yes |
+| Annotate an incident (`resolution`) | `PATCH /api/incidents/{id}` | – | **403** | yes |
+
+The operator check is an explicit route dependency (`operator_required` in `backend/core/security.py`), not
+only the URL-path rule. Self-registered workspace accounts are platform developers, so they can no longer
+approve their own source: an operator approves it (separation of duties). The shared `ADMIN_TOKEN` keeps
+working and is recorded as the owner identity it resolves to.
+
+What one approval authorises:
+
+- **Source** — one content hash. Changed source is refused with a 409 naming the approved and the current
+  hash. The first healthy release that resolves an image digest appends a `release` record binding the
+  approval to that commit and digest. From then on a staging redeploy is pinned to `image@sha256:…` and must
+  resolve that digest, production promotion must use the digest bound in staging (it is deployed by digest,
+  not by the SHA tag), and another commit or digest is refused until an operator approves again, which starts
+  a new binding. Approvals recorded before migration 0012 are not carried over: re-approve once.
+- **Delivery** — single use: one record per delivery id (unique `delivery:<id>`), naming the commit and the
+  staging digest the production rollout is pinned to.
+- **Self-healing run** — single use: the approval is a compare-and-set on the run status (of two concurrent
+  approvals exactly one wins) plus a unique `healing_run:<id>` record. The run records the target
+  Deployment's `metadata.generation` when its evidence is collected; if the Deployment has a different
+  generation at approval the run becomes `stale` and nothing is applied, and the patch carries the generation
+  as a JSON-patch `test`, so a change landing between approval and apply is refused by the API server.
+  `resourceVersion` is recorded but not compared: it also changes on every status update of a crash-looping
+  workload. `approved_by` names the approver only; a rejection names its operator in the message.
+- **Incident outcomes** — `validation_status` and `deployment_status` decide whether a fix becomes trusted
+  knowledge, so only the system sets them from verified validation and redeployment results; the API refuses
+  them (422).

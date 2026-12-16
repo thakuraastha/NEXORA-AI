@@ -99,6 +99,162 @@ not proof of an exported distributed trace. Configure an actual log/trace backen
 before promising those drill-downs. Alertmanager is installed; external notification
 routing still requires a chosen receiver.
 
+## Release verification: phases, deadlines and failure classes
+
+> **Not yet run live.** The phased verifier, the classifier and the new trial harness are covered by unit tests
+> with recorded Kubernetes object shapes only. No release or trial has used them on the VM yet; the only observed
+> trial run is the historical `20261124T170837Z` (one 12 s deadline, see
+> [its README](research/rollout-trials/20261124T170837Z/README.md)).
+
+An application release (`POST /api/deployments/{name}/release`, delivery approval) is verified in phases, each
+against its own deadline (`backend/services/rollout_verification.py`, settings in `backend/core/config.py`):
+
+| Phase | Ends when | Deadline (env, default) |
+| --- | --- | --- |
+| startup | every candidate container runs and passed its startupProbe | `STARTUP_DEADLINE_SECONDS`, 90 s: the startupProbe budget (3 s x 30) and `progressDeadlineSeconds: 90` |
+| readiness | candidate pods Ready and the rollout converged | `READINESS_DEADLINE_SECONDS`, 15 s from startup: five 3 s readinessProbe periods |
+| health check | NEXORA's own `GET /health` through the Service returns `status: ok` | one attempt |
+| stabilization | pods stayed Ready with no restart for the whole window | `STABILIZATION_SECONDS`, 15 s |
+
+The worst case (90 + 15 + 15 = 120 s) equals the former single `ROLLOUT_TIMEOUT`, which now bounds only the
+wait for a rollback. A crash, crash loop, OOMKilled, eviction or an image that can never be pulled rejects the
+release at once; `ImagePullBackOff` and probe failures are judged against their deadlines.
+
+Each rejection gets one class from `backend/services/rollout_classifier.py` (its docstring gives the exact
+precedence): `startup_timeout`, `image_pull_failure`, `readiness_probe_failure`, `health_check_failure`,
+`application_crash`, `crash_loop_backoff`, `resource_exhaustion`, `scheduling_failure`,
+`infrastructure_failure`, `stabilization_timeout`, or `healthy`. Only pods of the new ReplicaSet are judged,
+and events count only while the condition they describe still holds. The release response carries
+`failure_class` and `failure` (message, evidence lines, phase, deadlines, timings, restarts); `cause` keeps its
+old values (`TimeoutError` for an expired deadline, `RuntimeError` otherwise). The record is stored as an
+operation receipt of the failed deployment row and returned by `/api/deployment-history` and
+`/api/rollback-history`; no schema change was needed.
+
+### Running rollout trials on the VM
+
+`scripts/measure_rollout_trials.py` runs against the `nexora-ablation` namespace only. It needs the namespace
+and experiment RBAC (`kubernetes/platform/ablation.yaml`) and a healthy `fixture` Deployment there, as the
+24 November harness did; check both first. Each run creates its own `rollout-trial-<run id>` Deployment,
+Service and ConfigMap and deletes them at the end (`--keep-fixture` keeps them). Trials inject faults: do not
+run them during a demo or while another release is in progress.
+
+```bash
+gcloud compute ssh nexora-vm --zone asia-south1-b --tunnel-through-iap
+sudo k3s kubectl apply -f kubernetes/platform/ablation.yaml
+sudo k3s kubectl -n nexora-ablation get deploy fixture          # must exist and be Ready
+IMAGE=$(sudo k3s kubectl -n nexora get deploy nexora-backend -o jsonpath='{.spec.template.spec.containers[0].image}')
+sudo k3s kubectl -n nexora run rollout-trials --restart=Never --image="$IMAGE" \
+  --overrides='{"spec":{"serviceAccountName":"nexora-experiment"}}' \
+  --env NEXORA_ABLATION_NAMESPACE=nexora-ablation --command -- sh -c \
+  'python -m scripts.measure_rollout_trials --output-root /tmp/trials \
+     --resource-profile "c3-standard-8, k3s single node" --availability-probe; sleep 900'
+sudo k3s kubectl -n nexora logs -f rollout-trials                # one line per trial
+sudo k3s kubectl -n nexora cp rollout-trials:/tmp/trials ./rollout-trials
+sudo k3s kubectl -n nexora delete pod rollout-trials
+```
+
+Copy the run directory into `docs/research/rollout-trials/` in the repository (one new directory per run; never
+replace an existing one) and summarize it:
+
+```bash
+python -m scripts.summarize_rollout_trials docs/research/rollout-trials/<run id>
+```
+
+Useful variations (one factor per run):
+
+| Option | Effect |
+| --- | --- |
+| `--legacy-12s-deadline` | the historical protocol: one 12 s deadline, no startupProbe, no stability window |
+| `--scenarios healthy,slow_start,readiness,crash,image_pull,oom,unschedulable` | adds a healthy slow starter (`--slow-start-seconds`, default 60) and resource/scheduling faults |
+| `--inference-load` | bounded concurrent Ollama generate loop during each trial; pass `--env OLLAMA_URL=... --env OLLAMA_MODEL=...` with the backend's values to `kubectl run`. Request counts are recorded per trial |
+| `--image-pull-policy Always` / `--uncached` | pull policy of the candidate; `--uncached` only labels the run and is valid only if the image was removed from the node (`sudo k3s crictl rmi <image>`) before each trial. The observed cache state (`Pulled` event) is recorded either way |
+| `--observe-rejected-seconds` | how long a rejected healthy candidate is still observed to measure its real time-to-ready (default 180) |
+
+The summary reports the confusion matrix, false rejection and false acceptance rates with Wilson 95% intervals,
+per-scenario class accuracy, recovery duration, and downtime only for runs with `--availability-probe`.
+
+## Fenced writes, recovery outcomes and interrupted operations
+
+**Status: implemented and tested with fakes and command doubles only. None of the drills below has been run on
+the VM yet; no live result is claimed here.**
+
+### Fencing
+
+Every mutating write made under the `nexora-operation-lock` Lease proves ownership at write time
+(`backend/services/fencing.py`, `scripts/ci/platform_lease.py`):
+
+1. **Renew first.** The Lease is read and replaced with its `resourceVersion`; a Lease that is gone, held by
+   another holder, already expired or replaced meanwhile ends the operation as `fenced_out`. The backend also
+   renews every third of the Lease duration while it verifies a rollout (`keep_alive`), so long operations never
+   let it lapse. The Lease holder is unique per operation.
+2. **Fence token on the Deployment.** When an operation starts it stamps `nexora.io/fence` (the previous value
+   plus one) and `nexora.io/fence-holder` on each Deployment it will touch, conditioned on the
+   `resourceVersion` it read. The token lives on the Deployment because the Lease is deleted on release.
+3. **Conditioned writes.** Each release, rollback and restore patch starts with JSON-patch `test` operations on
+   the token and holder and, for a rollback or restore, on `metadata.generation` equal to the generation this
+   operation's own write produced (the platform deploy records it after its apply). The API server evaluates
+   them atomically with the change: a newer token means `fenced_out`, a newer generation under our token means
+   someone deployed over us and recovery stops as `superseded_by_newer_deployment` without overwriting it.
+4. **Release** of the platform Lease is a `kubectl delete --raw` with `uid` and `resourceVersion` preconditions,
+   so a Lease taken over between the read and the delete is never removed.
+
+Residual window: the platform's `kubectl apply` of `platform.yaml` is not itself conditioned; it runs immediately
+after a successful renewal, and a renewed Lease cannot be taken over before it expires (3300 s).
+
+### Outcomes (existing string fields, no migration)
+
+| Outcome | Where | Meaning |
+| --- | --- | --- |
+| `recovered` | `rollback_events.status` | restore applied and accepted by the phased verifier (startup, readiness, stability) |
+| `rollback_failed` | `rollback_events.status`, platform `recovery` | restore applied but rejected, or the write failed |
+| `superseded_by_newer_deployment` | both | the Deployment changed after our own write; left in place |
+| `fenced_out` | both, and release `status` | another operation owns the Deployment; nothing written or restored |
+| `interrupted` | both | the process died mid-operation; found later, reported with what runs, never redeployed |
+
+A release the verifier accepted is never rolled back because its outcome could not be recorded: the database
+write is retried, then appended to `data/release-outcomes.jsonl` and written by the recovery sweep, idempotently
+(an `OperationReceipt` per outcome). The sweep runs at backend startup and every `RECOVERY_SWEEP_SECONDS`; it marks
+`rollback_events` rows `attempting` for longer than `INTERRUPTED_AFTER_SECONDS` (and not under a live Lease for
+their Deployment) as `interrupted`.
+
+On the VM, the deploy journals a `started` entry before its first mutation. A run killed with SIGKILL (Cloud
+Build's kill 900 s after TERM) leaves it unfinished; the next deploy, holding the VM flock, records it as
+`interrupted` with the images running now and takes over the Lease that run left instead of waiting 55 minutes.
+A TERM still runs the trap: fenced rollback, phased verification (`scripts/ci/verify_recovery.py`), record.
+
+### Drills to run on the VM (not yet run)
+
+Run as root on the VM with `export KUBECONFIG=/etc/rancher/k3s/k3s.yaml`, outside a Cloud Build deploy.
+
+```bash
+# 1. Two simultaneous releases: exactly one proceeds, the other exits 75 (busy) before any change.
+S=/opt/nexora/releases/current; H1="drill:a:$(date +%s)"; H2="drill:b:$(date +%s)"
+python3 $S/scripts/ci/platform_lease.py acquire "$H1" & python3 $S/scripts/ci/platform_lease.py acquire "$H2"; wait
+kubectl -n nexora get lease nexora-operation-lock -o jsonpath='{.spec.holderIdentity}{"\n"}'
+
+# 2. Fence claim and a stale writer: claim as H1, then a write with an older token must be refused (HTTP 422).
+mkdir -p /tmp/drill && python3 $S/scripts/ci/platform_lease.py fence "$H1" /tmp/drill nexora-frontend
+kubectl -n nexora get deploy nexora-frontend -o jsonpath='{.metadata.annotations.nexora\.io/fence}{"\n"}'
+kubectl -n nexora patch deploy nexora-frontend --type=json \
+  -p '[{"op":"test","path":"/metadata/annotations/nexora.io~1fence","value":"0"},{"op":"add","path":"/metadata/annotations/drill","value":"x"}]'
+#    expected: "the server rejected our request" and no drill annotation
+
+# 3. Superseded: record the generation, change the Deployment, then the fenced restore must exit 3.
+kubectl -n nexora get deploy nexora-frontend -o jsonpath='{.metadata.generation}' > /tmp/drill/nexora-frontend.generation
+python3 $S/scripts/ci/platform_release.py plan nexora-frontend ui /tmp/drill
+kubectl -n nexora rollout restart deploy/nexora-frontend   # the "operator" change (new generation)
+python3 $S/scripts/ci/platform_release.py restore nexora-frontend /tmp/drill "$H1"; echo "exit $?"   # expected 3
+
+# 4. Precondition release; then release a Lease another holder owns (must report held_by_other).
+python3 $S/scripts/ci/platform_lease.py release "$H1"
+python3 $S/scripts/ci/platform_lease.py acquire "$H2" && python3 $S/scripts/ci/platform_lease.py release "$H1"
+python3 $S/scripts/ci/platform_lease.py release "$H2"
+
+# 5. SIGKILL then next deploy: start a deploy, `kill -9` its deploy_on_vm.sh process during "== rollout",
+#    then run the next deploy and expect '"took_over_dead"' in its log and an "interrupted" platform release
+#    (GET /api/platform-releases) naming the images that were running.
+```
+
 ## Recovery and backups
 
 1. Restore owned loopback forwards with `python -m scripts.kubernetes_runtime start`.

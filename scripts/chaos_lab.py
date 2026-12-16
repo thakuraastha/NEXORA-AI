@@ -365,9 +365,14 @@ def summarize(results, approve):
 
 
 def write_report(path, report):
+    """Write this run's report. main() refused an existing path up front, so this only replaces the file this run
+    owns; the replacement is atomic, so a reader never sees half a report."""
     if path:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(report, indent=2))
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(report, indent=2))
+        os.replace(temporary, path)
 
 
 def main(argv=None):
@@ -382,6 +387,7 @@ def main(argv=None):
     parser.add_argument("--recovery-window", type=int, default=RECOVERY_WINDOW,
                         help="baseline B: seconds to wait for the app to recover on its own")
     parser.add_argument("--report", default=None, help="default: /var/lib/nexora/experiments/chaos-<baseline>-<time>.json")
+    parser.add_argument("--force", action="store_true", help="replace an existing --report file")
     args = parser.parse_args(argv)
     if args.baseline == "A":
         raise SystemExit("baseline A (manual DevOps recovery) requires a human operator and cannot be automated; "
@@ -399,6 +405,9 @@ def main(argv=None):
                                    "baseline": args.baseline},
                           "injected": False, "reason": "dry run: pass --confirm to approve the injection"}))
         return 0
+    if Path(args.report).exists() and not args.force:  # an earlier experiment's report is evidence
+        raise SystemExit(f"{args.report} already exists; refusing to overwrite an earlier result. Choose another "
+                         "--report path or pass --force to replace it deliberately.")
     lock = open(LOCK, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

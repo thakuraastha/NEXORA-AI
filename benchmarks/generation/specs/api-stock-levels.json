@@ -1,0 +1,192 @@
+{
+  "id": "api-stock-levels",
+  "title": "Stock levels by SKU",
+  "profile": "fastapi-hello",
+  "categories": [
+    "crud",
+    "validation",
+    "unknown-id",
+    "error-handling"
+  ],
+  "requirement": "Build a stock level API. POST /items with {sku, quantity} registers an item (sku like ABC-123: three capital letters, a hyphen and three digits; quantity an integer of at least 0; otherwise 422; 409 if the sku exists) and returns {sku, quantity} with status 201. GET /items/{sku} returns the item or 404. POST /items/{sku}/adjust with {delta} (a non-zero integer, otherwise 422) adds delta to the quantity and returns the item; a change that would make the quantity negative returns 422 and changes nothing; 404 for an unknown sku.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "register",
+        "description": "Register an item; 201; 409 duplicate; 422 invalid",
+        "routes": [
+          "POST /items"
+        ]
+      },
+      {
+        "id": "read",
+        "description": "Read an item; 404 unknown",
+        "routes": [
+          "GET /items/{sku}"
+        ]
+      },
+      {
+        "id": "adjust",
+        "description": "Change stock by a non-zero delta, never negative; 404 unknown; 422 invalid",
+        "routes": [
+          "POST /items/{sku}/adjust"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/items",
+        "status": 201,
+        "request_json": {
+          "sku": "ABC-123",
+          "quantity": 5
+        },
+        "expected_json": {
+          "sku": "ABC-123",
+          "quantity": 5
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/items/ABC-123/adjust",
+        "status": 200,
+        "request_json": {
+          "delta": -2
+        },
+        "expected_json": {
+          "sku": "ABC-123",
+          "quantity": 3
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/items/ABC-123/adjust",
+        "status": 422,
+        "request_json": {
+          "delta": -10
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/items/ABC-123",
+        "status": 200,
+        "expected_json": {
+          "sku": "ABC-123",
+          "quantity": 3
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/items/XYZ-999",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/items",
+        "status": 409,
+        "request_json": {
+          "sku": "ABC-123",
+          "quantity": 1
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/items",
+        "status": 422,
+        "request_json": {
+          "sku": "abc-1",
+          "quantity": 1
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/items",
+      "summary": "Register an item",
+      "request": {
+        "sku": "string, ^[A-Z]{3}-[0-9]{3}$",
+        "quantity": "integer, >= 0"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "sku": "string",
+          "quantity": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 409,
+          "when": "the sku is already registered"
+        },
+        {
+          "status": 422,
+          "when": "sku not AAA-999 or quantity below 0"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/items/{sku}",
+      "summary": "Read an item",
+      "success": {
+        "status": 200,
+        "body": {
+          "sku": "string",
+          "quantity": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no item has this sku"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/items/{sku}/adjust",
+      "summary": "Adjust stock",
+      "request": {
+        "delta": "integer, non-zero"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "sku": "string",
+          "quantity": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no item has this sku"
+        },
+        {
+          "status": 422,
+          "when": "delta missing, zero or not an integer, or the result would be negative"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_stock_levels.py"
+}

@@ -68,7 +68,7 @@ def fetch(key, path, accept=(200,), ttl=CACHE_SECONDS):
 # Same rule as backend/services/reliability.py: runs that never reached a healing decision are reported,
 # not counted as failed heals.
 NOT_DECIDED = {"superseded", "cleared", "skipped_baseline", "detected", "diagnosing", "validating",
-               "awaiting_approval", "approved"}
+               "awaiting_approval", "approved", "stale"}
 RECENT_RUNS = 20
 
 

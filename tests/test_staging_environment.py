@@ -130,8 +130,20 @@ def test_production_digest_mismatch_is_recovered(client, ready):
 
 
 def release_env(client, monkeypatch):
-    """A reviewed project whose runtime, image and preflight gates pass; records cluster calls."""
+    """A reviewed, operator-approved project whose runtime, image and preflight gates pass; records cluster calls."""
+    from backend.core.security import content_hash
+    from backend.models.tables import Project
+
     project = client.post("/api/projects", json={"project_name": "staged-app"}, headers=AUTH).json()
+    db = session()
+    from backend.services.project_context import starter_files
+
+    # A minimal app that passes every generation gate, so findings do not block approval.
+    files = {path: source for path, source in starter_files("fastapi-hello").items() if path.startswith("app/")}
+    db.get(Project, project["id"]).files = files
+    db.commit()
+    assert client.post(f"/api/projects/{project['id']}/approve", json={"content_hash": content_hash(files)},
+                       headers=AUTH).status_code == 200
     calls = []
 
     class GitHub:
@@ -147,7 +159,7 @@ def release_env(client, monkeypatch):
 
     def fake_deploy(kube, name, image, db, project_id, expected_digest):
         calls.append(("deploy", expected_digest))
-        return {"status": "healthy", "image": image}
+        return {"status": "healthy", "image": image, "image_digest": DIGEST}
 
     monkeypatch.setattr("backend.api.deployments.deploy", fake_deploy)
     return project["id"], calls
@@ -169,6 +181,9 @@ def test_release_api_refuses_production_before_staging(client, monkeypatch):
 
 def test_release_api_promotes_with_staging_pass(client, monkeypatch):
     project_id, calls = release_env(client, monkeypatch)
+    # The staging release binds the approval to the digest it resolved (the fake deploy records no row).
+    assert client.post("/api/deployments/nexora-app/release",
+                       json={"image": IMAGE, "project_id": project_id, "environment": "staging"}, headers=AUTH).status_code == 200
     db = session()
     db.add(Deployment(namespace="nexora-staging", environment="staging", deployment_name="nexora-app",
                       image_reference=IMAGE, image_digest=DIGEST, status="healthy"))
@@ -176,7 +191,8 @@ def test_release_api_promotes_with_staging_pass(client, monkeypatch):
     result = client.post("/api/deployments/nexora-app/release",
                          json={"image": IMAGE, "project_id": project_id, "environment": "production"}, headers=AUTH)
     assert result.status_code == 200
-    assert calls == [("kube", "production"), ("deploy", DIGEST)]
+    assert calls == [("kube", "staging"), ("deploy", ""), ("kube", "production"), ("deploy", DIGEST)]
+    assert result.json()["image"] == "ghcr.io/test/repo@" + DIGEST, "production runs the digest approved in staging"
 
 
 def docs(path):
@@ -251,13 +267,14 @@ def test_existing_release_history_migrates_to_production(tmp_path):
     with engine.begin() as connection:
         columns = {c["name"] for c in inspect(connection).get_columns("deployments")}
         if "environment" in columns:  # the baseline may create the current schema; rebuild the old one
+            connection.execute(text("DROP INDEX IF EXISTS uq_deployments_platform_release"))  # 0013's index
             connection.execute(text("ALTER TABLE deployments DROP COLUMN environment"))
             connection.execute(text("ALTER TABLE deployments DROP COLUMN image_digest"))
         connection.execute(text("INSERT INTO deployments (namespace, deployment_name, image_reference, revision, status, "
                                 "deployed_at) VALUES ('nexora', 'nexora-app', 'old:healthy', '3', 'healthy', "
                                 "CURRENT_TIMESTAMP)"))
     upgrade(engine)
-    assert HEAD == "0011_platform_release_history"
+    assert HEAD == "0013_job_lifecycle"
     with engine.connect() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert connection.execute(text("SELECT environment, image_digest FROM deployments")).one() == ("production", "")

@@ -66,6 +66,8 @@ for run in runs:
         if run["validation"]:
             (st.success if run["validation"].get("passed") else st.error)(
                 "Isolated validation: " + run["validation"].get("reason", ""))
+        if status.approval_line(run.get("approval")):
+            st.caption(status.approval_line(run["approval"]))
         if run["status"] == "awaiting_approval":
             left, right = st.columns(2)
             if left.button("Approve and redeploy", key=f"approve.{run['id']}", type="primary"):

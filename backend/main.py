@@ -24,6 +24,7 @@ from backend.api import (
     security_scans,
     platform_releases,
     auth,
+    acceptance,
 )
 
 
@@ -46,6 +47,13 @@ async def lifespan(app):
         from backend.core.database import SessionLocal
 
         recover_scans(SessionLocal)
+        from backend.services import lifecycle_recovery, recovery_sweep, validation_runs
+
+        # Startup pass, then periodic: journaled release outcomes, and rollbacks a dead process left "attempting".
+        recovery_sweep.start()
+        # Releases a restart interrupted become recoverable (never repeated); stuck healing runs are swept.
+        lifecycle_recovery.sweep(SessionLocal, startup=True)
+        validation_runs.start_worker()
         import threading
         from backend.services.rag_service import warm_retrieval
 
@@ -103,6 +111,7 @@ app.include_router(operations.router)
 
 app.include_router(deadcode.router)
 app.include_router(workflow.router)
+app.include_router(acceptance.router)
 app.include_router(repositories.router)
 app.include_router(github_account.router)
 app.include_router(security_scans.router)

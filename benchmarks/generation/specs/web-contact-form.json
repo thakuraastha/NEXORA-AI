@@ -1,0 +1,202 @@
+{
+  "id": "web-contact-form",
+  "title": "Contact form with server-side validation",
+  "profile": "fastapi-web",
+  "categories": [
+    "validation",
+    "form-submit",
+    "error-handling",
+    "unknown-id",
+    "api-integration",
+    "responsive-layout"
+  ],
+  "requirement": "Build a contact form web app. API: POST /api/messages with {name, email, message} stores a message and returns it with status 201 as {id, name, email, message}; name 1-80 characters, email must look like local@domain.tld (one @, text before it, a dot in the part after it, no spaces), message 1-1000 characters; anything else returns 422. GET /api/messages lists stored messages. GET /api/messages/{message_id} returns one message or 404. Page: fields labelled \"Name\", \"Email\" and \"Message\" and a button \"Send message\" that submits through the API. After a successful send the page shows \"Message sent\". When the input is invalid the message is not stored and the page shows an error that contains the word \"invalid\" or \"error\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "send",
+        "description": "Store a validated contact message; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/messages"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List stored messages",
+        "routes": [
+          "GET /api/messages"
+        ]
+      },
+      {
+        "id": "detail",
+        "description": "Read one message; 404 for an unknown id",
+        "routes": [
+          "GET /api/messages/{message_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive contact form that submits through the API and shows success or an error",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "No email is actually sent."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/messages",
+        "status": 201,
+        "request_json": {
+          "name": "Ada",
+          "email": "ada@example.com",
+          "message": "Hello"
+        },
+        "expected_json": {
+          "id": 1,
+          "name": "Ada",
+          "email": "ada@example.com",
+          "message": "Hello"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/messages/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "email": "ada@example.com"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/messages/999",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/api/messages",
+        "status": 422,
+        "request_json": {
+          "name": "Ada",
+          "email": "not-an-email",
+          "message": "Hello"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/messages",
+        "status": 422,
+        "request_json": {
+          "name": "",
+          "email": "ada@example.com",
+          "message": "Hello"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/messages",
+      "summary": "Store a message",
+      "request": {
+        "name": "string, 1-80 characters",
+        "email": "string, local@domain.tld, no spaces",
+        "message": "string, 1-1000 characters"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "email": "string",
+          "message": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "name, email or message missing or invalid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/messages",
+      "summary": "List messages",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "name": "string",
+            "email": "string",
+            "message": "string"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/messages/{message_id}",
+      "summary": "Read one message",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "email": "string",
+          "message": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "send",
+      "description": "Fill 'Name', 'Email' and 'Message', press 'Send message': 'Message sent' is shown",
+      "calls": {
+        "method": "POST",
+        "path": "/api/messages"
+      }
+    },
+    {
+      "id": "invalid",
+      "description": "Submit an invalid email: an error containing 'invalid' or 'error' is shown and nothing is stored",
+      "calls": null
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 the form has no horizontal scrolling and every field and the button fit the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_contact_form.py"
+}

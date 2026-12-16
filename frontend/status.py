@@ -35,6 +35,7 @@ MAPPING = {
     "running": "running", "in_progress": "running", "diagnosing": "running", "validating": "running",
     "approved": "running", "saving": "running", "attempting": "running", "recovering": "running",
     "locally_approved": "running", "deploying": "running", "publishing": "running", "progressing": "running",
+    "releasing": "running",
     # successful
     "success": "successful", "completed": "successful", "healthy": "successful", "passed": "successful",
     "ok": "successful", "deployed": "successful", "observed": "successful", "connected": "successful",
@@ -49,9 +50,9 @@ MAPPING = {
     "awaiting_approval": "blocked", "awaiting approval": "blocked", "needs_human": "blocked",
     "needs_reconciliation": "blocked", "needs reconciliation": "blocked", "operation_error": "blocked",
     "escalated": "blocked", "rejected": "blocked", "superseded": "blocked", "inactive": "blocked",
-    "cancelled": "blocked", "action_required": "blocked", "stale": "blocked",
+    "cancelled": "blocked", "action_required": "blocked", "stale": "blocked", "recoverable": "blocked",
     "paused": "blocked", "paused to save resources": "blocked", "suspended": "blocked",
-    "review_required": "blocked", "not configured": "blocked",
+    "review_required": "blocked", "review_blocked": "blocked", "not configured": "blocked",
     "fix passed isolated validation, not yet deployed": "blocked",
     # degraded: partly working, unverified, or an active fault signal
     "degraded": "degraded", "unverified": "degraded", "not_verified": "degraded", "not_ready": "degraded",
@@ -60,7 +61,7 @@ MAPPING = {
     "fix deployed but not verified": "degraded",
     "overdue": "degraded",  # derived in the UI: a heartbeat silent past its deadline
     # not run: nothing executed, so there is no result to report
-    "not_run": "not_run", "skipped": "not_run",
+    "not_run": "not_run", "skipped": "not_run", "skipped_baseline": "not_run",
     # recovered: a fault happened and the service was restored
     "healed": "recovered", "recovered": "recovered", "cleared": "recovered", "resolved": "recovered",
     "rolled_back": "recovered", "lock_recovered": "recovered", "failed → recovered": "recovered",
@@ -77,6 +78,7 @@ HINTS = {
     "escalated": "Automatic recovery is exhausted or unsafe; an operator must investigate the signal.",
     "rejected": "An operator rejected the plan; the workload is unchanged. Remediate manually or start a new run.",
     "superseded": "A newer run for the same failure replaced this one; follow that run.",
+    "stale": "The Deployment changed after this plan was validated; start a new run for the current version.",
     "inactive": "A newer delivery replaced this one; follow the newest delivery.",
     "cancelled": "Stopped before completion; start it again if it is still needed.",
     "skipped": "The job did not run because a condition or an earlier job prevented it; open the workflow.",
@@ -84,11 +86,16 @@ HINTS = {
     "paused to save resources": "Paused deliberately to save resources; start it from Workspace tools when needed.",
     "not configured": "Not configured in this backend; configure the integration to retrieve live state.",
     "review_required": "Review the generated change before it can be published.",
+    "review_blocked": "The generated source has error findings that block approval; open its review to see them, "
+                      "then fix the source or regenerate.",
     "validation_failed": "The proposed fix failed isolated validation; review the diagnosis and evidence.",
     "redeploy_failed": "Post-deploy verification failed; check whether the template was reverted, then diagnose.",
     "deployment_failed": "Rollout did not become healthy; inspect events and logs, or use Recovery to roll back.",
     "rollback_failed": "The previous template could not be restored; inspect the Deployment directly.",
     "interrupted": "Stopped by a restart before completion; submit it again.",
+    "recoverable": "Stopped by a restart before completion and not repeated automatically: retry a generation or "
+                   "validation, or inspect a release before releasing again with a new request.",
+    "releasing": "A release of this project is in progress; follow it in the deployment history.",
     "unverified": "Deployed but not verified because another actor changed the Deployment; verify it manually.",
     "fix deployed but not verified": "Another actor changed the Deployment; verify the running state manually.",
     "fix deployed then rolled back": "The deployed fix failed verification and was reverted; propose a different fix.",
@@ -157,3 +164,24 @@ def show(value, caption=None):
     advice = hint(value)
     if advice:
         st.caption(advice)
+
+
+def approval_line(approval):
+    """Who approved which exact artifact, from an approval record: approver, role, time, hash, commit, digest."""
+    if not approval:
+        return None
+
+    def short(value, keep=16):
+        return value if len(value) <= keep + 1 else value[:keep] + "…"
+
+    when = (approval.get("approved_at") or "")[:19].replace("T", " ")
+    parts = [f"Approved by {approval.get('approver') or 'unknown'} ({approval.get('approver_role') or 'unknown'})"]
+    if when:
+        parts.append(when + " UTC")
+    if approval.get("content_hash"):
+        parts.append("hash " + short(approval["content_hash"]))
+    if approval.get("source_revision"):
+        parts.append("commit " + approval["source_revision"][:12])
+    if approval.get("image_digest"):
+        parts.append("digest " + short(approval["image_digest"], 23))
+    return " · ".join(parts)

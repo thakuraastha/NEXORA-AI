@@ -1,0 +1,224 @@
+{
+  "id": "api-priority-tasks",
+  "title": "Tasks with priority and filters",
+  "profile": "fastapi-tasks",
+  "categories": [
+    "crud",
+    "search-filter",
+    "validation",
+    "unknown-id",
+    "empty-state"
+  ],
+  "requirement": "Build a task API with priorities. POST /tasks with {title, priority} creates a task (title 1-200 characters, priority \"low\", \"medium\" or \"high\", defaulting to \"medium\"; otherwise 422) and returns {id, title, priority, done} with done false and status 201. GET /tasks lists tasks and accepts optional filters priority (one of the three, otherwise 422) and done (true or false). PATCH /tasks/{task_id} with any of {title, priority, done} changes only the given fields and returns the task. DELETE /tasks/{task_id} removes it with status 204. PATCH and DELETE return 404 for an unknown id.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create a task; 201; 422 invalid",
+        "routes": [
+          "POST /tasks"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List tasks filtered by optional priority and done; 422 invalid priority",
+        "routes": [
+          "GET /tasks"
+        ]
+      },
+      {
+        "id": "update",
+        "description": "Partially update a task; 404 unknown; 422 invalid",
+        "routes": [
+          "PATCH /tasks/{task_id}"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete a task; 204; 404 unknown",
+        "routes": [
+          "DELETE /tasks/{task_id}"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/tasks",
+        "status": 201,
+        "request_json": {
+          "title": "Pay rent",
+          "priority": "high"
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Pay rent",
+          "priority": "high",
+          "done": false
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/tasks",
+        "status": 201,
+        "request_json": {
+          "title": "Water plants"
+        },
+        "expected_json": {
+          "id": 2,
+          "priority": "medium",
+          "done": false
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/tasks/1",
+        "status": 200,
+        "request_json": {
+          "done": true
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Pay rent",
+          "priority": "high",
+          "done": true
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/tasks/9",
+        "status": 404,
+        "request_json": {
+          "done": true
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/tasks",
+        "status": 422,
+        "request_json": {
+          "title": "Odd",
+          "priority": "urgent"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/tasks/2",
+        "status": 204
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/tasks",
+      "summary": "Create a task",
+      "request": {
+        "title": "string, 1-200",
+        "priority": "low | medium | high, default medium"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "priority": "low | medium | high",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title invalid or priority not low/medium/high"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/tasks",
+      "summary": "List tasks",
+      "query": {
+        "priority": "optional low | medium | high",
+        "done": "optional true | false"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "priority": "low | medium | high",
+            "done": "boolean"
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "priority query not low/medium/high, or done not a boolean"
+        }
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/tasks/{task_id}",
+      "summary": "Partially update",
+      "request": {
+        "title": "optional string, 1-200",
+        "priority": "optional low | medium | high",
+        "done": "optional boolean"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "priority": "low | medium | high",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        },
+        {
+          "status": 422,
+          "when": "a given field is invalid"
+        }
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/tasks/{task_id}",
+      "summary": "Delete a task",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_priority_tasks.py"
+}

@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nexora.invalid/benchmarks/generation/spec.schema.json",
+  "title": "NEXORA generation benchmark spec",
+  "description": "Everything fixed before generation: the request, the approved scope, the API and UI contract, limits and the hand-written acceptance test file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "profile", "categories", "requirement", "scope", "api_contract", "ui_actions", "allowed_dependencies", "timeout_seconds", "repair_budget", "acceptance_tests"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{2,40}$"},
+    "title": {"type": "string", "minLength": 3, "maxLength": 100},
+    "profile": {"enum": ["fastapi-web", "fastapi-hello", "fastapi-tasks", "fastapi-notes"]},
+    "categories": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"enum": ["crud", "validation", "search-filter", "empty-state", "unknown-id", "form-submit", "navigation", "api-integration", "persistence", "error-handling", "responsive-layout"]}
+    },
+    "requirement": {"type": "string", "minLength": 40, "maxLength": 4000, "description": "The prompt sent to NEXORA, verbatim."},
+    "scope": {
+      "type": "object",
+      "description": "Developer-authored scope for POST /api/generation-plans/manual (backend/api/workflow.py ScopePlan).",
+      "additionalProperties": false,
+      "required": ["requirements", "proposed_additions", "limitations", "acceptance_checks"],
+      "properties": {
+        "requirements": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "description", "routes"],
+            "properties": {
+              "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,50}$"},
+              "description": {"type": "string", "minLength": 1, "maxLength": 1000},
+              "routes": {"type": "array", "maxItems": 20, "items": {"type": "string", "pattern": "^(GET|POST|PUT|PATCH|DELETE) /[^\\s?#]*$"}}
+            }
+          }
+        },
+        "proposed_additions": {"type": "array", "maxItems": 0},
+        "limitations": {"type": "array", "maxItems": 15, "items": {"type": "string", "minLength": 1}},
+        "acceptance_checks": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "HttpExpectation examples (backend/schemas/acceptance.py), run in order against one fresh app.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["method", "path", "status"],
+            "properties": {
+              "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+              "path": {"type": "string", "pattern": "^/[^\\s?#]*$", "maxLength": 200},
+              "status": {"type": "integer", "minimum": 200, "maximum": 499},
+              "request_json": {"type": ["object", "null"]},
+              "expected_json": {"type": ["object", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "api_contract": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path", "summary", "success", "errors"],
+        "properties": {
+          "method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+          "path": {"type": "string", "pattern": "^/[^\\s?#]*$"},
+          "summary": {"type": "string", "minLength": 3},
+          "query": {"type": "object", "additionalProperties": {"type": "string"}},
+          "request": {"type": "object", "additionalProperties": {"type": "string"}},
+          "success": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "body"],
+            "properties": {
+              "status": {"type": "integer", "minimum": 200, "maximum": 299},
+              "body": {"description": "Response shape: field -> type description, a one-item list for arrays, or null for no body."}
+            }
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["status", "when"],
+              "properties": {"status": {"type": "integer", "minimum": 400, "maximum": 499}, "when": {"type": "string", "minLength": 3}}
+            }
+          }
+        }
+      }
+    },
+    "ui_actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "calls"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9-]{2,40}$"},
+          "description": {"type": "string", "minLength": 10, "description": "What the user does, by visible label, role or text; never by implementation ids."},
+          "calls": {
+            "description": "The backend request the action must send (checked by network interception), or null for a view-only action.",
+            "oneOf": [
+              {"type": "null"},
+              {"type": "object", "additionalProperties": false, "required": ["method", "path"], "properties": {"method": {"enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]}, "path": {"type": "string", "pattern": "^/"}}}
+            ]
+          }
+        }
+      }
+    },
+    "viewport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {"width": {"type": "integer", "minimum": 320, "maximum": 480}, "height": {"type": "integer", "minimum": 480, "maximum": 1000}}
+    },
+    "allowed_dependencies": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"enum": ["python-stdlib", "fastapi", "pydantic", "prometheus_client", "browser-javascript"]}
+    },
+    "timeout_seconds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["generation", "validation"],
+      "properties": {
+        "generation": {"type": "integer", "minimum": 60, "maximum": 3600, "description": "Polling budget for the generation job."},
+        "validation": {"type": "integer", "minimum": 100, "maximum": 600, "description": "activeDeadlineSeconds of the sandbox Job."}
+      }
+    },
+    "repair_budget": {"type": "integer", "minimum": 0, "maximum": 2, "description": "Most NEXORA repair rounds (generation admission attempts minus one) a counted success may use."},
+    "acceptance_tests": {"type": "string", "pattern": "^test_[a-z0-9_]+\\.py$"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"profile": {"const": "fastapi-web"}}},
+      "then": {
+        "required": ["viewport"],
+        "properties": {
+          "ui_actions": {"minItems": 1},
+          "allowed_dependencies": {"contains": {"const": "browser-javascript"}},
+          "categories": {"contains": {"const": "responsive-layout"}}
+        }
+      },
+      "else": {
+        "not": {"required": ["viewport"]},
+        "properties": {
+          "ui_actions": {"maxItems": 0},
+          "allowed_dependencies": {"not": {"contains": {"const": "browser-javascript"}}}
+        }
+      }
+    }
+  ]
+}

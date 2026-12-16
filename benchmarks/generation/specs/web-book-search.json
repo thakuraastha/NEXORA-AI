@@ -1,0 +1,190 @@
+{
+  "id": "web-book-search",
+  "title": "Book catalogue with search",
+  "profile": "fastapi-web",
+  "categories": [
+    "search-filter",
+    "empty-state",
+    "api-integration",
+    "unknown-id",
+    "validation",
+    "responsive-layout"
+  ],
+  "requirement": "Build a book catalogue web app with search. API: POST /api/books with {title, author} adds a book (title 1-200 and author 1-120 characters, otherwise 422) and returns {id, title, author} with status 201. GET /api/books returns all books; GET /api/books?q=text returns only books whose title or author contains the text, case-insensitively. GET /api/books/{book_id} returns one book or 404. Page: a search field labelled \"Search\" and a button \"Search\" that asks the API (GET /api/books with the q parameter) and lists the matching book titles; when nothing matches it shows \"No books found\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "add",
+        "description": "Add a book; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/books"
+        ]
+      },
+      {
+        "id": "search",
+        "description": "List books, filtered by optional case-insensitive q over title and author",
+        "routes": [
+          "GET /api/books"
+        ]
+      },
+      {
+        "id": "detail",
+        "description": "Read one book; 404 for an unknown id",
+        "routes": [
+          "GET /api/books/{book_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive search page that queries the API and shows 'No books found' for no matches",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/books",
+        "status": 201,
+        "request_json": {
+          "title": "Dune",
+          "author": "Frank Herbert"
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Dune",
+          "author": "Frank Herbert"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/books/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "title": "Dune"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/books/42",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/api/books",
+        "status": 422,
+        "request_json": {
+          "title": "",
+          "author": "Nobody"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/books",
+      "summary": "Add a book",
+      "request": {
+        "title": "string, 1-200 characters",
+        "author": "string, 1-120 characters"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "author": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title or author missing, empty or too long"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/books",
+      "summary": "List or search books",
+      "query": {
+        "q": "optional text; case-insensitive substring of title or author"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "author": "string"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/books/{book_id}",
+      "summary": "Read one book",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "author": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "search",
+      "description": "Type into 'Search' and press 'Search': only matching titles are listed",
+      "calls": {
+        "method": "GET",
+        "path": "/api/books"
+      }
+    },
+    {
+      "id": "no-results",
+      "description": "Search for text no book contains: 'No books found' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/books"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and 'Search' field and button fit the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_book_search.py"
+}

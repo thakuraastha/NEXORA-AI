@@ -34,23 +34,34 @@ class FakeCluster:
         self.clone_passes, self.healthy_after_patch = clone_passes, healthy_after_patch
         self.verification_passes = verification_passes
         self.clones, self.patches = [], []
+        self.spec_generation = 1  # metadata.generation: bumped by every spec change, like the API server
 
     def owner_deployment(self, namespace, pod):
         return "shop" if pod.startswith("shop-") else None
 
     def evidence(self, namespace, name):
-        return copy.deepcopy(self.state)
+        return {**copy.deepcopy(self.state), "generation": self.spec_generation, "resource_version": str(100 + self.spec_generation)}
 
     def deployment(self, namespace, name):
-        return {"spec": {"template": copy.deepcopy(self.state["template"])}}
+        # The controller has observed the current spec and every replica is updated and ready (a revert reads this).
+        return {"metadata": {"generation": self.spec_generation, "resourceVersion": str(100 + self.spec_generation)},
+                "spec": {"template": copy.deepcopy(self.state["template"]), "replicas": 1},
+                "status": {"observedGeneration": self.spec_generation, "updatedReplicas": 1, "readyReplicas": 1}}
+
+    def generation(self, namespace, name):
+        return self.spec_generation
 
     def run_clone(self, run_id, namespace, template, seconds):
         self.clones.append(template)
         return {"passed": self.clone_passes, "reason": "observed", "observed": []}
 
-    def replace_template(self, namespace, name, template):
+    def replace_template(self, namespace, name, template, expected_generation=None):
+        if expected_generation is not None and expected_generation != self.spec_generation:
+            raise RuntimeError("JSON-patch test failed: /metadata/generation changed")
         self.patches.append(template)
         self.state["template"] = template
+        self.spec_generation += 1
+        return self.spec_generation
 
     def wait_healthy(self, namespace, name, seconds):
         return self.healthy_after_patch
@@ -80,6 +91,7 @@ def healing(monkeypatch):
         raise AssertionError("Unit tests must not reach a Kubernetes cluster; inject FakeCluster")
 
     monkeypatch.setattr(healing_service, "Cluster", no_cluster)
+    monkeypatch.setattr(healing_service, "REVERT_VERIFY_SECONDS", 0)  # FakeCluster reports a revert rolled out at once
     return healing_service
 
 

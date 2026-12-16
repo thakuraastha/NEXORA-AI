@@ -23,6 +23,16 @@ def client(monkeypatch):
     from backend.services.deadcode.scans import run_scan
 
     monkeypatch.setattr("backend.api.deadcode.schedule", lambda identifier, session: run_scan(identifier, factory))
+    # The validation worker thread is not started under TestClient: API tests run the queued run inline.
+    from backend.models.tables import ValidationRun
+    from backend.services import validation_runs
+
+    def inline_validation(session, run):
+        validation_runs.run_one(factory)
+        session.expire_all()
+        return session.get(ValidationRun, run.id)
+
+    monkeypatch.setattr("backend.api.workflow.await_run", inline_validation)
     app.dependency_overrides[get_db] = db
     settings().admin_token = "test-secret"
     with TestClient(app) as c:

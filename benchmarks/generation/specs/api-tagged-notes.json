@@ -1,0 +1,256 @@
+{
+  "id": "api-tagged-notes",
+  "title": "Notes with tags",
+  "profile": "fastapi-notes",
+  "categories": [
+    "crud",
+    "search-filter",
+    "validation",
+    "unknown-id"
+  ],
+  "requirement": "Build a notes API with tags. POST /notes with {title, body, tags} creates a note (title 1-200 characters, body 0-5000 characters defaulting to \"\", tags a list of at most 5 distinct words of 1-20 lowercase letters, defaulting to []; otherwise 422) and returns {id, title, body, tags} with status 201. GET /notes lists notes; GET /notes?tag=x lists only notes with that tag. GET /notes/{note_id} returns one note, PUT /notes/{note_id} replaces title, body and tags (same validation), DELETE /notes/{note_id} removes it with status 204; all three return 404 for an unknown id.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create a note; 201; 422 invalid",
+        "routes": [
+          "POST /notes"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List notes, optionally one tag",
+        "routes": [
+          "GET /notes"
+        ]
+      },
+      {
+        "id": "read",
+        "description": "Read a note; 404 unknown",
+        "routes": [
+          "GET /notes/{note_id}"
+        ]
+      },
+      {
+        "id": "replace",
+        "description": "Replace a note; 404 unknown; 422 invalid",
+        "routes": [
+          "PUT /notes/{note_id}"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete a note; 204; 404 unknown",
+        "routes": [
+          "DELETE /notes/{note_id}"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/notes",
+        "status": 201,
+        "request_json": {
+          "title": "Ideas",
+          "body": "Write more",
+          "tags": [
+            "work",
+            "todo"
+          ]
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Ideas",
+          "body": "Write more",
+          "tags": [
+            "work",
+            "todo"
+          ]
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/notes/1",
+        "status": 200,
+        "request_json": {
+          "title": "Ideas",
+          "body": "Done",
+          "tags": [
+            "work"
+          ]
+        },
+        "expected_json": {
+          "id": 1,
+          "body": "Done",
+          "tags": [
+            "work"
+          ]
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/notes/2",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/notes",
+        "status": 422,
+        "request_json": {
+          "title": "Loud",
+          "tags": [
+            "WORK"
+          ]
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/notes/1",
+        "status": 204
+      },
+      {
+        "method": "DELETE",
+        "path": "/notes/1",
+        "status": 404
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/notes",
+      "summary": "Create a note",
+      "request": {
+        "title": "string, 1-200",
+        "body": "string, 0-5000, default \"\"",
+        "tags": "list of <= 5 distinct strings of 1-20 lowercase letters, default []"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "body": "string",
+          "tags": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title invalid, body too long, or tags not <= 5 distinct lowercase words"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/notes",
+      "summary": "List notes",
+      "query": {
+        "tag": "optional exact tag"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "body": "string",
+            "tags": [
+              "string"
+            ]
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/notes/{note_id}",
+      "summary": "Read a note",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "body": "string",
+          "tags": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/notes/{note_id}",
+      "summary": "Replace a note",
+      "request": {
+        "title": "string, 1-200",
+        "body": "string, 0-5000, default \"\"",
+        "tags": "list, default []"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "body": "string",
+          "tags": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        },
+        {
+          "status": 422,
+          "when": "title invalid, body too long, or tags invalid"
+        }
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/notes/{note_id}",
+      "summary": "Delete a note",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_tagged_notes.py"
+}
