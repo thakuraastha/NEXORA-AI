@@ -425,7 +425,7 @@ def test_migration_0012_upgrades_downgrades_and_keeps_recorded_approvals(tmp_pat
     from backend.core.config import ROOT
     from backend.core.migrations import HEAD
 
-    assert HEAD == "0012_approval_records"
+    assert HEAD == "0013_job_lifecycle"
     engine = create_engine("sqlite:///" + str(tmp_path / "scratch.db"))
     cfg = Config()
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
@@ -441,7 +441,7 @@ def test_migration_0012_upgrades_downgrades_and_keeps_recorded_approvals(tmp_pat
 
     run(command.upgrade, "head")
     assert version() == HEAD and "approval_records" in inspect(engine).get_table_names()
-    run(command.downgrade, "-1")
+    run(command.downgrade, "0011_platform_release_history")
     assert version() == "0011_platform_release_history"
     assert "approval_records" not in inspect(engine).get_table_names()
     run(command.upgrade, "head")
@@ -451,7 +451,8 @@ def test_migration_0012_upgrades_downgrades_and_keeps_recorded_approvals(tmp_pat
                                 "VALUES ('project_source', '1', 'olga', 'operator')"))
     with pytest.raises(Exception, match="append-only"), engine.begin() as connection:
         connection.execute(text("UPDATE approval_records SET approver = 'mallory'"))
+    run(command.downgrade, "0012_approval_records")  # 0013 holds no lifecycle rows here
     with pytest.raises(RuntimeError, match="restore the pre-migration"):
         run(command.downgrade, "-1")
-    assert version() == HEAD
+    assert version() == "0012_approval_records"
     engine.dispose()

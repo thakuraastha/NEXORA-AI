@@ -267,13 +267,14 @@ def test_existing_release_history_migrates_to_production(tmp_path):
     with engine.begin() as connection:
         columns = {c["name"] for c in inspect(connection).get_columns("deployments")}
         if "environment" in columns:  # the baseline may create the current schema; rebuild the old one
+            connection.execute(text("DROP INDEX IF EXISTS uq_deployments_platform_release"))  # 0013's index
             connection.execute(text("ALTER TABLE deployments DROP COLUMN environment"))
             connection.execute(text("ALTER TABLE deployments DROP COLUMN image_digest"))
         connection.execute(text("INSERT INTO deployments (namespace, deployment_name, image_reference, revision, status, "
                                 "deployed_at) VALUES ('nexora', 'nexora-app', 'old:healthy', '3', 'healthy', "
                                 "CURRENT_TIMESTAMP)"))
     upgrade(engine)
-    assert HEAD == "0012_approval_records"
+    assert HEAD == "0013_job_lifecycle"
     with engine.connect() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert connection.execute(text("SELECT environment, image_digest FROM deployments")).one() == ("production", "")
