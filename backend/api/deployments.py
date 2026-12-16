@@ -1,9 +1,9 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
-from backend.core.security import admin
+from backend.core.security import admin, operator_required
 from backend.api.projects import fetch
 from backend.models.tables import Deployment, RollbackEvent
 from backend.schemas.requests import RollbackRequest, DeployRequest, DeliveryApproval
@@ -104,7 +104,7 @@ def pods(name: str):
     return external(lambda: KubernetesService().pods(name))
 
 
-@router.post("/api/deployments/{name}/rollback", dependencies=[Depends(admin)])
+@router.post("/api/deployments/{name}/rollback", dependencies=[Depends(operator_required)])
 def undo(name: str, body: RollbackRequest, db: Session = Depends(get_db)):
     result = external(lambda: rollback(KubernetesService(write=True), name, db, body.reason))
     if result["status"] != "recovered":
@@ -112,34 +112,56 @@ def undo(name: str, body: RollbackRequest, db: Session = Depends(get_db)):
     return result
 
 
-@router.post("/api/deployments/{name}/release", dependencies=[Depends(admin)])
-def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
+@router.post("/api/deployments/{name}/release", dependencies=[Depends(operator_required)])
+def release(name: str, body: DeployRequest, request: Request, db: Session = Depends(get_db)):
     if body.project_id is None:
         raise HTTPException(409, "Select a reviewed project before authorizing a direct release")
     from backend.api.workflow import require_runtime, verify_project_release
+    from backend.services import approvals
     from backend.services.preflight_service import preflight
 
     project = fetch(db, body.project_id)
     require_runtime(db, project)
+    # The recorded approval of this exact source hash authorises the release (409 names both hashes if it changed).
+    approval = approvals.require_source_approval(db, project)
+    sha = body.image.rsplit(":", 1)[1]
     # Promotion rule: production only for an image whose exact digest passed staging.
     expected_digest = require_staging_pass(db, body.image) if body.environment == PRODUCTION else ""
+    # Once a release resolved this approval's image digest, the approval authorises that digest only.
+    bound = approvals.bound_digest(db, approval, sha)
+    if body.environment == PRODUCTION and bound is None:
+        raise HTTPException(409, f"Promotion refused: approval #{approval.id} has no staging-verified image digest; "
+                                 "release it to staging first")
+    if bound and expected_digest and bound != expected_digest:
+        raise HTTPException(409, f"Promotion refused: approved digest {bound} differs from the staging-verified "
+                                 f"digest {expected_digest}")
     from backend.services.github_connections import project_service
 
     gh = project_service(db, body.project_id)
     gh.verify_image(body.image)
-    verify_project_release(gh, project, body.image.rsplit(":", 1)[1])
+    verify_project_release(gh, project, sha)
     kube = KubernetesService(write=True, environment=body.environment)
     checks = preflight(gh, kube, name, body.image)
     if not checks["passed"]:
         raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
-    result = external(lambda: deploy(kube, name, body.image, db, body.project_id, expected_digest))
+    # Deploy the immutable digest reference once it is known, never the mutable SHA tag again.
+    image = approvals.pinned(body.image, bound) if bound else body.image
+    result = external(lambda: deploy(kube, name, image, db, body.project_id, bound or ""))
     if result["status"] != "healthy":  # deployment_failed, or fenced_out (another operation took over)
         raise HTTPException(502, detail=result)
+    if result.get("image_digest"):
+        binding = approvals.record(
+            db, subject_type=approvals.RELEASE, subject_id=f"{body.environment}/{name}", parent=approval,
+            content_hash=approval.content_hash, source_revision=sha, image_digest=result["image_digest"],
+            approver=request.state.actor, role=request.state.role, workspace_id=project.workspace_id,
+            reason=f"{body.environment} release resolved {body.image}")
+        db.commit()
+        result = {**result, "approval": approvals.view(binding)}
     return result
 
 
-@router.post("/api/deliveries/{delivery_id}/approve", dependencies=[Depends(admin)])
-def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Depends(get_db)):
+@router.post("/api/deliveries/{delivery_id}/approve", dependencies=[Depends(operator_required)])
+def approve_delivery(delivery_id: int, body: DeliveryApproval, request: Request, db: Session = Depends(get_db)):
     import fcntl
     from backend.services.ci_runs import SNAPSHOTS
 
@@ -161,16 +183,26 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
         key = f"delivery:{delivery_id}"
         if db.scalar(select(PipelineRun).where(PipelineRun.github_run_id == key)):
             raise HTTPException(409, "This delivery was already attempted; inspect its recorded result")
+        from backend.services import approvals
+
+        if approvals.latest(db, approvals.DELIVERY, delivery_id) is not None:
+            raise HTTPException(409, "This delivery was already approved; an approval is single use")
         gh = GitHubService()
         item = verify_delivery(gh, delivery_id, body.commit_sha)
+        source = project = None
+        # Deliveries go to production: the same promotion rule applies on top of this approval.
+        expected_digest = require_staging_pass(db, item["image"])
         if body.project_id is not None:
             from backend.api.workflow import require_runtime, verify_project_release
 
             project = fetch(db, body.project_id)
             require_runtime(db, project)
+            source = approvals.require_source_approval(db, project)
+            bound = approvals.bound_digest(db, source, body.commit_sha)
+            if bound and bound != expected_digest:
+                raise HTTPException(409, f"Delivery refused: approved digest {bound} differs from the staging-verified "
+                                         f"digest {expected_digest}")
             verify_project_release(gh, project, body.commit_sha)
-        # Deliveries go to production: the same promotion rule applies on top of this approval.
-        expected_digest = require_staging_pass(db, item["image"])
         from backend.services.preflight_service import preflight
 
         checks = preflight(gh, KubernetesService(write=True), "nexora-app", item["image"])
@@ -184,12 +216,23 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
             project_id=body.project_id,
         )
         db.add(row)
+        # Single use: this approval names the commit and the staging digest; the deploy is pinned to that digest.
+        try:
+            approval = approvals.record(
+                db, subject_type=approvals.DELIVERY, subject_id=delivery_id, parent=source,
+                content_hash=source.content_hash if source else "", source_revision=body.commit_sha,
+                image_digest=expected_digest, approver=request.state.actor, role=request.state.role,
+                use_key=key, workspace_id=project.workspace_id if project else None,
+                reason=f"production delivery of {item['image']}")
+        except approvals.AlreadyApproved as exc:
+            raise HTTPException(409, "This delivery was already approved; an approval is single use") from exc
         db.commit()
+        pinned_image = approvals.pinned(item["image"], expected_digest)
         try:
             report(gh, delivery_id, "in_progress", "Local administrator approved exact tested image; verifying rollout")
             result = external(
                 lambda: deploy(
-                    KubernetesService(write=True), "nexora-app", item["image"], db, body.project_id, expected_digest
+                    KubernetesService(write=True), "nexora-app", pinned_image, db, body.project_id, expected_digest
                 )
             )
             from backend.models.tables import OperationReceipt
@@ -210,7 +253,8 @@ def approve_delivery(delivery_id: int, body: DeliveryApproval, db: Session = Dep
                 pass  # Durable local receipt remains authoritative if GitHub is unavailable.
             raise
         healthy = result["status"] == "healthy"
-        response = {**result, "delivery_id": delivery_id, "github_status_synced": True}
+        response = {**result, "delivery_id": delivery_id, "github_status_synced": True,
+                    "approval": approvals.view(approval)}
         try:
             report(
                 gh,
@@ -259,7 +303,13 @@ def reconcile_delivery(delivery_id: int, db: Session = Depends(get_db)):
             for container in current["spec"]["template"]["spec"]["containers"]
             if container["name"] == "app"
         ]
-        if not healthy(current) or images != [row.image_reference]:
+        from backend.services import approvals
+
+        # The delivery ran pinned to its approved digest; the tag is accepted for attempts made before pinning.
+        approval = approvals.latest(db, approvals.DELIVERY, delivery_id)
+        allowed = {row.image_reference} | (
+            {approvals.pinned(row.image_reference, approval.image_digest)} if approval and approval.image_digest else set())
+        if not healthy(current) or len(images) != 1 or images[0] not in allowed:
             raise HTTPException(
                 409,
                 "Requested image is not verified healthy. Inspect pods and recovery history; reconciliation never deploys or clears a cluster lock.",

@@ -3,7 +3,7 @@ import hmac
 import json
 import re
 from pathlib import PurePosixPath
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from backend.core.config import settings
 
 
@@ -82,6 +82,15 @@ def admin(request: Request, authorization: str = Header(default="")):
     if {"viewer": 0, "developer": 1, "operator": 2}.get(role, -1) < {"developer": 1, "operator": 2}[required]:
         raise HTTPException(403, f"{required.title()} access required")
     request.state.actor, request.state.role = actor, role
+
+
+def operator_required(request: Request, _authenticated: None = Depends(admin)):
+    """Separation of duties: approving source, releases, rollbacks, deliveries, self-healing redeploys and
+    incident edits needs the operator role, whatever the URL path. A developer who wrote or generated a change
+    cannot also authorise it. ADMIN_TOKEN and operators in ACCESS_USERS_JSON keep operator access; the resolved
+    identity is on request.state.actor for the approval record."""
+    if getattr(request.state, "role", None) != "operator":
+        raise HTTPException(403, "Operator access required: approvals and releases are separated from development")
 
 
 def healing_webhook(authorization: str = Header(default="")):

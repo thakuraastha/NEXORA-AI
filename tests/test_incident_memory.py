@@ -38,11 +38,24 @@ def test_new_failure_recalls_similar_past_incident_with_its_verified_outcome(cli
     monkeypatch.setattr(diagnostics, "diagnose", fake_diagnosis(calls))
     first = client.post("/api/diagnose", json={"log": CRASH}, headers=AUTH).json()
     assert calls[0] == [] and first["incident_id"]
-    # The fix was validated in isolation and deployed: record the outcome.
-    patched = client.patch(f"/api/incidents/{first['incident_id']}", headers=AUTH,
-                           json={"validation_status": "passed", "deployment_status": "deployed",
-                                 "resolution": "removed the unused import"})
-    assert patched.status_code == 200 and patched.json()["outcome"] == "resolved: validated fix deployed"
+    # The fix was validated in isolation and deployed. Only the system records that outcome (as the
+    # self-healing path does after a verified redeploy); the API refuses to accept it from a caller.
+    forged = client.patch(f"/api/incidents/{first['incident_id']}", headers=AUTH,
+                          json={"validation_status": "passed", "deployment_status": "deployed"})
+    assert forged.status_code == 422
+    from contextlib import contextmanager
+
+    from backend.core.database import get_db
+    from backend.main import app
+    from backend.models.tables import Incident
+    from backend.services import incident_service
+
+    with contextmanager(app.dependency_overrides[get_db])() as db:
+        row = db.get(Incident, first["incident_id"])
+        incident_service.update(db, row, validation_status="passed", deployment_status="deployed",
+                                resolution="removed the unused import")
+        db.commit()
+        assert incident_service.summary(row)["outcome"] == "resolved: validated fix deployed"
     client.post("/api/diagnose", json={"log": OOM}, headers=AUTH)
     # A similar crash later: the model is given the resolved incident, the unrelated OOM is not recalled.
     second = client.post("/api/diagnose", json={"log": SAME_CRASH_OTHER_POD}, headers=AUTH).json()

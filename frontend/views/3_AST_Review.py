@@ -5,6 +5,7 @@ import runpy
 from pathlib import Path
 import streamlit as st
 from client import setup, api, project_flow, authorized, need_admin
+import status
 
 setup("AST code review")
 project = project_flow(1)
@@ -67,7 +68,10 @@ with source_tab:
     )
     if p["approved"]:
         st.success("This exact source version is approved.")
-    if st.button("Approve reviewed source", disabled=not (authorized() and accepted and not p["approved"])):
+        if status.approval_line(p.get("approval")):
+            st.caption(status.approval_line(p["approval"]))
+    # Separation of duties: only an operator can approve source for release.
+    if st.button("Approve reviewed source", disabled=not (authorized("operator") and accepted and not p["approved"])):
         if api("POST", f"/api/projects/{pid}/approve", json={"content_hash": version}):
             st.rerun()
     st.caption(

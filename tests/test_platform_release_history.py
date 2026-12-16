@@ -287,7 +287,7 @@ def test_existing_history_migrates_to_platform_release_columns(tmp_path):
                                 "deployed_at) VALUES ('nexora', 'nexora-app', 'old:healthy', '3', 'healthy', "
                                 "CURRENT_TIMESTAMP)"))
     upgrade(engine)
-    assert HEAD == "0011_platform_release_history"
+    assert HEAD == "0012_approval_records"
     with engine.connect() as connection:
         assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar() == HEAD
         assert connection.execute(text("SELECT commit_sha, started_at, environment FROM deployments")).one() == (

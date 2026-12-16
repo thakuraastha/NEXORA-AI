@@ -55,7 +55,9 @@ the API stays internal and is used through Studio, as before.
 - **Two role axes.** The legacy `role` (viewer / developer / operator) is the *platform* capability and
   `operator` stays with the owner and the operators in `ACCESS_USERS_JSON`. `workspace_role` (admin /
   developer / viewer) applies inside a workspace. A registered developer is admin of their own workspace and a
-  platform `developer`, so no existing operator check widens.
+  platform `developer`, so no existing operator check widens. Approving source, releases, rollbacks,
+  deliveries and self-healing redeploys is operator-only (separation of duties, `docs/ACCESS_GUIDE.md` §7), so
+  a workspace account cannot approve its own source.
 - **Workspace isolation is enforced in the data layer.** Every ORM query on a tenant model (projects,
   generation jobs and plans) is filtered to the caller's workspace (`backend/core/database.py`), including
   look-ups by id, and new rows are stamped with it. Anonymous callers see no projects. Background workers run

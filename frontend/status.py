@@ -77,6 +77,7 @@ HINTS = {
     "escalated": "Automatic recovery is exhausted or unsafe; an operator must investigate the signal.",
     "rejected": "An operator rejected the plan; the workload is unchanged. Remediate manually or start a new run.",
     "superseded": "A newer run for the same failure replaced this one; follow that run.",
+    "stale": "The Deployment changed after this plan was validated; start a new run for the current version.",
     "inactive": "A newer delivery replaced this one; follow the newest delivery.",
     "cancelled": "Stopped before completion; start it again if it is still needed.",
     "skipped": "The job did not run because a condition or an earlier job prevented it; open the workflow.",
@@ -157,3 +158,24 @@ def show(value, caption=None):
     advice = hint(value)
     if advice:
         st.caption(advice)
+
+
+def approval_line(approval):
+    """Who approved which exact artifact, from an approval record: approver, role, time, hash, commit, digest."""
+    if not approval:
+        return None
+
+    def short(value, keep=16):
+        return value if len(value) <= keep + 1 else value[:keep] + "…"
+
+    when = (approval.get("approved_at") or "")[:19].replace("T", " ")
+    parts = [f"Approved by {approval.get('approver') or 'unknown'} ({approval.get('approver_role') or 'unknown'})"]
+    if when:
+        parts.append(when + " UTC")
+    if approval.get("content_hash"):
+        parts.append("hash " + short(approval["content_hash"]))
+    if approval.get("source_revision"):
+        parts.append("commit " + approval["source_revision"][:12])
+    if approval.get("image_digest"):
+        parts.append("digest " + short(approval["image_digest"], 23))
+    return " · ".join(parts)

@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import ForeignKey, JSON, String, Text, Index, UniqueConstraint, text
+from sqlalchemy import DDL, ForeignKey, JSON, String, Text, Index, UniqueConstraint, event, text
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.core.database import Base
 
@@ -447,6 +447,61 @@ class AccessToken(Base):
     expires_at: Mapped[datetime | None] = mapped_column(default=None)
     last_used_at: Mapped[datetime | None] = mapped_column(default=None)
     revoked_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class ApprovalRecord(Base):
+    """Append-only evidence that an identified approver authorised one exact artifact (migration 0012).
+
+    subject_type / subject_id name what was approved: ``project_source`` (a project id; content_hash is the
+    source hash), ``release`` (``<environment>/<deployment>``; binds a source approval to the commit and the
+    image digest a release resolved), ``delivery`` (a GitHub delivery id) or ``healing_run`` (a run id;
+    content_hash is the validated plan hash). parent_id links a release binding to the source approval it
+    narrows. use_key is set for single-use subjects (a delivery or a healing run is approved at most once).
+    Rows are never updated or deleted: the ORM refuses it below and SQLite triggers refuse it in the database.
+    """
+
+    __tablename__ = "approval_records"
+    __table_args__ = (Index("ix_approval_records_subject", "subject_type", "subject_id"),
+                      UniqueConstraint("use_key", name="uq_approval_records_use_key"),
+                      {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(primary_key=True)
+    subject_type: Mapped[str] = mapped_column(String(32))
+    subject_id: Mapped[str] = mapped_column(String(120))
+    workspace_id: Mapped[int | None] = mapped_column(default=None)
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    source_revision: Mapped[str] = mapped_column(String(40), default="")
+    image_digest: Mapped[str | None] = mapped_column(String(71), default=None)
+    approver: Mapped[str] = mapped_column(String(100))
+    approver_role: Mapped[str] = mapped_column(String(16))
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("approval_records.id"), default=None, index=True)
+    use_key: Mapped[str | None] = mapped_column(String(120), default=None)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ImmutableRecordError(RuntimeError):
+    pass
+
+
+@event.listens_for(ApprovalRecord, "before_update")
+def _approval_update(mapper, connection, target):
+    raise ImmutableRecordError("Approval records are append-only; record a new approval instead")
+
+
+@event.listens_for(ApprovalRecord, "before_delete")
+def _approval_delete(mapper, connection, target):
+    raise ImmutableRecordError("Approval records are append-only and cannot be deleted")
+
+
+# The same rule in the database, for writes that bypass the ORM unit of work (bulk UPDATE/DELETE, raw SQL).
+APPROVAL_TRIGGERS = [
+    "CREATE TRIGGER IF NOT EXISTS approval_records_no_update BEFORE UPDATE ON approval_records "
+    "BEGIN SELECT RAISE(ABORT, 'approval records are append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS approval_records_no_delete BEFORE DELETE ON approval_records "
+    "BEGIN SELECT RAISE(ABORT, 'approval records are append-only'); END",
+]
+for _statement in APPROVAL_TRIGGERS:
+    event.listen(ApprovalRecord.__table__, "after_create", DDL(_statement).execute_if(dialect="sqlite"))
 
 
 # Rows owned by a workspace: every ORM query on these is limited to the request's workspace.

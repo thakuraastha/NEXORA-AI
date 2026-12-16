@@ -1,11 +1,15 @@
-"""Incident memory API: browse and search past failures; record verified fix outcomes."""
+"""Incident memory API: browse and search past failures; annotate them (operators only).
+
+Validation and deployment outcomes are never set here: only the system writes them, from a verified isolated
+validation or a verified redeployment (healing_service). Those two fields decide whether an incident's fix is
+trusted knowledge for later diagnoses, so a caller must not be able to declare them."""
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
-from backend.core.security import admin, redact
+from backend.core.security import admin, operator_required, redact
 from backend.models.tables import Incident
 from backend.services import incident_service
 from backend.services.rag_service import retrieval_query
@@ -15,8 +19,8 @@ router = APIRouter(tags=["Incidents"], dependencies=[Depends(admin)])
 
 
 class IncidentOutcome(BaseModel):
-    validation_status: str | None = None
-    deployment_status: str | None = None
+    # validation_status / deployment_status are refused (422): they come only from verified outcomes.
+    model_config = ConfigDict(extra="forbid")
     resolution: str | None = Field(default=None, max_length=3000)
 
 
@@ -71,12 +75,11 @@ def incident(incident_id: int, db: Session = Depends(get_db)):
             "project_id": row.project_id, "diagnosis_id": row.diagnosis_id}
 
 
-@router.patch("/api/incidents/{incident_id}")
+@router.patch("/api/incidents/{incident_id}", dependencies=[Depends(operator_required)])
 def record_outcome(incident_id: int, body: IncidentOutcome, db: Session = Depends(get_db)):
     row = db.get(Incident, incident_id)
     if row is None:
         raise HTTPException(404, "Incident not found")
-    incident_service.update(db, row, validation_status=body.validation_status,
-                            deployment_status=body.deployment_status, resolution=body.resolution)
+    incident_service.update(db, row, resolution=body.resolution)
     db.commit()
     return incident_service.summary(row)
