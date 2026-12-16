@@ -226,6 +226,8 @@ class KubernetesService:
 
         # None means "never renewed". Not 0: time.monotonic() counts from boot, so on a machine that booted
         # minutes ago (a fresh CI worker) "now - 0" is below the threshold and a due renewal would be skipped.
+        if getattr(self, "lease", None) is None:
+            return  # no operation Lease is held (before acquire or after release): nothing to keep alive
         last = getattr(self, "renewed_at", None)
         if last is None or time.monotonic() - last >= self.lease_seconds() / 3:
             self.renew()
@@ -352,6 +354,8 @@ class KubernetesService:
             if exc.status not in {404, 409}:
                 raise
         finally:
+            # Released: a later keep_alive must not try to renew a Lease this operation no longer holds.
+            self.lease, self.renewed_at = None, None
             self.local_lock.close()
 
     def operation_holder(self):

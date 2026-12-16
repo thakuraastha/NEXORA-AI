@@ -1,0 +1,36 @@
+# Base Deployment the rollout trial harness (scripts/measure_rollout_trials.py) copies for each run.
+# Its app container serves the FastAPI source the harness mounts as the `source` volume.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: fixture-source, namespace: nexora-ablation}
+data:
+  __init__.py: ""
+  main.py: |
+    from fastapi import FastAPI
+    app = FastAPI()
+    @app.get('/health')
+    def health():
+        return {'status': 'ok'}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fixture, namespace: nexora-ablation}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: fixture}}
+  template:
+    metadata: {labels: {app: fixture}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: app
+        image: PLATFORM_IMAGE
+        command: [uvicorn, 'main:app', --app-dir, /source, --host, '0.0.0.0', --port, '8000']
+        env: [{name: PYTHONDONTWRITEBYTECODE, value: '1'}]
+        ports: [{name: http, containerPort: 8000}]
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        resources: {requests: {cpu: 50m, memory: 96Mi}, limits: {cpu: 500m, memory: 256Mi}}
+        readinessProbe: {httpGet: {path: /health, port: http}, periodSeconds: 2}
+        volumeMounts: [{name: source, mountPath: /source, readOnly: true}]
+      volumes: [{name: source, configMap: {name: fixture-source}}]

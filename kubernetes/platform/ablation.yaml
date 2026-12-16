@@ -18,7 +18,8 @@ rules:
   verbs: [get, list, watch, create, delete]
 - apiGroups: [coordination.k8s.io]
   resources: [leases]
-  verbs: [get, create, delete]
+  # update: the release verifier renews its Lease during long verifications (fenced writes).
+  verbs: [get, create, update, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

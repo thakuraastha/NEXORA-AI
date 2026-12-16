@@ -476,3 +476,14 @@ def test_keep_alive_renews_when_the_machine_booted_moments_ago(env, monkeypatch)
     monkeypatch.setattr(time, "monotonic", lambda: 5.0)
     kube.keep_alive()
     assert env.server.lease.metadata.resource_version != version
+
+
+def test_keep_alive_does_nothing_without_a_held_lease(env):
+    """Waiting for a fixture before acquire (the trial harness) or after release must not renew anything."""
+    kube = controller(env.server, env.root, "a")
+    kube.keep_alive()  # never acquired: no Lease to renew, no error
+    assert env.server.lease is None
+    kube.acquire(NAME)
+    kube.release()
+    kube.keep_alive()  # released: does not try to renew the deleted Lease
+    assert env.server.lease is None
