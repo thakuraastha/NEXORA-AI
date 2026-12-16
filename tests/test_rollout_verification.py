@@ -280,3 +280,68 @@ def test_evidence_is_redacted_before_it_is_stored(client, restores):
     result = deploy(ObservedCluster(leaky), "nexora-app", "new:broken", db)
     assert result["failure_class"] == rc.APPLICATION_CRASH
     assert not any("abc123secret" in line for line in result["failure"]["evidence"])
+
+
+def stale_stall(minutes_ago=60):
+    import datetime as dt
+
+    condition = progress_deadline_exceeded()
+    condition["lastUpdateTime"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes_ago)).isoformat()
+    return condition
+
+
+def with_condition(observed, condition):
+    observed = copy.deepcopy(observed)
+    observed["deployment"]["status"]["conditions"] = [condition]
+    return observed
+
+
+def test_a_stall_left_over_from_an_earlier_rollout_does_not_reject_a_healthy_release():
+    """Live trial finding (16 Dec): after a failed rollout is restored, ProgressDeadlineExceeded can linger."""
+    stale = stale_stall()
+    outcome, _ = run([(0, with_condition(CREATING, stale)), (8, with_condition(STARTED, stale)),
+                      (12, with_condition(converged(), stale))])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_stall_reported_during_this_rollout_still_rejects_it():
+    fresh = stale_stall(minutes_ago=0)
+    outcome, _ = run([(0, with_condition(CREATING, fresh))])
+    assert not outcome.accepted and outcome.expired == "startup"
+
+
+def test_progress_deadline_counts_only_for_the_observed_current_spec_and_this_wait():
+    import datetime as dt
+
+    from backend.services.kubernetes_service import progress_deadline_exceeded as exceeded
+    from tests.rollout_fixtures import deployment as dep
+
+    now = dt.datetime.now(dt.timezone.utc)
+    assert exceeded(dep(conditions=[progress_deadline_exceeded()]))  # no time given: as before
+    assert not exceeded(dep(conditions=[progress_deadline_exceeded()], observed=3, generation=4))  # not observed yet
+    assert not exceeded(dep(conditions=[stale_stall()]), since=now)
+    assert exceeded(dep(conditions=[stale_stall(minutes_ago=0)]), since=now - dt.timedelta(seconds=5))
+
+
+def test_wait_healthy_ignores_a_stale_stall_while_the_restored_release_settles():
+    from backend.services.rollback_service import wait_healthy
+    from tests.rollout_fixtures import deployment as dep
+
+    settling = dep(total=2, ready=1, updated=1, available=1, unavailable=0, conditions=[stale_stall()])
+    settling["status"]["terminatingReplicas"] = 1  # the failed pod is still terminating
+
+    class Kube:
+        rollout_timeout = 30
+        reads = 0
+
+        def raw(self, name):
+            self.reads += 1
+            return settling if self.reads < 3 else dep(conditions=[stale_stall()])
+
+    import backend.services.rollback_service as rs
+
+    original, rs.time.sleep = rs.time.sleep, lambda seconds: None
+    try:
+        assert wait_healthy(Kube(), "nexora-app")["status"]["readyReplicas"] == 1
+    finally:
+        rs.time.sleep = original

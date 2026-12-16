@@ -28,6 +28,39 @@ def healthy(data):
     )
 
 
+def progress_deadline_exceeded(deployment, since=None):
+    """True when the Deployment's Progressing condition says its CURRENT rollout exceeded its deadline.
+
+    A condition left over from an earlier rollout does not count. After a failed rollout is restored, Kubernetes
+    can keep ProgressDeadlineExceeded while the failed pod is still terminating; reading it as a new failure
+    wrongly fails the restore, or rejects the next (healthy) release outright. So the condition counts only when
+    the controller has observed the current spec and, when `since` (a UTC datetime) is given, when it was last
+    updated at or after `since`, i.e. during the wait that is reading it."""
+    import datetime as _dt
+
+    meta, status = deployment.get("metadata") or {}, deployment.get("status") or {}
+    if status.get("observedGeneration", 0) < meta.get("generation", 1):
+        return False
+    for condition in status.get("conditions") or []:
+        if condition.get("type") != "Progressing" or condition.get("reason") != "ProgressDeadlineExceeded":
+            continue
+        if since is None:
+            return True
+        stamp = condition.get("lastUpdateTime") or condition.get("lastTransitionTime")
+        if isinstance(stamp, str):
+            try:
+                stamp = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                return True  # unreadable time: keep the old behaviour rather than ignore a stall
+        if stamp is None:
+            return True
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=_dt.timezone.utc)
+        if stamp >= since - _dt.timedelta(seconds=1):
+            return True
+    return False
+
+
 class KubernetesService:
     def __init__(self, write=False, environment="production"):
         from kubernetes import client, config
@@ -226,6 +259,8 @@ class KubernetesService:
 
         # None means "never renewed". Not 0: time.monotonic() counts from boot, so on a machine that booted
         # minutes ago (a fresh CI worker) "now - 0" is below the threshold and a due renewal would be skipped.
+        if getattr(self, "lease", None) is None:
+            return  # no operation Lease is held (before acquire or after release): nothing to keep alive
         last = getattr(self, "renewed_at", None)
         if last is None or time.monotonic() - last >= self.lease_seconds() / 3:
             self.renew()
@@ -352,6 +387,8 @@ class KubernetesService:
             if exc.status not in {404, 409}:
                 raise
         finally:
+            # Released: a later keep_alive must not try to renew a Lease this operation no longer holds.
+            self.lease, self.renewed_at = None, None
             self.local_lock.close()
 
     def operation_holder(self):

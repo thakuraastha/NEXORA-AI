@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: rollout-trials, namespace: nexora, labels: {app: rollout-trials}}
+spec:
+  restartPolicy: Never
+  serviceAccountName: nexora-experiment
+  securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+  containers:
+  - name: trials
+    image: PLATFORM_IMAGE
+    command: [sh, -c, 'python -m scripts.measure_rollout_trials --output-root /tmp/trials --resource-profile "c3-standard-8 (8 vCPU, 32 GiB), K3s single node" --availability-probe; echo TRIALS_EXIT=$?; sleep 1800']
+    env:
+    - {name: NEXORA_ABLATION_NAMESPACE, value: nexora-ablation}
+    - {name: HOME, value: /tmp}
+    - {name: PYTHONDONTWRITEBYTECODE, value: '1'}
+    securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+    resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: '1', memory: 1Gi}}
+    volumeMounts: [{name: tmp, mountPath: /tmp}]
+  volumes: [{name: tmp, emptyDir: {sizeLimit: 512Mi}}]

@@ -133,22 +133,23 @@ operation receipt of the failed deployment row and returned by `/api/deployment-
 ### Running rollout trials on the VM
 
 `scripts/measure_rollout_trials.py` runs against the `nexora-ablation` namespace only. It needs the namespace
-and experiment RBAC (`kubernetes/platform/ablation.yaml`) and a healthy `fixture` Deployment there, as the
-24 November harness did; check both first. Each run creates its own `rollout-trial-<run id>` Deployment,
+and experiment RBAC (`kubernetes/platform/ablation.yaml`) and the healthy `fixture` Deployment it copies
+(`kubernetes/platform/ablation-fixture.yaml`). Each run creates its own `rollout-trial-<run id>` Deployment,
 Service and ConfigMap and deletes them at the end (`--keep-fixture` keeps them). Trials inject faults: do not
 run them during a demo or while another release is in progress.
 
+The runner is a Pod in `nexora`, so it must satisfy the Kyverno workload policy there (digest-pinned image,
+non-root, no capabilities, limits); `kubernetes/platform/rollout-trials-pod.yaml` does. Both manifests take the
+running platform image (`PLATFORM_IMAGE`). Change the runner's arguments in the manifest for other variations.
+
 ```bash
 gcloud compute ssh nexora-vm --zone asia-south1-b --tunnel-through-iap
-sudo k3s kubectl apply -f kubernetes/platform/ablation.yaml
-sudo k3s kubectl -n nexora-ablation get deploy fixture          # must exist and be Ready
 IMAGE=$(sudo k3s kubectl -n nexora get deploy nexora-backend -o jsonpath='{.spec.template.spec.containers[0].image}')
-sudo k3s kubectl -n nexora run rollout-trials --restart=Never --image="$IMAGE" \
-  --overrides='{"spec":{"serviceAccountName":"nexora-experiment"}}' \
-  --env NEXORA_ABLATION_NAMESPACE=nexora-ablation --command -- sh -c \
-  'python -m scripts.measure_rollout_trials --output-root /tmp/trials \
-     --resource-profile "c3-standard-8, k3s single node" --availability-probe; sleep 900'
-sudo k3s kubectl -n nexora logs -f rollout-trials                # one line per trial
+sudo k3s kubectl apply -f kubernetes/platform/ablation.yaml
+sed "s|PLATFORM_IMAGE|$IMAGE|" kubernetes/platform/ablation-fixture.yaml | sudo k3s kubectl apply -f -
+sudo k3s kubectl -n nexora-ablation rollout status deploy/fixture
+sed "s|PLATFORM_IMAGE|$IMAGE|" kubernetes/platform/rollout-trials-pod.yaml | sudo k3s kubectl apply -f -
+sudo k3s kubectl -n nexora logs -f rollout-trials                # one line per trial; TRIALS_EXIT at the end
 sudo k3s kubectl -n nexora cp rollout-trials:/tmp/trials ./rollout-trials
 sudo k3s kubectl -n nexora delete pod rollout-trials
 ```

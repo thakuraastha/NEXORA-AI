@@ -71,9 +71,11 @@ class RolloutOutcome:
         return self.classification.failure_class == HEALTHY
 
 
-def _progress_deadline_exceeded(deployment):
-    return any(c.get("type") == "Progressing" and c.get("reason") == "ProgressDeadlineExceeded"
-               for c in (deployment.get("status") or {}).get("conditions") or [])
+def _progress_deadline_exceeded(deployment, since=None):
+    # Only a stall of the current rollout counts, not one left over from an earlier failed release.
+    from backend.services.kubernetes_service import progress_deadline_exceeded
+
+    return progress_deadline_exceeded(deployment, since)
 
 
 def _api_error_text(exc):
@@ -87,9 +89,13 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
     """Follow the rollout of `name` until it is accepted or rejected. `kube.rollout_snapshot(name)` supplies each
     observation; `smoke(name)` is NEXORA's HTTP check (skipped when None). Transient API errors are retried up to
     `max_api_errors` consecutive times before the rollout is rejected as an infrastructure failure."""
+    import datetime as _dt
+
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
     start = clock() if started_at is None else started_at
+    # Wall-clock start for the Progressing condition's lastUpdateTime (the controller's clock).
+    wall_start = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=max(0.0, clock() - start))
     timings = {}
     phase = "startup"
     phase_started = start
@@ -122,7 +128,7 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
         desired = (deployment.get("spec") or {}).get("replicas", 1)
         if fatal_signals(snapshot):
             return finish(stability_broken=phase == "stabilization")
-        stalled = _progress_deadline_exceeded(deployment)
+        stalled = _progress_deadline_exceeded(deployment, wall_start)
 
         if phase == "startup":
             if len(pods) >= desired and pods and all(pod_started(p) for p in pods):
