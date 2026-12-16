@@ -224,7 +224,10 @@ class KubernetesService:
         """Renew the Lease when a third of its duration has passed since the last renewal (long verifications)."""
         import time
 
-        if time.monotonic() - getattr(self, "renewed_at", 0) >= self.lease_seconds() / 3:
+        # None means "never renewed". Not 0: time.monotonic() counts from boot, so on a machine that booted
+        # minutes ago (a fresh CI worker) "now - 0" is below the threshold and a due renewal would be skipped.
+        last = getattr(self, "renewed_at", None)
+        if last is None or time.monotonic() - last >= self.lease_seconds() / 3:
             self.renew()
 
     def acquire(self, name):
