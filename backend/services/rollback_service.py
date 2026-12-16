@@ -3,7 +3,7 @@ import json
 import time
 from fastapi import HTTPException
 from backend.core.config import settings
-from backend.services.kubernetes_service import healthy
+from backend.services.kubernetes_service import healthy, progress_deadline_exceeded
 from backend.models.tables import Deployment, OperationReceipt, RollbackEvent
 from backend.core.telemetry import operation, OUTCOMES
 from backend.services.environments import PRODUCTION, environment, running_digest
@@ -53,16 +53,16 @@ class _KeepAlive:
 
 
 def wait_healthy(kube, name):
+    import datetime as _dt
+
+    since = _dt.datetime.now(_dt.timezone.utc)
     deadline = time.monotonic() + getattr(kube, "rollout_timeout", settings().rollout_timeout)
     while time.monotonic() < deadline:
         keep_alive(kube)
         current = kube.raw(name)
         if healthy(current):
             return current
-        if any(
-            c.get("type") == "Progressing" and c.get("reason") == "ProgressDeadlineExceeded"
-            for c in current.get("status", {}).get("conditions", [])
-        ):
+        if progress_deadline_exceeded(current, since):  # a stall left over from an earlier rollout is ignored
             raise TimeoutError("Kubernetes progress deadline exceeded")
         time.sleep(2)
     raise TimeoutError("Deployment readiness verification timed out")
