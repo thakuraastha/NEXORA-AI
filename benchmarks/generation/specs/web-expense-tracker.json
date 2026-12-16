@@ -1,0 +1,223 @@
+{
+  "id": "web-expense-tracker",
+  "title": "Expense tracker with running total",
+  "profile": "fastapi-web",
+  "categories": [
+    "crud",
+    "validation",
+    "api-integration",
+    "error-handling",
+    "unknown-id",
+    "responsive-layout"
+  ],
+  "requirement": "Build an expense tracker web app. API: POST /api/expenses with {description, amount} records an expense (description 1-100 characters, amount a number greater than 0 and at most 1000000, otherwise 422) and returns {id, description, amount} with status 201. GET /api/expenses lists expenses. DELETE /api/expenses/{expense_id} removes one with status 204 (404 for an unknown id). GET /api/expenses/summary returns {count, total} over all expenses (total 0 when there are none). Page: fields labelled \"Description\" and \"Amount\" and a button \"Add expense\" that records it through the API; the page shows the total from the API as \"Total: \" followed by the amount with two decimals (for example \"Total: 12.50\"); each expense is a list item with a \"Delete\" button that deletes it through the API. An amount of 0 or less is rejected: nothing is recorded and an error containing \"invalid\" or \"error\" is shown. Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "add",
+        "description": "Record an expense; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/expenses"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List expenses",
+        "routes": [
+          "GET /api/expenses"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete an expense; 204, 404 for an unknown id",
+        "routes": [
+          "DELETE /api/expenses/{expense_id}"
+        ]
+      },
+      {
+        "id": "summary",
+        "description": "Count and total of all expenses",
+        "routes": [
+          "GET /api/expenses/summary"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive page: add and delete expenses through the API and show 'Total: N.NN' from the API",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Single currency; no categories or dates."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "GET",
+        "path": "/api/expenses/summary",
+        "status": 200,
+        "expected_json": {
+          "count": 0,
+          "total": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/expenses",
+        "status": 201,
+        "request_json": {
+          "description": "Lunch",
+          "amount": 12.5
+        },
+        "expected_json": {
+          "id": 1,
+          "description": "Lunch",
+          "amount": 12.5
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/expenses/summary",
+        "status": 200,
+        "expected_json": {
+          "count": 1,
+          "total": 12.5
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/expenses",
+        "status": 422,
+        "request_json": {
+          "description": "Refund",
+          "amount": -3
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/expenses/7",
+        "status": 404
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/expenses/1",
+        "status": 204
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/expenses",
+      "summary": "Record an expense",
+      "request": {
+        "description": "string, 1-100 characters",
+        "amount": "number, > 0 and <= 1000000"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "description": "string",
+          "amount": "number"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "description missing or too long, or amount not in (0, 1000000]"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/expenses",
+      "summary": "List expenses",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "description": "string",
+            "amount": "number"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/expenses/{expense_id}",
+      "summary": "Delete an expense",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/expenses/summary",
+      "summary": "Count and total",
+      "success": {
+        "status": 200,
+        "body": {
+          "count": "integer",
+          "total": "number"
+        }
+      },
+      "errors": []
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "add",
+      "description": "Fill 'Description' and 'Amount', press 'Add expense': the total shown matches the API summary",
+      "calls": {
+        "method": "POST",
+        "path": "/api/expenses"
+      }
+    },
+    {
+      "id": "invalid",
+      "description": "Add an amount of 0: an error with 'invalid' or 'error' is shown and nothing is recorded",
+      "calls": null
+    },
+    {
+      "id": "delete",
+      "description": "Press 'Delete' in an expense's list item",
+      "calls": {
+        "method": "DELETE",
+        "path": "/api/expenses/{expense_id}"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_expense_tracker.py"
+}

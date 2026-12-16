@@ -86,9 +86,19 @@ def run():
         "scope": "One two-function Python microtask bundle per model, same prompt, independent tests in restricted Kubernetes Jobs. Not a benchmark of arbitrary app generation or a global quality ranking.",
         "rows": rows,
     }
-    target = ROOT / "data/model-benchmarks.json"
-    target.write_text(json.dumps(report, indent=2))
+    record(report)
     return report
+
+
+def record(report, folder=None):
+    """Write a new timestamped report; earlier observations are never overwritten."""
+    folder = folder or ROOT / "data/model-benchmarks"
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = folder / f"model-benchmarks-{stamp}.json"
+    with target.open("x") as handle:  # "x": fails instead of replacing an existing report
+        handle.write(json.dumps(report, indent=2))
+    return target
 
 
 if __name__ == "__main__":

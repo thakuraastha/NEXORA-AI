@@ -1,0 +1,215 @@
+{
+  "id": "web-recipe-browser",
+  "title": "Recipe list with detail navigation",
+  "profile": "fastapi-web",
+  "categories": [
+    "navigation",
+    "unknown-id",
+    "api-integration",
+    "validation",
+    "empty-state",
+    "responsive-layout"
+  ],
+  "requirement": "Build a recipe browser web app. API: POST /api/recipes with {name, ingredients} adds a recipe (name 1-100 characters, ingredients a list of 1-30 non-empty strings, otherwise 422) and returns {id, name, ingredients} with status 201. GET /api/recipes lists recipes. GET /api/recipes/{recipe_id} returns one recipe or 404. Page: the home view lists recipe names as links; when there are none it shows \"No recipes yet\". Clicking a recipe name opens its detail view at the URL /#/recipes/{id}, which loads the recipe from GET /api/recipes/{id} and shows the name as a heading and each ingredient as a list item, plus a link \"Back to recipes\" to the list. Opening /#/recipes/{id} directly for an id that does not exist shows \"Recipe not found\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "add",
+        "description": "Add a recipe; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/recipes"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List recipes",
+        "routes": [
+          "GET /api/recipes"
+        ]
+      },
+      {
+        "id": "detail",
+        "description": "Read one recipe; 404 for an unknown id",
+        "routes": [
+          "GET /api/recipes/{recipe_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Hash-routed list and detail views (#/recipes/{id}) with 'Recipe not found' and 'No recipes yet'",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Recipes are added through the API; the page only browses them."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "GET",
+        "path": "/api/recipes/1",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/api/recipes",
+        "status": 201,
+        "request_json": {
+          "name": "Pancakes",
+          "ingredients": [
+            "flour",
+            "milk",
+            "egg"
+          ]
+        },
+        "expected_json": {
+          "id": 1,
+          "name": "Pancakes",
+          "ingredients": [
+            "flour",
+            "milk",
+            "egg"
+          ]
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/recipes/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "name": "Pancakes"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/recipes",
+        "status": 422,
+        "request_json": {
+          "name": "Toast",
+          "ingredients": []
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/recipes",
+      "summary": "Add a recipe",
+      "request": {
+        "name": "string, 1-100 characters",
+        "ingredients": "list of 1-30 non-empty strings"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "ingredients": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "name missing or too long, or ingredients empty, too many or containing an empty string"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/recipes",
+      "summary": "List recipes",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "name": "string",
+            "ingredients": [
+              "string"
+            ]
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/recipes/{recipe_id}",
+      "summary": "Read one recipe",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "ingredients": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "empty-state",
+      "description": "Open the home view with no recipes: 'No recipes yet' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/recipes"
+      }
+    },
+    {
+      "id": "open-detail",
+      "description": "Click a recipe name: the URL becomes /#/recipes/{id}, a heading shows the name and ingredients are list items",
+      "calls": {
+        "method": "GET",
+        "path": "/api/recipes/{recipe_id}"
+      }
+    },
+    {
+      "id": "back",
+      "description": "Click 'Back to recipes': the list is shown again",
+      "calls": null
+    },
+    {
+      "id": "unknown",
+      "description": "Open /#/recipes/{unknown id}: 'Recipe not found' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/recipes/{recipe_id}"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 the detail view has no horizontal scrolling",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_recipe_browser.py"
+}

@@ -1,0 +1,201 @@
+{
+  "id": "api-polls",
+  "title": "Polls with voting",
+  "profile": "fastapi-hello",
+  "categories": [
+    "crud",
+    "validation",
+    "unknown-id",
+    "error-handling"
+  ],
+  "requirement": "Build a polling API. POST /polls with {question, options} creates a poll (question 1-200 characters, options a list of 2 to 6 distinct non-empty strings, otherwise 422) and returns {id, question, options} with status 201, where options is a list of {id, text, votes} with option ids numbered 1, 2, ... in the given order and votes 0. POST /polls/{poll_id}/votes with {option_id} adds one vote and returns {option_id, votes}; 404 for an unknown poll, 422 for an option_id that is not in the poll. GET /polls/{poll_id}/results returns {poll_id, total_votes, options} (404 for an unknown poll).",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create a poll with 2-6 distinct options; 201; 422 invalid",
+        "routes": [
+          "POST /polls"
+        ]
+      },
+      {
+        "id": "vote",
+        "description": "Vote for an option; 404 unknown poll; 422 unknown option",
+        "routes": [
+          "POST /polls/{poll_id}/votes"
+        ]
+      },
+      {
+        "id": "results",
+        "description": "Vote totals; 404 unknown poll",
+        "routes": [
+          "GET /polls/{poll_id}/results"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/polls",
+        "status": 201,
+        "request_json": {
+          "question": "Tea or coffee?",
+          "options": [
+            "tea",
+            "coffee"
+          ]
+        },
+        "expected_json": {
+          "id": 1,
+          "question": "Tea or coffee?"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/polls/1/votes",
+        "status": 200,
+        "request_json": {
+          "option_id": 2
+        },
+        "expected_json": {
+          "option_id": 2,
+          "votes": 1
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/polls/1/results",
+        "status": 200,
+        "expected_json": {
+          "poll_id": 1,
+          "total_votes": 1
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/polls/1/votes",
+        "status": 422,
+        "request_json": {
+          "option_id": 9
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/polls/5/votes",
+        "status": 404,
+        "request_json": {
+          "option_id": 1
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/polls",
+        "status": 422,
+        "request_json": {
+          "question": "One?",
+          "options": [
+            "only"
+          ]
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/polls",
+      "summary": "Create a poll",
+      "request": {
+        "question": "string, 1-200",
+        "options": "list of 2-6 distinct non-empty strings"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "question": "string",
+          "options": [
+            {
+              "id": "integer",
+              "text": "string",
+              "votes": "integer"
+            }
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "question invalid, or options not 2-6 distinct non-empty strings"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/polls/{poll_id}/votes",
+      "summary": "Vote",
+      "request": {
+        "option_id": "integer"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "option_id": "integer",
+          "votes": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no poll has this id"
+        },
+        {
+          "status": 422,
+          "when": "option_id missing or not an option of this poll"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/polls/{poll_id}/results",
+      "summary": "Results",
+      "success": {
+        "status": 200,
+        "body": {
+          "poll_id": "integer",
+          "total_votes": "integer",
+          "options": [
+            {
+              "id": "integer",
+              "text": "string",
+              "votes": "integer"
+            }
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no poll has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_polls.py"
+}

@@ -1,0 +1,167 @@
+{
+  "id": "api-notes-search",
+  "title": "Notes search with pagination",
+  "profile": "fastapi-notes",
+  "categories": [
+    "search-filter",
+    "validation",
+    "unknown-id",
+    "empty-state",
+    "error-handling"
+  ],
+  "requirement": "Build a notes API with search. POST /notes with {title, body} creates a note (title 1-200 characters, body 0-5000 characters defaulting to \"\"; otherwise 422) and returns {id, title, body} with status 201. GET /notes/search?q=text&limit=N&offset=M returns {total, items}: the notes whose title or body contains q case-insensitively (q 1-100 characters, required), ordered by id, total being the number of all matches and items at most limit of them starting at offset (limit 1-50, default 10; offset at least 0, default 0); invalid q, limit or offset returns 422. GET /notes/{note_id} returns one note or 404; the /notes/search route must not be treated as a note id.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create a note; 201; 422 invalid",
+        "routes": [
+          "POST /notes"
+        ]
+      },
+      {
+        "id": "search",
+        "description": "Case-insensitive search with total, limit and offset; 422 invalid parameters",
+        "routes": [
+          "GET /notes/search"
+        ]
+      },
+      {
+        "id": "read",
+        "description": "Read a note; 404 unknown",
+        "routes": [
+          "GET /notes/{note_id}"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/notes",
+        "status": 201,
+        "request_json": {
+          "title": "Groceries",
+          "body": "milk and bread"
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Groceries",
+          "body": "milk and bread"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/notes/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "title": "Groceries"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/notes/2",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/notes",
+        "status": 422,
+        "request_json": {
+          "title": "",
+          "body": "untitled"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/notes",
+      "summary": "Create a note",
+      "request": {
+        "title": "string, 1-200",
+        "body": "string, 0-5000, default \"\""
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "body": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title missing, empty or too long, or body too long"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/notes/search",
+      "summary": "Search notes",
+      "query": {
+        "q": "required, 1-100 characters",
+        "limit": "optional integer 1-50, default 10",
+        "offset": "optional integer >= 0, default 0"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "total": "integer",
+          "items": [
+            {
+              "id": "integer",
+              "title": "string",
+              "body": "string"
+            }
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "q missing, empty or over 100 characters; limit not 1-50; offset below 0"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/notes/{note_id}",
+      "summary": "Read a note",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "body": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_notes_search.py"
+}

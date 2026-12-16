@@ -1,0 +1,93 @@
+{
+  "id": "api-text-stats",
+  "title": "Text statistics API",
+  "profile": "fastapi-hello",
+  "categories": [
+    "validation",
+    "error-handling"
+  ],
+  "requirement": "Build a text statistics API. POST /text/stats with {text} returns {characters, words, lines, top_word}: characters is the length of the text, words the number of whitespace-separated words, lines the number of newline characters plus 1, and top_word the most frequent word after lowercasing and stripping the punctuation .,!?;: from both ends of each word (ties go to the alphabetically first word). Text that is missing, longer than 10000 characters, or has no word characters returns 422.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "stats",
+        "description": "Character, word and line counts and the most frequent word; 422 for empty or too long text",
+        "routes": [
+          "POST /text/stats"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/text/stats",
+        "status": 200,
+        "request_json": {
+          "text": "The cat. The dog!\nthe end"
+        },
+        "expected_json": {
+          "characters": 25,
+          "words": 6,
+          "lines": 2,
+          "top_word": "the"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/text/stats",
+        "status": 422,
+        "request_json": {
+          "text": "   "
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/text/stats",
+        "status": 422,
+        "request_json": {}
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/text/stats",
+      "summary": "Text statistics",
+      "request": {
+        "text": "string, 1-10000 characters"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "characters": "integer",
+          "words": "integer",
+          "lines": "integer",
+          "top_word": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "text missing, over 10000 characters, or without word characters"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_text_stats.py"
+}

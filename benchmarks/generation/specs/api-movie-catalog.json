@@ -1,0 +1,169 @@
+{
+  "id": "api-movie-catalog",
+  "title": "Movie catalogue with filters",
+  "profile": "fastapi-hello",
+  "categories": [
+    "search-filter",
+    "validation",
+    "unknown-id",
+    "empty-state"
+  ],
+  "requirement": "Build a movie catalogue API. POST /movies with {title, genre, year} adds a movie (title 1-200 characters, genre 1-40 lowercase letters, year an integer from 1888 to 2100, otherwise 422) and returns {id, title, genre, year} with status 201. GET /movies lists movies and accepts optional filters genre (exact match) and min_year (integer; only movies from that year on); a non-integer min_year returns 422 and filters that match nothing return an empty list. GET /movies/{movie_id} returns one movie or 404.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "add",
+        "description": "Add a movie; 201; 422 invalid",
+        "routes": [
+          "POST /movies"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List movies filtered by optional genre and min_year; 422 for a non-integer min_year",
+        "routes": [
+          "GET /movies"
+        ]
+      },
+      {
+        "id": "read",
+        "description": "Read a movie; 404 unknown",
+        "routes": [
+          "GET /movies/{movie_id}"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/movies",
+        "status": 201,
+        "request_json": {
+          "title": "Alien",
+          "genre": "scifi",
+          "year": 1979
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Alien",
+          "genre": "scifi",
+          "year": 1979
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/movies/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "genre": "scifi"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/movies/9",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/movies",
+        "status": 422,
+        "request_json": {
+          "title": "Early",
+          "genre": "drama",
+          "year": 1700
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/movies",
+      "summary": "Add a movie",
+      "request": {
+        "title": "string, 1-200",
+        "genre": "string, 1-40 lowercase letters",
+        "year": "integer, 1888-2100"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "genre": "string",
+          "year": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title, genre or year missing or invalid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/movies",
+      "summary": "List movies",
+      "query": {
+        "genre": "optional exact genre",
+        "min_year": "optional integer"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "genre": "string",
+            "year": "integer"
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "min_year is not an integer"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/movies/{movie_id}",
+      "summary": "Read a movie",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "genre": "string",
+          "year": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_movie_catalog.py"
+}

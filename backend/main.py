@@ -24,6 +24,7 @@ from backend.api import (
     security_scans,
     platform_releases,
     auth,
+    acceptance,
 )
 
 
@@ -110,6 +111,7 @@ app.include_router(operations.router)
 
 app.include_router(deadcode.router)
 app.include_router(workflow.router)
+app.include_router(acceptance.router)
 app.include_router(repositories.router)
 app.include_router(github_account.router)
 app.include_router(security_scans.router)

@@ -1,0 +1,194 @@
+{
+  "id": "web-feedback-ratings",
+  "title": "Feedback form with average rating",
+  "profile": "fastapi-web",
+  "categories": [
+    "validation",
+    "form-submit",
+    "api-integration",
+    "empty-state",
+    "responsive-layout"
+  ],
+  "requirement": "Build a feedback web app. API: POST /api/feedback with {rating, comment} stores feedback (rating an integer from 1 to 5, comment 0-500 characters and optional, defaulting to \"\"; otherwise 422) and returns {id, rating, comment} with status 201. GET /api/feedback lists feedback. GET /api/feedback/stats returns {count, average}, where average is the mean rating rounded to one decimal, or null when there is no feedback. Page: a field labelled \"Rating\" (a number input or a select with 1 to 5), a field labelled \"Comment\" and a button \"Submit feedback\" that stores it through the API; the page shows the average from the API as \"Average rating: \" followed by the value with one decimal, or \"No ratings yet\" when there is none. Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "submit",
+        "description": "Store feedback; 201; 422 for an invalid rating or comment",
+        "routes": [
+          "POST /api/feedback"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List feedback",
+        "routes": [
+          "GET /api/feedback"
+        ]
+      },
+      {
+        "id": "stats",
+        "description": "Count and one-decimal average rating, null when empty",
+        "routes": [
+          "GET /api/feedback/stats"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive feedback form that submits through the API and shows the average or 'No ratings yet'",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "GET",
+        "path": "/api/feedback/stats",
+        "status": 200,
+        "expected_json": {
+          "count": 0,
+          "average": null
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/feedback",
+        "status": 201,
+        "request_json": {
+          "rating": 4,
+          "comment": "Good"
+        },
+        "expected_json": {
+          "id": 1,
+          "rating": 4,
+          "comment": "Good"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/feedback",
+        "status": 201,
+        "request_json": {
+          "rating": 5
+        },
+        "expected_json": {
+          "id": 2,
+          "rating": 5,
+          "comment": ""
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/feedback/stats",
+        "status": 200,
+        "expected_json": {
+          "count": 2,
+          "average": 4.5
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/feedback",
+        "status": 422,
+        "request_json": {
+          "rating": 6,
+          "comment": "Too high"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/feedback",
+      "summary": "Store feedback",
+      "request": {
+        "rating": "integer, 1-5, required",
+        "comment": "string, 0-500 characters, optional, default \"\""
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "rating": "integer 1-5",
+          "comment": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "rating missing or not an integer 1-5, or comment over 500 characters"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/feedback",
+      "summary": "List feedback",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "rating": "integer 1-5",
+            "comment": "string"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/feedback/stats",
+      "summary": "Count and average",
+      "success": {
+        "status": 200,
+        "body": {
+          "count": "integer",
+          "average": "number with one decimal, or null"
+        }
+      },
+      "errors": []
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "empty",
+      "description": "Open the page with no feedback: 'No ratings yet' is shown",
+      "calls": null
+    },
+    {
+      "id": "submit",
+      "description": "Set 'Rating', fill 'Comment', press 'Submit feedback': 'Average rating: N.N' matches the API",
+      "calls": {
+        "method": "POST",
+        "path": "/api/feedback"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_feedback_ratings.py"
+}

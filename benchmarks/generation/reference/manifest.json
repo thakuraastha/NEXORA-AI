@@ -1,0 +1,32 @@
+{
+  "description": "Self-check cases: each hand-written reference implementation must pass every stage of its spec, and each deliberately broken variant must fail at the named stage. Run with benchmarks/generation/selfcheck.py.",
+  "cases": [
+    {"spec": "api-bookstore", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-bookstore", "variant": "put-creates-unknown-id", "expect": {"static": "passed", "runtime": "failed", "browser": "skipped"}},
+    {"spec": "api-due-dates", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-movie-catalog", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-notes-search", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-polls", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-priority-tasks", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-priority-tasks", "variant": "filter-ignored", "expect": {"static": "passed", "runtime": "failed", "browser": "skipped"}},
+    {"spec": "api-stock-levels", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-tagged-notes", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-temperature", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "api-text-stats", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "skipped"}},
+    {"spec": "web-book-search", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-bookmarks", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-contact-form", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-counters", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-event-rsvp", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-expense-tracker", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-feedback-ratings", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-product-filter", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-recipe-browser", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-shopping-list", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-task-board", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-task-board", "variant": "frontend-not-wired", "expect": {"static": "passed", "runtime": "passed", "browser": "failed"}},
+    {"spec": "web-unit-converter", "variant": null, "expect": {"static": "passed", "runtime": "passed", "browser": "passed"}},
+    {"spec": "web-unit-converter", "variant": "no-narrow-layout", "expect": {"static": "passed", "runtime": "passed", "browser": "failed"}},
+    {"spec": "web-unit-converter", "variant": "wrong-endpoint", "expect": {"static": "passed", "runtime": "passed", "browser": "failed"}}
+  ]
+}
