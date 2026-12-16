@@ -44,13 +44,14 @@ def test_generation_result_and_job_receipt_commit_together(client, monkeypatch):
     body = approved(client)
     job = client.post("/api/generation-jobs", json=body, headers={"Authorization": "Bearer test-secret"}).json()["job_id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
-        row = db.get(GenerationJob, job)
-        row.status = "running"
+        from backend.services import transitions
+
+        transitions.change(db, db.get(GenerationJob, job), "running", actor="system:generation-worker")
         db.commit()
         result = generation(GenerateRequest(**body), db, job_id=job)
         assert db.get(GenerationJob, job).result_json["project_id"] == result["project_id"]
-        assert db.get(GenerationJob, job).status == "completed"
-    assert client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"}).json()["status"] == "completed"
+        assert db.get(GenerationJob, job).status == "awaiting_approval"
+    assert client.post("/api/generation-jobs/" + job + "/cancel", headers={"Authorization": "Bearer test-secret"}).json()["status"] == "awaiting_approval"
 
 
 def test_cancelled_result_cannot_create_project(client, monkeypatch):

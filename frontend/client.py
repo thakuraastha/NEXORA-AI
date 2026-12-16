@@ -74,6 +74,10 @@ def api(method, path, **kwargs):
         return None
     headers = {"Authorization": "Bearer " + token} if token else {}
     headers["X-Request-ID"] = action_id()
+    idempotency_key = kwargs.pop("idempotency_key", None)
+    if idempotency_key:
+        # A retried request (timeout, double click) returns the original job or release instead of a second one.
+        headers["Idempotency-Key"] = idempotency_key
     if st.session_state.get("workspace.id"):
         # The Account page's workspace switcher; the backend accepts it only for workspaces the caller belongs to.
         headers["X-NEXORA-Workspace"] = str(int(st.session_state["workspace.id"]))
@@ -83,6 +87,7 @@ def api(method, path, **kwargs):
             response = httpx.request(method, BASE + path, headers=headers, timeout=timeout, **kwargs)
             st.session_state["api.last_request_id"] = response.headers.get("X-Request-ID", "")
             response.raise_for_status()
+            st.session_state["api.last_status"] = response.status_code
             return response.json() if response.content else {"status": "completed"}
     except httpx.HTTPStatusError as exc:
         st.session_state["api.last_status"] = exc.response.status_code

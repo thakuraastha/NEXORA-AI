@@ -35,6 +35,7 @@ MAPPING = {
     "running": "running", "in_progress": "running", "diagnosing": "running", "validating": "running",
     "approved": "running", "saving": "running", "attempting": "running", "recovering": "running",
     "locally_approved": "running", "deploying": "running", "publishing": "running", "progressing": "running",
+    "releasing": "running",
     # successful
     "success": "successful", "completed": "successful", "healthy": "successful", "passed": "successful",
     "ok": "successful", "deployed": "successful", "observed": "successful", "connected": "successful",
@@ -49,7 +50,7 @@ MAPPING = {
     "awaiting_approval": "blocked", "awaiting approval": "blocked", "needs_human": "blocked",
     "needs_reconciliation": "blocked", "needs reconciliation": "blocked", "operation_error": "blocked",
     "escalated": "blocked", "rejected": "blocked", "superseded": "blocked", "inactive": "blocked",
-    "cancelled": "blocked", "action_required": "blocked", "stale": "blocked",
+    "cancelled": "blocked", "action_required": "blocked", "stale": "blocked", "recoverable": "blocked",
     "paused": "blocked", "paused to save resources": "blocked", "suspended": "blocked",
     "review_required": "blocked", "review_blocked": "blocked", "not configured": "blocked",
     "fix passed isolated validation, not yet deployed": "blocked",
@@ -60,7 +61,7 @@ MAPPING = {
     "fix deployed but not verified": "degraded",
     "overdue": "degraded",  # derived in the UI: a heartbeat silent past its deadline
     # not run: nothing executed, so there is no result to report
-    "not_run": "not_run", "skipped": "not_run",
+    "not_run": "not_run", "skipped": "not_run", "skipped_baseline": "not_run",
     # recovered: a fault happened and the service was restored
     "healed": "recovered", "recovered": "recovered", "cleared": "recovered", "resolved": "recovered",
     "rolled_back": "recovered", "lock_recovered": "recovered", "failed → recovered": "recovered",
@@ -92,6 +93,9 @@ HINTS = {
     "deployment_failed": "Rollout did not become healthy; inspect events and logs, or use Recovery to roll back.",
     "rollback_failed": "The previous template could not be restored; inspect the Deployment directly.",
     "interrupted": "Stopped by a restart before completion; submit it again.",
+    "recoverable": "Stopped by a restart before completion and not repeated automatically: retry a generation or "
+                   "validation, or inspect a release before releasing again with a new request.",
+    "releasing": "A release of this project is in progress; follow it in the deployment history.",
     "unverified": "Deployed but not verified because another actor changed the Deployment; verify it manually.",
     "fix deployed but not verified": "Another actor changed the Deployment; verify the running state manually.",
     "fix deployed then rolled back": "The deployed fix failed verification and was reverted; propose a different fix.",

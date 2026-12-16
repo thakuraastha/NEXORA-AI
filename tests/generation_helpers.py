@@ -45,8 +45,10 @@ def generate(client, request, headers=AUTH):
         return submitted
     job_id = submitted.json()["job_id"]
     with contextmanager(app.dependency_overrides[get_db])() as db:
+        from backend.services import transitions
+
         job = db.get(GenerationJob, job_id)
-        job.status = "running"
+        transitions.change(db, job, "running", actor="system:generation-worker", reason="claimed (test)")
         db.commit()
         try:
             output = generation(GenerateRequest(**approved), db, job_id=job_id)
