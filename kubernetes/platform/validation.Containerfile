@@ -1,6 +1,6 @@
 FROM docker.io/library/node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS javascript
 FROM docker.io/library/python:3.13.18-slim@sha256:76baad6037690d6e8c4397fbcaef17bca6f19eecef822b708fe8fa3417d30bb5
-ARG DEBIAN_SNAPSHOT=20261215T000000Z
+ARG DEBIAN_SNAPSHOT=20261216T000000Z
 RUN sed -i -e "s|http://deb.debian.org/debian-security|https://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}|g" -e "s|http://deb.debian.org/debian|https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|g" /etc/apt/sources.list.d/debian.sources
 # Browser acceptance stage: Debian's headless Chromium from the same snapshot (signed packages, fixed version, visible to
 # image scans) rather than a browser download at build time. Playwright 1.64.1 drives Chromium 156, the snapshot's version.
