@@ -65,6 +65,27 @@ spec:
       labels: {severity: warning}
       annotations:
         summary: 'Automatic recovery for {{ $labels.check }} was exhausted and escalated'
+  - name: nexora.pipeline
+    rules:
+    # nexora_generation_queue_depth is read from the job table at scrape time, so every replica reports the same
+    # global value: max across replicas, never sum. One worker serves every workspace, and a workspace holding
+    # 5 queued or running jobs (job_service.QUEUE_LIMIT) is answered 429, so a queue held at that size for
+    # 10 minutes means requests are being refused or are waiting behind a stuck job.
+    - alert: NexoraGenerationQueueSaturated
+      expr: max(sum without (status) (nexora_generation_queue_depth)) >= 5
+      for: 10m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Generation queue has held {{ $value }} queued or running jobs for 10 minutes (a workspace at 5 is refused with 429)'
+    # Runtime validation runs only when an operator asks for it, so three non-passing results in 30 minutes is a
+    # burst: failed = the generated tests or HTTP checks failed; unavailable = the isolated validator could not
+    # run. The Operations dashboard splits them by result and stage (config, submit, run, tests).
+    - alert: NexoraRuntimeValidationFailures
+      expr: sum(increase(nexora_runtime_validation_total{result=~"failed|unavailable"}[30m])) >= 3
+      for: 5m
+      labels: {severity: warning}
+      annotations:
+        summary: 'Runtime validation did not pass {{ $value | humanize }} times in 30 minutes; see Operations dashboard, Runtime validation results'
   - name: nexora.delivery
     rules:
     - alert: NexoraCIFailureRateHigh

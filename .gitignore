@@ -24,3 +24,6 @@ data/
 deploy/terraform/terraform.tfvars
 deploy/terraform/.terraform/
 deploy/terraform/*.tfstate*
+
+# Pinned CI tool archives and caches (scripts/ci/tools.py, scripts/ci/kubeconform.sh); re-verified on use.
+.ci-bin/

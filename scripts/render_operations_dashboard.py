@@ -34,6 +34,8 @@ PANELS = [
     ("API and AI", "AI inference p95 latency", "timeseries", "s", [("histogram_quantile(0.95, sum by (le, outcome) (rate(nexora_model_duration_seconds_bucket[30m])))", "{{outcome}}")]),
     ("API and AI", "Generation and RAG outcomes (1 h)", "timeseries", "short", [('sum by (operation, outcome) (increase(nexora_operation_results_total{operation=~"generation_job|rag_retrieval|ollama_generation"}[1h]))', "{{operation}} {{outcome}}")]),
     ("API and AI", "RAG retrieval p95", "stat", "s", [('histogram_quantile(0.95, sum by (le) (rate(nexora_operation_duration_seconds_bucket{operation="rag_retrieval"}[1h])))', "p95")]),
+    ("API and AI", "Generation queue depth", "timeseries", "short", [("max by (status) (nexora_generation_queue_depth)", "{{status}}")]),
+    ("API and AI", "Runtime validation results (1 h)", "timeseries", "short", [("sum by (result, stage) (increase(nexora_runtime_validation_total[1h]))", "{{result}} at {{stage}}")]),
     ("CI/CD and delivery", "CI success ratio (last 30 runs)", "stat", "percentunit", [("nexora_ci_success_ratio", "success")]),
     ("CI/CD and delivery", "CI mean duration", "stat", "s", [("nexora_ci_mean_duration_seconds", "duration")]),
     ("CI/CD and delivery", "CI runs by conclusion", "bargauge", "short", [("nexora_ci_recent_runs", "{{conclusion}}")]),

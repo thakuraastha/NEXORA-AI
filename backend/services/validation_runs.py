@@ -91,6 +91,9 @@ def run_one(factory, validate=None):
         except Exception as exc:  # noqa: BLE001 - recorded as the run's result
             result = {"status": "unavailable", "executor": "kubernetes",
                       "detail": f"Runtime validation could not run ({type(exc).__name__}); retry it from review"}
+    from backend.core.telemetry import record_runtime_validation
+
+    record_runtime_validation(result)
     finish(factory, identifier, result)
     return identifier
 
