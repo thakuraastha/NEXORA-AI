@@ -60,18 +60,40 @@ def listing(environment: Literal["staging", "production"] = "production"):
     return external(lambda: KubernetesService(environment=environment).deployments())
 
 
+def columns(row):
+    return {column.name: getattr(row, column.name) for column in row.__table__.columns}
+
+
+def release_failures(db, deployment_ids):
+    """{deployment id: failure record} for rejected application releases (rollback_service.failure_record)."""
+    from backend.models.tables import OperationReceipt
+    from backend.services.rollback_service import failure_receipt_id
+
+    keys = {failure_receipt_id(i): i for i in deployment_ids if i is not None}
+    if not keys:
+        return {}
+    return {keys[r.id]: r.result for r in db.scalars(select(OperationReceipt).where(OperationReceipt.id.in_(list(keys))))}
+
+
 @router.get("/api/deployment-history")
 def history(environment: Literal["staging", "production", "platform"] | None = None, db: Session = Depends(get_db)):
     # "platform" rows are NEXORA's own deploys (recorded by deploy_on_vm.sh via /api/platform-releases).
     query = select(Deployment)
     if environment:
         query = query.where(Deployment.environment == environment)
-    return list(db.scalars(query.order_by(Deployment.id.desc()).limit(100)))
+    rows = list(db.scalars(query.order_by(Deployment.id.desc()).limit(100)))
+    failures = release_failures(db, [row.id for row in rows])
+    # failure_class is null where no class was recorded (healthy, recovered, platform and older releases).
+    return [{**columns(row), "failure_class": (failures.get(row.id) or {}).get("failure_class"),
+             "failure": failures.get(row.id)} for row in rows]
 
 
 @router.get("/api/rollback-history")
 def rollbacks(db: Session = Depends(get_db)):
-    return list(db.scalars(select(RollbackEvent).order_by(RollbackEvent.id.desc()).limit(100)))
+    rows = list(db.scalars(select(RollbackEvent).order_by(RollbackEvent.id.desc()).limit(100)))
+    failures = release_failures(db, [row.deployment_id for row in rows])
+    return [{**columns(row), "failure_class": (failures.get(row.deployment_id) or {}).get("failure_class"),
+             "failure": failures.get(row.deployment_id)} for row in rows]
 
 
 @router.get("/api/deployments/{name}")
@@ -146,7 +168,7 @@ def release(name: str, body: DeployRequest, request: Request, db: Session = Depe
     except Exception as exc:
         release_requests.finish(db, claimed, "failed", 500, {"detail": f"Release errored ({type(exc).__name__})"})
         raise
-    if result["status"] == "deployment_failed":
+    if result["status"] != "healthy":  # deployment_failed, or fenced_out (another operation took over)
         release_requests.finish(db, claimed, "failed", 502, {"detail": result})
         raise HTTPException(502, detail=result)
     if result.get("image_digest"):

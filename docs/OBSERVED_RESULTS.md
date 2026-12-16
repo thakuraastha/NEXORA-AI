@@ -17,11 +17,17 @@ baseline runs and must not be presented as measured findings.
 Run `20261124T170837Z` used the actual controller against a separate Kubernetes
 fixture Deployment: five healthy candidates and five each of readiness failure,
 container crash and image pull failure, in a seeded shuffled order. The experimental
-rollout deadline was 12 seconds; the production default is 120 seconds. All 15 faulty
+rollout deadline was 12 seconds; the production default was then one 120-second deadline
+(now separate startup, readiness and stability-window deadlines of 90, 15 and 15 seconds). All 15 faulty
 candidates were rejected and verified recovered. Only 2/5 healthy candidates were
 accepted before the short deadline; trials 12, 14 and 19 were false failures. Retain
-these failures when reporting accuracy. Concurrent inference/resource contention was
-present; its causal effect was not isolated.
+these failures when reporting accuracy. Their cause was not determined: the harness did
+not capture Kubernetes events or record whether the deadline or the `/health` check
+failed, and its log contains no inference activity, so it gives no evidence that
+concurrent inference was present or contributed (an earlier version of this page said it
+was). False rejection rate 3/5 (Wilson 95% interval 0.23–0.88); false acceptance rate
+0/15 (0.00–0.20). What the run did and did not measure is listed in
+[docs/research/rollout-trials/20261124T170837Z/README.md](research/rollout-trials/20261124T170837Z/README.md).
 
 Recovery measures fault patch to restoration of the exact previous ready template
 and independent HTTP health verification. It includes detection time. An old ready
@@ -36,8 +42,8 @@ interval or variation across independent runs. No outlier was removed.
 | Image pull | 5/5 | 20.24 ± 5.39 |
 | All faults | 15/15 | 22.02 ± 11.40 |
 
-Recompute from the saved raw evidence using:
-`python -m scripts.summarize_rollout_trials data/table-iv-observed.json`.
+Recompute from the saved raw evidence (now kept in the repository) using:
+`python -m scripts.summarize_rollout_trials docs/research/rollout-trials/20261124T170837Z/table-iv-observed.json`.
 The job also preserved evidence on the workspace PVC at
 `/app/data/experiments/table-iv-latest.json`. `scripts/measure_rollout_trials.py`
 records the protocol and individual trials. Do not replace missing human baselines

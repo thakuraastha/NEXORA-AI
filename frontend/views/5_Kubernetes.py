@@ -142,7 +142,9 @@ refresh_history = st.button("Refresh deployment history")
 history = snapshot("kube.history", "/api/deployment-history", refresh_history)
 snapshot_note(history)
 if history["value"]:
-    records = history["value"]
+    # The nested failure record stays in the API; the table shows its class and message as plain columns.
+    records = [{**{k: v for k, v in item.items() if k != "failure"},
+                "failure_message": (item.get("failure") or {}).get("message")} for item in history["value"]]
     if active:
         selected = [item for item in records if item.get("project_id") == active["id"]]
         if selected:
