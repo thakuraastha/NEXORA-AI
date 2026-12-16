@@ -1,0 +1,239 @@
+{
+  "id": "api-bookstore",
+  "title": "Bookstore CRUD API",
+  "profile": "fastapi-hello",
+  "categories": [
+    "crud",
+    "validation",
+    "unknown-id",
+    "empty-state"
+  ],
+  "requirement": "Build a bookstore API. GET /books lists books {id, title, author, year} (an empty list at first). POST /books with {title, author, year} adds one (title 1-200 and author 1-120 characters, year an integer from 1450 to 2100, otherwise 422) and returns it with status 201; ids are integers from 1. GET /books/{book_id} returns one book, PUT /books/{book_id} replaces title, author and year (same validation) and returns the book, DELETE /books/{book_id} removes it with status 204; all three return 404 for an unknown id.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "list",
+        "description": "List books",
+        "routes": [
+          "GET /books"
+        ]
+      },
+      {
+        "id": "create",
+        "description": "Add a book; 201; 422 invalid",
+        "routes": [
+          "POST /books"
+        ]
+      },
+      {
+        "id": "read",
+        "description": "Read a book; 404 unknown",
+        "routes": [
+          "GET /books/{book_id}"
+        ]
+      },
+      {
+        "id": "replace",
+        "description": "Replace a book; 404 unknown; 422 invalid",
+        "routes": [
+          "PUT /books/{book_id}"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete a book; 204; 404 unknown",
+        "routes": [
+          "DELETE /books/{book_id}"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "GET",
+        "path": "/books",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/books",
+        "status": 201,
+        "request_json": {
+          "title": "Emma",
+          "author": "Jane Austen",
+          "year": 1815
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Emma",
+          "author": "Jane Austen",
+          "year": 1815
+        }
+      },
+      {
+        "method": "PUT",
+        "path": "/books/1",
+        "status": 200,
+        "request_json": {
+          "title": "Emma",
+          "author": "J. Austen",
+          "year": 1816
+        },
+        "expected_json": {
+          "id": 1,
+          "author": "J. Austen",
+          "year": 1816
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/books/2",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/books",
+        "status": 422,
+        "request_json": {
+          "title": "Future",
+          "author": "X",
+          "year": 3000
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/books/1",
+        "status": 204
+      },
+      {
+        "method": "GET",
+        "path": "/books/1",
+        "status": 404
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "GET",
+      "path": "/books",
+      "summary": "List books",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "author": "string",
+            "year": "integer"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "POST",
+      "path": "/books",
+      "summary": "Add a book",
+      "request": {
+        "title": "string, 1-200",
+        "author": "string, 1-120",
+        "year": "integer, 1450-2100"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "author": "string",
+          "year": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title, author or year missing or invalid"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/books/{book_id}",
+      "summary": "Read a book",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "author": "string",
+          "year": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/books/{book_id}",
+      "summary": "Replace a book",
+      "request": {
+        "title": "string, 1-200",
+        "author": "string, 1-120",
+        "year": "integer, 1450-2100"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "author": "string",
+          "year": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        },
+        {
+          "status": 422,
+          "when": "title, author or year missing or invalid"
+        }
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/books/{book_id}",
+      "summary": "Delete a book",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_bookstore.py"
+}

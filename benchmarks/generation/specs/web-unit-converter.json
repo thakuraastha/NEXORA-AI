@@ -1,0 +1,102 @@
+{
+  "id": "web-unit-converter",
+  "title": "Unit converter with error handling",
+  "profile": "fastapi-web",
+  "categories": [
+    "error-handling",
+    "validation",
+    "form-submit",
+    "api-integration",
+    "responsive-layout"
+  ],
+  "requirement": "Build a unit converter web app. API: GET /api/convert?value=V&from_unit=A&to_unit=B converts V between km and mi (1 mi = 1.609344 km) or between kg and lb (1 lb = 0.45359237 kg), or returns it unchanged for the same unit, and returns {value, from_unit, to_unit, result} with result rounded to 3 decimals. A missing or non-numeric value, an unknown unit, or a conversion between length and weight returns 422. Page: a field labelled \"Value\", selects labelled \"From\" and \"To\" with the options km, mi, kg and lb, and a button \"Convert\" that asks the API and shows \"Result: \" followed by the result with three decimals; when the API rejects the conversion the page shows a message containing \"cannot\", \"invalid\" or \"error\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "convert",
+        "description": "Convert km/mi and kg/lb, 3-decimal result; 422 for bad input or mixed dimensions",
+        "routes": [
+          "GET /api/convert"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive converter form that calls the API and shows the result or an error",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Only km, mi, kg and lb."
+    ],
+    "acceptance_checks": []
+  },
+  "api_contract": [
+    {
+      "method": "GET",
+      "path": "/api/convert",
+      "summary": "Convert a value",
+      "query": {
+        "value": "number, required",
+        "from_unit": "km | mi | kg | lb, required",
+        "to_unit": "km | mi | kg | lb, required"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "value": "number",
+          "from_unit": "km | mi | kg | lb",
+          "to_unit": "km | mi | kg | lb",
+          "result": "number, 3 decimals"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "value missing or not a number, unit unknown, or length/weight mixed"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "convert",
+      "description": "Enter 10 in 'Value', choose km and mi, press 'Convert': 'Result: 6.214' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/convert"
+      }
+    },
+    {
+      "id": "mixed",
+      "description": "Convert km to kg: a message with 'cannot', 'invalid' or 'error' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/convert"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_unit_converter.py"
+}

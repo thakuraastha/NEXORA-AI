@@ -1,0 +1,251 @@
+{
+  "id": "web-counters",
+  "title": "Named counters with persistence",
+  "profile": "fastapi-web",
+  "categories": [
+    "persistence",
+    "api-integration",
+    "unknown-id",
+    "validation",
+    "error-handling",
+    "responsive-layout"
+  ],
+  "requirement": "Build a named counters web app. API: GET /api/counters lists counters {name, value}. POST /api/counters with {name} creates a counter with value 0 and status 201 (name 1-40 characters of lowercase letters, digits and hyphens, otherwise 422; 409 if the name exists). POST /api/counters/{name}/increment adds 1 and POST /api/counters/{name}/decrement subtracts 1 but never below 0; both return the counter, or 404 for an unknown name. Page: a field labelled \"Counter name\" and a button \"Create counter\" that creates through the API; each counter is a list item showing its name and value with buttons named \"Increment\" and \"Decrement\" (visible text or aria-label) that call the API and show the new value. Counters are loaded from the API, so values survive a reload. Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "list",
+        "description": "List counters",
+        "routes": [
+          "GET /api/counters"
+        ]
+      },
+      {
+        "id": "create",
+        "description": "Create a counter at 0; 201; 409 duplicate; 422 invalid name",
+        "routes": [
+          "POST /api/counters"
+        ]
+      },
+      {
+        "id": "increment",
+        "description": "Add 1; 404 unknown name",
+        "routes": [
+          "POST /api/counters/{name}/increment"
+        ]
+      },
+      {
+        "id": "decrement",
+        "description": "Subtract 1, never below 0; 404 unknown name",
+        "routes": [
+          "POST /api/counters/{name}/decrement"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive counters page wired to the API",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/counters",
+        "status": 201,
+        "request_json": {
+          "name": "visits"
+        },
+        "expected_json": {
+          "name": "visits",
+          "value": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters/visits/increment",
+        "status": 200,
+        "expected_json": {
+          "name": "visits",
+          "value": 1
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters/visits/decrement",
+        "status": 200,
+        "expected_json": {
+          "name": "visits",
+          "value": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters/visits/decrement",
+        "status": 200,
+        "expected_json": {
+          "name": "visits",
+          "value": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters/missing/increment",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters",
+        "status": 409,
+        "request_json": {
+          "name": "visits"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/counters",
+        "status": 422,
+        "request_json": {
+          "name": "Bad Name"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "GET",
+      "path": "/api/counters",
+      "summary": "List counters",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "name": "string",
+            "value": "integer"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/counters",
+      "summary": "Create a counter",
+      "request": {
+        "name": "string, 1-40 of a-z 0-9 -"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "name": "string",
+          "value": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 409,
+          "when": "a counter with this name exists"
+        },
+        {
+          "status": 422,
+          "when": "name not 1-40 lowercase letters, digits or hyphens"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/counters/{name}/increment",
+      "summary": "Add 1",
+      "success": {
+        "status": 200,
+        "body": {
+          "name": "string",
+          "value": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no counter has this name"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/counters/{name}/decrement",
+      "summary": "Subtract 1, not below 0",
+      "success": {
+        "status": 200,
+        "body": {
+          "name": "string",
+          "value": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no counter has this name"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "create",
+      "description": "Fill 'Counter name', press 'Create counter': the counter is listed with value 0",
+      "calls": {
+        "method": "POST",
+        "path": "/api/counters"
+      }
+    },
+    {
+      "id": "increment",
+      "description": "Press 'Increment' in the counter's list item: its value goes up by 1",
+      "calls": {
+        "method": "POST",
+        "path": "/api/counters/{name}/increment"
+      }
+    },
+    {
+      "id": "decrement",
+      "description": "Press 'Decrement' in the counter's list item",
+      "calls": {
+        "method": "POST",
+        "path": "/api/counters/{name}/decrement"
+      }
+    },
+    {
+      "id": "reload",
+      "description": "Reload: the counter shows the stored value",
+      "calls": {
+        "method": "GET",
+        "path": "/api/counters"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_counters.py"
+}

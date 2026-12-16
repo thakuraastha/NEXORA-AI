@@ -1,0 +1,258 @@
+{
+  "id": "web-task-board",
+  "title": "Task board with add, complete and delete",
+  "profile": "fastapi-web",
+  "categories": [
+    "crud",
+    "form-submit",
+    "empty-state",
+    "unknown-id",
+    "validation",
+    "persistence",
+    "api-integration",
+    "responsive-layout"
+  ],
+  "requirement": "Build a small task board web app. API: GET /api/tasks returns a JSON list of tasks {id, title, done}. POST /api/tasks with {\"title\": text} creates a task (title 1-120 characters after trimming whitespace; blank or too long titles return 422) and returns it with status 201 and done false; ids are integers from 1. PATCH /api/tasks/{task_id} with {\"done\": true or false} updates it and returns the task (404 for an unknown id). DELETE /api/tasks/{task_id} removes it with status 204 (404 for an unknown id). Page: a text field labelled \"Task title\" and a button \"Add task\" that creates the task through the API; every task is a list item showing its title, a checkbox labelled \"Done\" that updates it through the API, and a button \"Delete\" that deletes it through the API. When there are no tasks the page shows \"No tasks yet\". The page loads tasks from the API, so they are still there after a reload. It must work on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "list",
+        "description": "List tasks as JSON",
+        "routes": [
+          "GET /api/tasks"
+        ]
+      },
+      {
+        "id": "create",
+        "description": "Create a task with a trimmed title of 1-120 characters; 201",
+        "routes": [
+          "POST /api/tasks"
+        ]
+      },
+      {
+        "id": "update",
+        "description": "Set a task's done flag; 404 for an unknown id",
+        "routes": [
+          "PATCH /api/tasks/{task_id}"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete a task; 204, 404 for an unknown id",
+        "routes": [
+          "DELETE /api/tasks/{task_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive page: add, complete and delete tasks through the API; empty state 'No tasks yet'",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "No accounts or sharing between users."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "GET",
+        "path": "/api/tasks",
+        "status": 200
+      },
+      {
+        "method": "POST",
+        "path": "/api/tasks",
+        "status": 201,
+        "request_json": {
+          "title": "Write report"
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Write report",
+          "done": false
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/tasks/1",
+        "status": 200,
+        "request_json": {
+          "done": true
+        },
+        "expected_json": {
+          "id": 1,
+          "done": true
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/tasks/999",
+        "status": 404,
+        "request_json": {
+          "done": true
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/tasks",
+        "status": 422,
+        "request_json": {
+          "title": "   "
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/tasks/1",
+        "status": 204
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/tasks/1",
+        "status": 404
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "GET",
+      "path": "/api/tasks",
+      "summary": "List all tasks",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "done": "boolean"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/tasks",
+      "summary": "Create a task",
+      "request": {
+        "title": "string, 1-120 characters after trimming, required"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title missing, blank after trimming or longer than 120 characters"
+        }
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/tasks/{task_id}",
+      "summary": "Set the done flag",
+      "request": {
+        "done": "boolean, required"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "done": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        },
+        {
+          "status": 422,
+          "when": "done missing or not a boolean"
+        }
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/tasks/{task_id}",
+      "summary": "Delete a task",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "empty-state",
+      "description": "Open the page with no tasks: the text 'No tasks yet' is visible",
+      "calls": null
+    },
+    {
+      "id": "add-task",
+      "description": "Fill 'Task title' and press 'Add task': the task appears in the list",
+      "calls": {
+        "method": "POST",
+        "path": "/api/tasks"
+      }
+    },
+    {
+      "id": "complete-task",
+      "description": "Tick the 'Done' checkbox in the task's list item",
+      "calls": {
+        "method": "PATCH",
+        "path": "/api/tasks/{task_id}"
+      }
+    },
+    {
+      "id": "delete-task",
+      "description": "Press 'Delete' in the task's list item: the task disappears",
+      "calls": {
+        "method": "DELETE",
+        "path": "/api/tasks/{task_id}"
+      }
+    },
+    {
+      "id": "reload",
+      "description": "Reload the page: tasks are loaded again from the API",
+      "calls": {
+        "method": "GET",
+        "path": "/api/tasks"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 the page has no horizontal scrolling and 'Task title' and 'Add task' fit the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_task_board.py"
+}

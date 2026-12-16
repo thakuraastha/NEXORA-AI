@@ -1,0 +1,117 @@
+{
+  "id": "api-temperature",
+  "title": "Temperature conversion API",
+  "profile": "fastapi-hello",
+  "categories": [
+    "validation",
+    "error-handling"
+  ],
+  "requirement": "Build a temperature conversion API. POST /convert/temperature with {value, from_unit, to_unit}, where the units are \"C\", \"F\" or \"K\", returns {value, from_unit, to_unit, result} with result rounded to 2 decimals. A missing or non-numeric value, an unknown unit, or a value below absolute zero (below 0 K, -273.15 C or -459.67 F) returns 422.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "convert",
+        "description": "Convert between C, F and K, rounded to 2 decimals; 422 for invalid units or values below absolute zero",
+        "routes": [
+          "POST /convert/temperature"
+        ]
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "No other units."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/convert/temperature",
+        "status": 200,
+        "request_json": {
+          "value": 100,
+          "from_unit": "C",
+          "to_unit": "F"
+        },
+        "expected_json": {
+          "value": 100,
+          "from_unit": "C",
+          "to_unit": "F",
+          "result": 212.0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/convert/temperature",
+        "status": 200,
+        "request_json": {
+          "value": 0,
+          "from_unit": "K",
+          "to_unit": "C"
+        },
+        "expected_json": {
+          "result": -273.15
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/convert/temperature",
+        "status": 422,
+        "request_json": {
+          "value": 1,
+          "from_unit": "X",
+          "to_unit": "C"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/convert/temperature",
+        "status": 422,
+        "request_json": {
+          "value": -500,
+          "from_unit": "F",
+          "to_unit": "C"
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/convert/temperature",
+      "summary": "Convert a temperature",
+      "request": {
+        "value": "number",
+        "from_unit": "C | F | K",
+        "to_unit": "C | F | K"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "value": "number",
+          "from_unit": "C | F | K",
+          "to_unit": "C | F | K",
+          "result": "number, 2 decimals"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "value missing/non-numeric, unit not C/F/K, or below absolute zero"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [],
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client"
+  ],
+  "timeout_seconds": {
+    "generation": 900,
+    "validation": 180
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_api_temperature.py"
+}

@@ -1,0 +1,213 @@
+{
+  "id": "web-bookmarks",
+  "title": "Bookmark manager with tag filter",
+  "profile": "fastapi-web",
+  "categories": [
+    "crud",
+    "validation",
+    "search-filter",
+    "form-submit",
+    "unknown-id",
+    "error-handling",
+    "responsive-layout"
+  ],
+  "requirement": "Build a bookmark manager web app. API: POST /api/bookmarks with {url, title, tag} saves a bookmark (url must start with http:// or https:// and be at most 500 characters, title 1-100 characters, tag 1-30 lowercase letters a-z; otherwise 422) and returns {id, url, title, tag} with status 201. GET /api/bookmarks lists bookmarks; GET /api/bookmarks?tag=x lists only that tag. DELETE /api/bookmarks/{bookmark_id} removes one with status 204 (404 for an unknown id). Page: fields labelled \"URL\", \"Title\" and \"Tag\" and a button \"Save bookmark\" that saves through the API; each bookmark is a list item with a link whose text is the title and whose href is the url, and a \"Delete\" button that deletes through the API; a field labelled \"Filter by tag\" and a button \"Filter\" list only that tag through the API. An invalid URL is not saved and the page shows an error containing \"invalid\" or \"error\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "save",
+        "description": "Save a bookmark; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/bookmarks"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List bookmarks, optionally only one tag",
+        "routes": [
+          "GET /api/bookmarks"
+        ]
+      },
+      {
+        "id": "delete",
+        "description": "Delete a bookmark; 204, 404 for an unknown id",
+        "routes": [
+          "DELETE /api/bookmarks/{bookmark_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive page to save, filter and delete bookmarks through the API",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Links are not fetched or checked."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/bookmarks",
+        "status": 201,
+        "request_json": {
+          "url": "https://example.com",
+          "title": "Example",
+          "tag": "docs"
+        },
+        "expected_json": {
+          "id": 1,
+          "url": "https://example.com",
+          "title": "Example",
+          "tag": "docs"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/bookmarks",
+        "status": 422,
+        "request_json": {
+          "url": "ftp://example.com",
+          "title": "Old",
+          "tag": "docs"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/bookmarks",
+        "status": 422,
+        "request_json": {
+          "url": "https://example.com",
+          "title": "Caps",
+          "tag": "Docs"
+        }
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/bookmarks/1",
+        "status": 204
+      },
+      {
+        "method": "DELETE",
+        "path": "/api/bookmarks/1",
+        "status": 404
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/bookmarks",
+      "summary": "Save a bookmark",
+      "request": {
+        "url": "string starting with http:// or https://, <= 500 characters",
+        "title": "string, 1-100 characters",
+        "tag": "string, 1-30 lowercase letters a-z"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "url": "string",
+          "title": "string",
+          "tag": "string"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "url not http(s) or too long, title invalid, or tag not 1-30 lowercase letters"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/bookmarks",
+      "summary": "List bookmarks",
+      "query": {
+        "tag": "optional exact tag"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "url": "string",
+            "title": "string",
+            "tag": "string"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/bookmarks/{bookmark_id}",
+      "summary": "Delete a bookmark",
+      "success": {
+        "status": 204,
+        "body": null
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "save",
+      "description": "Fill 'URL', 'Title', 'Tag', press 'Save bookmark': a link with the title and url is listed",
+      "calls": {
+        "method": "POST",
+        "path": "/api/bookmarks"
+      }
+    },
+    {
+      "id": "invalid",
+      "description": "Save an ftp:// URL: an error with 'invalid' or 'error' is shown and nothing is saved",
+      "calls": null
+    },
+    {
+      "id": "filter",
+      "description": "Fill 'Filter by tag' and press 'Filter': only that tag is listed",
+      "calls": {
+        "method": "GET",
+        "path": "/api/bookmarks"
+      }
+    },
+    {
+      "id": "delete",
+      "description": "Press 'Delete' in a bookmark's list item",
+      "calls": {
+        "method": "DELETE",
+        "path": "/api/bookmarks/{bookmark_id}"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_bookmarks.py"
+}

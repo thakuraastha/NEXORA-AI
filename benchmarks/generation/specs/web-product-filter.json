@@ -1,0 +1,211 @@
+{
+  "id": "web-product-filter",
+  "title": "Product list with category filter",
+  "profile": "fastapi-web",
+  "categories": [
+    "search-filter",
+    "empty-state",
+    "api-integration",
+    "validation",
+    "unknown-id",
+    "responsive-layout"
+  ],
+  "requirement": "Build a product list web app with a category filter. API: POST /api/products with {name, category, price} adds a product (name 1-100 characters, category one of \"hardware\", \"software\", \"service\", price a number of at least 0; otherwise 422) and returns {id, name, category, price} with status 201. GET /api/products lists all products; GET /api/products?category=X lists only that category and returns 422 for a category outside the three. GET /api/products/{product_id} returns one product or 404. Page: a select labelled \"Category\" with the options \"All\", \"hardware\", \"software\" and \"service\"; choosing an option loads the products from the API (with the category parameter, or without it for All) and lists their names; when the chosen category has no products the page shows \"No products in this category\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "add",
+        "description": "Add a product; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/products"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List products, optionally filtered by category; 422 for an unknown category",
+        "routes": [
+          "GET /api/products"
+        ]
+      },
+      {
+        "id": "detail",
+        "description": "Read one product; 404 for an unknown id",
+        "routes": [
+          "GET /api/products/{product_id}"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive list with a 'Category' select that filters through the API; empty message",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Products are added through the API; the page only lists and filters them."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/products",
+        "status": 201,
+        "request_json": {
+          "name": "Router",
+          "category": "hardware",
+          "price": 49.0
+        },
+        "expected_json": {
+          "id": 1,
+          "name": "Router",
+          "category": "hardware",
+          "price": 49.0
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/products/1",
+        "status": 200,
+        "expected_json": {
+          "id": 1,
+          "category": "hardware"
+        }
+      },
+      {
+        "method": "GET",
+        "path": "/api/products/5",
+        "status": 404
+      },
+      {
+        "method": "POST",
+        "path": "/api/products",
+        "status": 422,
+        "request_json": {
+          "name": "Thing",
+          "category": "food",
+          "price": 1
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/products",
+      "summary": "Add a product",
+      "request": {
+        "name": "string, 1-100 characters",
+        "category": "hardware | software | service",
+        "price": "number, >= 0"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "category": "hardware | software | service",
+          "price": "number"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "name invalid, category not one of the three, or price below 0"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/products",
+      "summary": "List products",
+      "query": {
+        "category": "optional: hardware | software | service"
+      },
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "name": "string",
+            "category": "hardware | software | service",
+            "price": "number"
+          }
+        ]
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "category query is not hardware, software or service"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/products/{product_id}",
+      "summary": "Read one product",
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "category": "hardware | software | service",
+          "price": "number"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "filter",
+      "description": "Choose 'software' in 'Category': only software product names are listed",
+      "calls": {
+        "method": "GET",
+        "path": "/api/products"
+      }
+    },
+    {
+      "id": "all",
+      "description": "Choose 'All': every product is listed again",
+      "calls": {
+        "method": "GET",
+        "path": "/api/products"
+      }
+    },
+    {
+      "id": "empty",
+      "description": "Choose a category with no products: 'No products in this category' is shown",
+      "calls": {
+        "method": "GET",
+        "path": "/api/products"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the 'Category' select fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_product_filter.py"
+}

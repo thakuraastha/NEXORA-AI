@@ -1,0 +1,221 @@
+{
+  "id": "web-event-rsvp",
+  "title": "Event RSVP with capacity",
+  "profile": "fastapi-web",
+  "categories": [
+    "form-submit",
+    "unknown-id",
+    "validation",
+    "error-handling",
+    "api-integration",
+    "responsive-layout"
+  ],
+  "requirement": "Build an event RSVP web app. API: POST /api/events with {title, capacity} creates an event (title 1-100 characters, capacity an integer from 1 to 500, otherwise 422) and returns {id, title, capacity, attendees: []} with status 201. GET /api/events lists events. POST /api/events/{event_id}/rsvps with {name} (1-80 characters, otherwise 422) adds the name to attendees and returns {event_id, name, remaining} with status 201, where remaining is the number of free places left; 404 for an unknown event and 409 when the event is full. Page: a select labelled \"Event\" listing the event titles from the API, a field labelled \"Your name\" and a button \"RSVP\" that sends the RSVP through the API. On success the page shows \"You're registered\" and the remaining places; when the event is full it shows a message containing \"full\". Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "create",
+        "description": "Create an event; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/events"
+        ]
+      },
+      {
+        "id": "list",
+        "description": "List events",
+        "routes": [
+          "GET /api/events"
+        ]
+      },
+      {
+        "id": "rsvp",
+        "description": "RSVP to an event; 201 with remaining places; 404 unknown event; 409 full; 422 invalid name",
+        "routes": [
+          "POST /api/events/{event_id}/rsvps"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive RSVP form wired to the API, with success and 'full' messages",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart.",
+      "Events are created through the API; the page only lists them and sends RSVPs."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/events",
+        "status": 201,
+        "request_json": {
+          "title": "Meetup",
+          "capacity": 1
+        },
+        "expected_json": {
+          "id": 1,
+          "title": "Meetup",
+          "capacity": 1,
+          "attendees": []
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/events/1/rsvps",
+        "status": 201,
+        "request_json": {
+          "name": "Ada"
+        },
+        "expected_json": {
+          "event_id": 1,
+          "name": "Ada",
+          "remaining": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/events/1/rsvps",
+        "status": 409,
+        "request_json": {
+          "name": "Grace"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/events/9/rsvps",
+        "status": 404,
+        "request_json": {
+          "name": "Ada"
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/events",
+        "status": 422,
+        "request_json": {
+          "title": "Huge",
+          "capacity": 0
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "POST",
+      "path": "/api/events",
+      "summary": "Create an event",
+      "request": {
+        "title": "string, 1-100 characters",
+        "capacity": "integer, 1-500"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "title": "string",
+          "capacity": "integer",
+          "attendees": [
+            "string"
+          ]
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "title invalid or capacity not an integer 1-500"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/events",
+      "summary": "List events",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "title": "string",
+            "capacity": "integer",
+            "attendees": [
+              "string"
+            ]
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/events/{event_id}/rsvps",
+      "summary": "RSVP",
+      "request": {
+        "name": "string, 1-80 characters"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "event_id": "integer",
+          "name": "string",
+          "remaining": "integer"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no event has this id"
+        },
+        {
+          "status": 409,
+          "when": "the event is full"
+        },
+        {
+          "status": 422,
+          "when": "name missing, empty or over 80 characters"
+        }
+      ]
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "rsvp",
+      "description": "Choose the event in 'Event', fill 'Your name', press 'RSVP': \"You're registered\" is shown",
+      "calls": {
+        "method": "POST",
+        "path": "/api/events/{event_id}/rsvps"
+      }
+    },
+    {
+      "id": "full",
+      "description": "RSVP to a full event: a message containing 'full' is shown",
+      "calls": {
+        "method": "POST",
+        "path": "/api/events/{event_id}/rsvps"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_event_rsvp.py"
+}

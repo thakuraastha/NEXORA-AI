@@ -1,0 +1,253 @@
+{
+  "id": "web-shopping-list",
+  "title": "Shopping list with purchased items",
+  "profile": "fastapi-web",
+  "categories": [
+    "crud",
+    "form-submit",
+    "persistence",
+    "empty-state",
+    "validation",
+    "unknown-id",
+    "responsive-layout"
+  ],
+  "requirement": "Build a shopping list web app. API: GET /api/items lists items {id, name, quantity, purchased}. POST /api/items with {name, quantity} adds an item (name 1-80 characters, quantity an integer from 1 to 99, otherwise 422) with purchased false and status 201. PATCH /api/items/{item_id} with {\"purchased\": true or false} updates it (404 for an unknown id). POST /api/items/clear-purchased removes every purchased item and returns {\"removed\": count}. Page: fields labelled \"Item\" and \"Quantity\" and a button \"Add item\" that adds through the API; each item is a list item showing its name and quantity with a checkbox labelled \"Purchased\" that updates it through the API; a button \"Clear purchased\" clears through the API. With no items the page shows \"Your list is empty\". Items are loaded from the API, so they survive a reload. Works on a 375px wide phone screen without horizontal scrolling.",
+  "scope": {
+    "requirements": [
+      {
+        "id": "list",
+        "description": "List items",
+        "routes": [
+          "GET /api/items"
+        ]
+      },
+      {
+        "id": "add",
+        "description": "Add an item; 201; 422 for invalid input",
+        "routes": [
+          "POST /api/items"
+        ]
+      },
+      {
+        "id": "mark",
+        "description": "Set purchased; 404 for an unknown id",
+        "routes": [
+          "PATCH /api/items/{item_id}"
+        ]
+      },
+      {
+        "id": "clear",
+        "description": "Remove purchased items and report how many",
+        "routes": [
+          "POST /api/items/clear-purchased"
+        ]
+      },
+      {
+        "id": "page",
+        "description": "Responsive list page wired to the API; empty state 'Your list is empty'",
+        "routes": []
+      }
+    ],
+    "proposed_additions": [],
+    "limitations": [
+      "Data is held in process memory: it survives requests and page reloads while the app runs, not a restart."
+    ],
+    "acceptance_checks": [
+      {
+        "method": "POST",
+        "path": "/api/items",
+        "status": 201,
+        "request_json": {
+          "name": "Milk",
+          "quantity": 2
+        },
+        "expected_json": {
+          "id": 1,
+          "name": "Milk",
+          "quantity": 2,
+          "purchased": false
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/items/1",
+        "status": 200,
+        "request_json": {
+          "purchased": true
+        },
+        "expected_json": {
+          "id": 1,
+          "purchased": true
+        }
+      },
+      {
+        "method": "PATCH",
+        "path": "/api/items/50",
+        "status": 404,
+        "request_json": {
+          "purchased": true
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/items",
+        "status": 422,
+        "request_json": {
+          "name": "Eggs",
+          "quantity": 0
+        }
+      },
+      {
+        "method": "POST",
+        "path": "/api/items/clear-purchased",
+        "status": 200,
+        "expected_json": {
+          "removed": 1
+        }
+      }
+    ]
+  },
+  "api_contract": [
+    {
+      "method": "GET",
+      "path": "/api/items",
+      "summary": "List items",
+      "success": {
+        "status": 200,
+        "body": [
+          {
+            "id": "integer",
+            "name": "string",
+            "quantity": "integer",
+            "purchased": "boolean"
+          }
+        ]
+      },
+      "errors": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/items",
+      "summary": "Add an item",
+      "request": {
+        "name": "string, 1-80 characters",
+        "quantity": "integer, 1-99"
+      },
+      "success": {
+        "status": 201,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "quantity": "integer",
+          "purchased": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 422,
+          "when": "name missing or too long, or quantity not an integer 1-99"
+        }
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/items/{item_id}",
+      "summary": "Set purchased",
+      "request": {
+        "purchased": "boolean, required"
+      },
+      "success": {
+        "status": 200,
+        "body": {
+          "id": "integer",
+          "name": "string",
+          "quantity": "integer",
+          "purchased": "boolean"
+        }
+      },
+      "errors": [
+        {
+          "status": 404,
+          "when": "no record has this id"
+        },
+        {
+          "status": 422,
+          "when": "purchased missing or not a boolean"
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/items/clear-purchased",
+      "summary": "Remove purchased items",
+      "success": {
+        "status": 200,
+        "body": {
+          "removed": "integer"
+        }
+      },
+      "errors": []
+    }
+  ],
+  "ui_actions": [
+    {
+      "id": "empty",
+      "description": "Open the page with no items: 'Your list is empty' is shown",
+      "calls": null
+    },
+    {
+      "id": "add",
+      "description": "Fill 'Item' and 'Quantity', press 'Add item': the item is listed",
+      "calls": {
+        "method": "POST",
+        "path": "/api/items"
+      }
+    },
+    {
+      "id": "mark",
+      "description": "Tick 'Purchased' in the item's list item",
+      "calls": {
+        "method": "PATCH",
+        "path": "/api/items/{item_id}"
+      }
+    },
+    {
+      "id": "clear",
+      "description": "Press 'Clear purchased': purchased items disappear",
+      "calls": {
+        "method": "POST",
+        "path": "/api/items/clear-purchased"
+      }
+    },
+    {
+      "id": "reload",
+      "description": "Reload: the remaining items are still listed",
+      "calls": {
+        "method": "GET",
+        "path": "/api/items"
+      }
+    },
+    {
+      "id": "narrow",
+      "description": "At 375x740 there is no horizontal scrolling and the form fits the screen",
+      "calls": null
+    }
+  ],
+  "viewport": {
+    "width": 375,
+    "height": 740
+  },
+  "allowed_dependencies": [
+    "python-stdlib",
+    "fastapi",
+    "pydantic",
+    "prometheus_client",
+    "browser-javascript"
+  ],
+  "timeout_seconds": {
+    "generation": 1500,
+    "validation": 300
+  },
+  "repair_budget": 2,
+  "acceptance_tests": "test_web_shopping_list.py"
+}
