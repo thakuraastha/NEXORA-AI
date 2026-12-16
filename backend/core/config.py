@@ -51,8 +51,15 @@ class Settings(BaseSettings):
     kube_write_config: str = ""
     prometheus_url: str = "http://localhost:9090"
     grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"
-    # Recovery (restoring the previous template) still waits up to rollout_timeout for a complete Ready rollout.
+    # Single rollout deadline for a controller that cannot observe pods and events (the wait_healthy fallback).
+    # Recovery is verified with the same phased verifier and deadlines as a release.
     rollout_timeout: int = 120
+    # A rollback_events row still "attempting" after this long, with no live operation Lease for its Deployment, is
+    # an operation that died mid-recovery: the recovery sweep marks it "interrupted" with what is running now. It
+    # must exceed the longest legitimate restore (the verifier's worst case plus the Lease's renewal slack).
+    interrupted_after_seconds: int = 1800
+    # How often the recovery sweep (journaled outcomes, interrupted rollbacks) runs after its startup pass.
+    recovery_sweep_seconds: int = 300
     # A new release is verified in three phases, each with its own deadline, so a rejection names the phase that
     # ran out of time (backend/services/rollout_verification.py):
     # - startup: from the patch until every candidate container runs and has passed its startupProbe. Releases get

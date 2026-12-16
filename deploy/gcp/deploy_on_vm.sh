@@ -41,6 +41,12 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 # The platform and application controllers coordinate on the existing namespace Lease.
 lease_holder=""
 changed=false
+# The recorded recovery is the worst one seen across the Deployments.
+worse() {
+  rank() { case $1 in verified) echo 0;; no_previous_template) echo 1;; superseded_by_newer_deployment) echo 2;;
+    rollback_failed) echo 3;; fenced_out) echo 4;; *) echo 3;; esac; }
+  if [ "$(rank "$2")" -gt "$(rank "$1")" ]; then echo "$2"; else echo "$1"; fi
+}
 state=$(mktemp -d /var/tmp/nexora-deploy.XXXXXX)
 on_exit() {
   result=$?
@@ -53,14 +59,27 @@ on_exit() {
     if [ "$changed" = true ]; then
       # Restores the rollback target chosen before any change: the last verified release, or the previous one
       # when no verified marker exists (logged by platform_release.py plan).
+      # Every rollback write is fenced: the Lease is renewed first, and the patch applies only while the
+      # Deployment still carries this run's fence token and the generation its own apply produced
+      # (platform_release.py restore). A newer deployment is never overwritten.
       recovery=verified
       for name in nexora-backend nexora-frontend; do
-        if [ ! -s "$state/$name.json" ]; then recovery=no_previous_template; continue; fi
-        kubectl -n nexora patch deployment "$name" --type=json --patch-file "$state/$name.json" || recovery=rollback_failed
-        kubectl -n nexora rollout status "deployment/$name" --timeout=180s || recovery=rollback_failed
+        if [ ! -s "$state/$name.json" ]; then recovery=$(worse "$recovery" no_previous_template); continue; fi
+        if ! python3 "$SRC/scripts/ci/platform_lease.py" renew "$lease_holder"; then
+          recovery=$(worse "$recovery" fenced_out); break
+        fi
+        python3 "$SRC/scripts/ci/platform_release.py" restore "$name" "$state" "$lease_holder"
+        case $? in
+          0) ;;
+          3) recovery=$(worse "$recovery" superseded_by_newer_deployment); continue ;;
+          4) recovery=$(worse "$recovery" fenced_out); continue ;;
+          *) recovery=$(worse "$recovery" rollback_failed); continue ;;
+        esac
+        # Startup, readiness and a stability window (the release verifier), then digest, HTTP and self-test.
+        python3 "$SRC/scripts/ci/verify_recovery.py" "$name" || recovery=$(worse "$recovery" rollback_failed)
         image=$(cat "$state/$name.image")
         container=api; [ "$name" != nexora-frontend ] || container=ui
-        python3 "$SRC/scripts/ci/verify_rollout.py" "$name" "$image" "$container" || recovery=rollback_failed
+        python3 "$SRC/scripts/ci/verify_rollout.py" "$name" "$image" "$container" || recovery=$(worse "$recovery" rollback_failed)
       done
       if [ "$recovery" = verified ]; then
         # The restored release passed the same verification; Kubernetes renumbered its revision, so record it again.
@@ -86,10 +105,24 @@ trap on_exit EXIT
 trap 'exit 143' TERM INT
 # Namespace may not exist on first installation; no release can then be in progress.
 kubectl apply -f "$SRC/kubernetes/namespace.yaml" >/dev/null
+# A run killed with SIGKILL (Cloud Build's kill after the TERM grace) ran no trap: its "started" journal entry has
+# no outcome. This run holds the VM's deploy flock, so that run is dead: record it as interrupted with what is
+# running now (nothing is redeployed), and take over the Lease it left instead of waiting for it to expire.
+python3 "$SRC/scripts/ci/platform_release.py" interrupted "$state"
+dead=()
+if [ -s "$state/dead-holders" ]; then
+  while read -r gone; do [ -z "$gone" ] || dead+=(--takeover-dead "$gone"); done < "$state/dead-holders"
+fi
 # A unique holder per run; an expired Lease left by a killed run is taken over, a live one refuses.
 holder="cloud-platform:$COMMIT_SHA:$(date +%s)-$$"
-python3 "$SRC/scripts/ci/platform_lease.py" acquire "$holder"
+python3 "$SRC/scripts/ci/platform_lease.py" acquire "$holder" "${dead[@]}"
 lease_holder=$holder
+# Journal the start before any mutation, so a SIGKILL from here on is detected by the next deploy.
+python3 "$SRC/scripts/ci/platform_release.py" start "$state" "$COMMIT_SHA" "$PLATFORM_IMAGE" "$STARTED" "$holder"
+# This run's fence tokens on the release targets (STATE/NAME.fence); every later write to them is checked against
+# them. mark-verified reads them through these variables.
+python3 "$SRC/scripts/ci/platform_lease.py" fence "$holder" "$state" nexora-backend nexora-frontend
+export NEXORA_FENCE_HOLDER=$holder NEXORA_FENCE_STATE=$state
 # Do not interrupt inference work while replacing the single SQLite backend. Generation runs
 # inside the backend process, so a backend with no ready pod (crashing, Pending) has no
 # running jobs; refusing then would block the very deployment that repairs it.
@@ -270,8 +303,12 @@ sed -e 's/^  replicas: 0$/  replicas: 1/' \
     -e "/OLLAMA_KEEP_ALIVE/{n;s/60s/30m/}" \
     -e 's/storage: 16Gi/storage: 30Gi/' \
     "$SRC/kubernetes/platform/ollama.yaml" | kubectl apply -f -
+# Ownership proof right before the release write: a renewed Lease cannot be taken over for its whole duration.
+python3 "$SRC/scripts/ci/platform_lease.py" renew "$holder"
 changed=true
 sed "s|PLATFORM_IMAGE|$PLATFORM_IMAGE|g" "$SRC/kubernetes/platform/platform.yaml" | kubectl apply -f -
+# The generation this apply produced: a rollback applies only while the Deployments are still at it.
+python3 "$SRC/scripts/ci/platform_release.py" applied "$state"
 kubectl apply -f "$SRC/deploy/gcp/access.yaml"
 
 echo "== rollout"

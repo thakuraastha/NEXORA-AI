@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
+from backend.services.fencing import FencedOut
 from backend.services.rollout_classifier import (
     HEALTHY, MESSAGES, Classification, candidate_pods, classify, deployment_healthy, fatal_signals, pod_ready,
     pod_started, restart_counts,
@@ -107,6 +108,8 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
         try:
             snapshot = kube.rollout_snapshot(name)
             errors = 0
+        except FencedOut:
+            raise  # the operation lost its lock (renewed while observing): it may neither judge nor act
         except Exception as exc:
             errors += 1
             if errors >= max_api_errors:

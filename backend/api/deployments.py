@@ -133,7 +133,7 @@ def release(name: str, body: DeployRequest, db: Session = Depends(get_db)):
     if not checks["passed"]:
         raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
     result = external(lambda: deploy(kube, name, body.image, db, body.project_id, expected_digest))
-    if result["status"] == "deployment_failed":
+    if result["status"] != "healthy":  # deployment_failed, or fenced_out (another operation took over)
         raise HTTPException(502, detail=result)
     return result
 

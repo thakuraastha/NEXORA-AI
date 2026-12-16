@@ -173,6 +173,88 @@ Useful variations (one factor per run):
 The summary reports the confusion matrix, false rejection and false acceptance rates with Wilson 95% intervals,
 per-scenario class accuracy, recovery duration, and downtime only for runs with `--availability-probe`.
 
+## Fenced writes, recovery outcomes and interrupted operations
+
+**Status: implemented and tested with fakes and command doubles only. None of the drills below has been run on
+the VM yet; no live result is claimed here.**
+
+### Fencing
+
+Every mutating write made under the `nexora-operation-lock` Lease proves ownership at write time
+(`backend/services/fencing.py`, `scripts/ci/platform_lease.py`):
+
+1. **Renew first.** The Lease is read and replaced with its `resourceVersion`; a Lease that is gone, held by
+   another holder, already expired or replaced meanwhile ends the operation as `fenced_out`. The backend also
+   renews every third of the Lease duration while it verifies a rollout (`keep_alive`), so long operations never
+   let it lapse. The Lease holder is unique per operation.
+2. **Fence token on the Deployment.** When an operation starts it stamps `nexora.io/fence` (the previous value
+   plus one) and `nexora.io/fence-holder` on each Deployment it will touch, conditioned on the
+   `resourceVersion` it read. The token lives on the Deployment because the Lease is deleted on release.
+3. **Conditioned writes.** Each release, rollback and restore patch starts with JSON-patch `test` operations on
+   the token and holder and, for a rollback or restore, on `metadata.generation` equal to the generation this
+   operation's own write produced (the platform deploy records it after its apply). The API server evaluates
+   them atomically with the change: a newer token means `fenced_out`, a newer generation under our token means
+   someone deployed over us and recovery stops as `superseded_by_newer_deployment` without overwriting it.
+4. **Release** of the platform Lease is a `kubectl delete --raw` with `uid` and `resourceVersion` preconditions,
+   so a Lease taken over between the read and the delete is never removed.
+
+Residual window: the platform's `kubectl apply` of `platform.yaml` is not itself conditioned; it runs immediately
+after a successful renewal, and a renewed Lease cannot be taken over before it expires (3300 s).
+
+### Outcomes (existing string fields, no migration)
+
+| Outcome | Where | Meaning |
+| --- | --- | --- |
+| `recovered` | `rollback_events.status` | restore applied and accepted by the phased verifier (startup, readiness, stability) |
+| `rollback_failed` | `rollback_events.status`, platform `recovery` | restore applied but rejected, or the write failed |
+| `superseded_by_newer_deployment` | both | the Deployment changed after our own write; left in place |
+| `fenced_out` | both, and release `status` | another operation owns the Deployment; nothing written or restored |
+| `interrupted` | both | the process died mid-operation; found later, reported with what runs, never redeployed |
+
+A release the verifier accepted is never rolled back because its outcome could not be recorded: the database
+write is retried, then appended to `data/release-outcomes.jsonl` and written by the recovery sweep, idempotently
+(an `OperationReceipt` per outcome). The sweep runs at backend startup and every `RECOVERY_SWEEP_SECONDS`; it marks
+`rollback_events` rows `attempting` for longer than `INTERRUPTED_AFTER_SECONDS` (and not under a live Lease for
+their Deployment) as `interrupted`.
+
+On the VM, the deploy journals a `started` entry before its first mutation. A run killed with SIGKILL (Cloud
+Build's kill 900 s after TERM) leaves it unfinished; the next deploy, holding the VM flock, records it as
+`interrupted` with the images running now and takes over the Lease that run left instead of waiting 55 minutes.
+A TERM still runs the trap: fenced rollback, phased verification (`scripts/ci/verify_recovery.py`), record.
+
+### Drills to run on the VM (not yet run)
+
+Run as root on the VM with `export KUBECONFIG=/etc/rancher/k3s/k3s.yaml`, outside a Cloud Build deploy.
+
+```bash
+# 1. Two simultaneous releases: exactly one proceeds, the other exits 75 (busy) before any change.
+S=/opt/nexora/releases/current; H1="drill:a:$(date +%s)"; H2="drill:b:$(date +%s)"
+python3 $S/scripts/ci/platform_lease.py acquire "$H1" & python3 $S/scripts/ci/platform_lease.py acquire "$H2"; wait
+kubectl -n nexora get lease nexora-operation-lock -o jsonpath='{.spec.holderIdentity}{"\n"}'
+
+# 2. Fence claim and a stale writer: claim as H1, then a write with an older token must be refused (HTTP 422).
+mkdir -p /tmp/drill && python3 $S/scripts/ci/platform_lease.py fence "$H1" /tmp/drill nexora-frontend
+kubectl -n nexora get deploy nexora-frontend -o jsonpath='{.metadata.annotations.nexora\.io/fence}{"\n"}'
+kubectl -n nexora patch deploy nexora-frontend --type=json \
+  -p '[{"op":"test","path":"/metadata/annotations/nexora.io~1fence","value":"0"},{"op":"add","path":"/metadata/annotations/drill","value":"x"}]'
+#    expected: "the server rejected our request" and no drill annotation
+
+# 3. Superseded: record the generation, change the Deployment, then the fenced restore must exit 3.
+kubectl -n nexora get deploy nexora-frontend -o jsonpath='{.metadata.generation}' > /tmp/drill/nexora-frontend.generation
+python3 $S/scripts/ci/platform_release.py plan nexora-frontend ui /tmp/drill
+kubectl -n nexora rollout restart deploy/nexora-frontend   # the "operator" change (new generation)
+python3 $S/scripts/ci/platform_release.py restore nexora-frontend /tmp/drill "$H1"; echo "exit $?"   # expected 3
+
+# 4. Precondition release; then release a Lease another holder owns (must report held_by_other).
+python3 $S/scripts/ci/platform_lease.py release "$H1"
+python3 $S/scripts/ci/platform_lease.py acquire "$H2" && python3 $S/scripts/ci/platform_lease.py release "$H1"
+python3 $S/scripts/ci/platform_lease.py release "$H2"
+
+# 5. SIGKILL then next deploy: start a deploy, `kill -9` its deploy_on_vm.sh process during "== rollout",
+#    then run the next deploy and expect '"took_over_dead"' in its log and an "interrupted" platform release
+#    (GET /api/platform-releases) naming the images that were running.
+```
+
 ## Recovery and backups
 
 1. Restore owned loopback forwards with `python -m scripts.kubernetes_runtime start`.
