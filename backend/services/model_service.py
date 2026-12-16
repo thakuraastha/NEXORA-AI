@@ -41,6 +41,13 @@ def models_paused():
     return model_workload() == "paused"
 
 
+def latest_model_benchmark():
+    """Newest report of scripts/benchmark_models.py (timestamped files); the legacy single file as a fallback."""
+    reports = sorted((ROOT / "data/model-benchmarks").glob("model-benchmarks-*.json"))
+    legacy = ROOT / "data/model-benchmarks.json"
+    return reports[-1] if reports else legacy if legacy.is_file() else None
+
+
 def installed_models():
     cfg = settings()
     workload = model_workload()
@@ -69,10 +76,9 @@ def installed_models():
         response.raise_for_status()
         data = response.json()
         models = []
-        evidence_file = ROOT / "data/model-benchmarks.json"
         try:
-            observed = json.loads(evidence_file.read_text())
-        except (OSError, ValueError):
+            observed = json.loads(latest_model_benchmark().read_text())
+        except (OSError, ValueError, AttributeError):
             observed = {}
         evidence = {row["model"]: row for row in observed.get("rows", [])}
         for item in data.get("models", []):
