@@ -17,6 +17,20 @@ Run by deploy/gcp/deploy_on_vm.sh on the VM (standard library only):
       Record the deploy outcome: append it to the VM's release journal and send every entry not yet recorded to
       the backend (POST /api/platform-releases) from inside the backend pod, which uses its own ADMIN_TOKEN, so
       no credential is read, printed or passed on a command line here. Never fails the deploy.
+  start STATE_DIR COMMIT IMAGE STARTED HOLDER
+      Before the deploy mutates anything: journal a "started" entry. `record` marks it finished.
+  interrupted STATE_DIR
+      At the start of a deploy, with the VM's deploy flock held (so no other deploy on this VM runs): every
+      started entry without a finish belongs to a run that was killed (SIGKILL after Cloud Build's grace). Record
+      it as result "interrupted" with the images observed running now (nothing is redeployed), and write the dead
+      holders to STATE_DIR/dead-holders so the Lease they left can be taken over at once.
+  applied STATE_DIR
+      After the platform apply: record each Deployment's metadata.generation (STATE_DIR/NAME.generation), the
+      generation a later rollback requires.
+  restore NAME STATE_DIR HOLDER
+      The fenced rollback of NAME: one JSON patch that tests this deploy's fence token and holder and the
+      generation its own apply produced, then replaces the pod template. Exit 0 restored, 3 superseded by a newer
+      deployment (nothing overwritten), 4 fenced out (another operation owns it), 1 failed.
 """
 import json
 import os
@@ -32,6 +46,10 @@ VERIFIED_IMAGE = "nexora.ai/verified-image"
 VERIFIED_COMMIT = "nexora.ai/verified-commit"
 VERIFIED_AT = "nexora.ai/verified-at"
 REVISION = "deployment.kubernetes.io/revision"
+FENCE = "nexora.io/fence"
+FENCE_HOLDER = "nexora.io/fence-holder"
+PLATFORM_DEPLOYMENTS = ("nexora-backend", "nexora-frontend")
+SUPERSEDED, FENCED_OUT = 3, 4
 JOURNAL = Path(os.environ.get("NEXORA_RELEASE_JOURNAL", "/var/lib/nexora/platform-releases.jsonl"))
 JOURNAL_LIMIT = 200
 RESEND_LIMIT = 20
@@ -134,13 +152,133 @@ def mark_verified(name, container, image, commit=""):
         print(f"{name}: last-verified marker not recorded (revision or image differs from the verified one)",
               file=sys.stderr)
         return 1
+    fenced = fence_of_run(name)
+    annotations = (deployment.get("metadata") or {}).get("annotations") or {}
+    if fenced and (annotations.get(FENCE) != fenced[0] or annotations.get(FENCE_HOLDER) != fenced[1]):
+        print(f"{name}: last-verified marker not recorded (fenced out: another operation owns the Deployment)",
+              file=sys.stderr)
+        return 1
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    done = kubectl("annotate", "deployment", name, "--overwrite", f"{VERIFIED}={revision}",
-                   f"{VERIFIED_IMAGE}={image}", f"{VERIFIED_COMMIT}={commit or 'unknown'}", f"{VERIFIED_AT}={stamp}")
+    # Conditioned on the object just read (and checked for this run's fence above).
+    version = (deployment.get("metadata") or {}).get("resourceVersion")
+    done = kubectl("annotate", "deployment", name, "--overwrite", *([f"--resource-version={version}"] if version else []),
+                   f"{VERIFIED}={revision}", f"{VERIFIED_IMAGE}={image}", f"{VERIFIED_COMMIT}={commit or 'unknown'}",
+                   f"{VERIFIED_AT}={stamp}")
     if done.returncode != 0:
         print(f"{name}: last-verified marker not recorded (annotate failed)", file=sys.stderr)
         return 1
     print(json.dumps({"deployment": name, "verified_revision": revision, "image": image, "commit_sha": commit}))
+    return 0
+
+
+def fence_of_run(name):
+    """(token, holder) this deploy claimed on `name`, from NEXORA_FENCE_STATE / NEXORA_FENCE_HOLDER."""
+    state, holder = os.environ.get("NEXORA_FENCE_STATE"), os.environ.get("NEXORA_FENCE_HOLDER")
+    path = Path(state) / f"{name}.fence" if state else None
+    if not holder or path is None or not path.exists():
+        return None
+    return path.read_text().strip(), holder
+
+
+def pointer(key):
+    return "/metadata/annotations/" + key.replace("~", "~0").replace("/", "~1")
+
+
+def judge_refusal(deployment, token, holder, generation):
+    """Why a fenced patch was refused, from a fresh read: 'fenced_out', 'superseded_by_newer_deployment' or ''."""
+    if deployment is None:
+        return "fenced_out"
+    annotations = (deployment.get("metadata") or {}).get("annotations") or {}
+    if token and (annotations.get(FENCE) != token or annotations.get(FENCE_HOLDER) != holder):
+        return "fenced_out"
+    if generation and str((deployment.get("metadata") or {}).get("generation")) != generation:
+        return "superseded_by_newer_deployment"
+    return ""
+
+
+def restore(name, state, holder):
+    state = Path(state)
+    plan_file = state / f"{name}.json"
+    replace = load(plan_file.read_text()) if plan_file.exists() else None
+    if not replace:
+        print(f"{name}: no rollback target recorded", file=sys.stderr)
+        return 1
+    token = (state / f"{name}.fence").read_text().strip() if (state / f"{name}.fence").exists() else ""
+    generation = (state / f"{name}.generation").read_text().strip() if (state / f"{name}.generation").exists() else ""
+    tests = []
+    if token:
+        tests += [{"op": "test", "path": pointer(FENCE), "value": token},
+                  {"op": "test", "path": pointer(FENCE_HOLDER), "value": holder}]
+    if generation.isdigit():
+        tests.append({"op": "test", "path": "/metadata/generation", "value": int(generation)})
+    patch_file = state / f"{name}.restore.json"
+    patch_file.write_text(json.dumps(tests + replace))
+    done = kubectl("patch", "deployment", name, "--type=json", "--patch-file", str(patch_file))
+    if done.returncode == 0:
+        print(json.dumps({"deployment": name, "restore": "patched", "fence": token, "generation": generation}))
+        return 0
+    got = kubectl("get", "deployment", name, "-o", "json")
+    why = judge_refusal(load(got.stdout) if got.returncode == 0 else None, token, holder, generation)
+    print(json.dumps({"deployment": name, "restore": why or "failed", "detail": done.stderr.strip()[-200:]}))
+    return {"superseded_by_newer_deployment": SUPERSEDED, "fenced_out": FENCED_OUT}.get(why, 1)
+
+
+def applied(state):
+    for name in PLATFORM_DEPLOYMENTS:
+        got = kubectl("get", "deployment", name, "-o", "json")
+        deployment = load(got.stdout) if got.returncode == 0 else None
+        generation = ((deployment or {}).get("metadata") or {}).get("generation")
+        if generation is not None:
+            (Path(state) / f"{name}.generation").write_text(str(generation))
+    return 0
+
+
+def start(state, commit, image, started, holder):
+    entry = {"phase": "started", "commit_sha": commit, "image": image, "started_at": started, "holder": holder,
+             "finished": False}
+    write_journal(read_journal() + [entry])
+    print(json.dumps({"platform_release": "started", "holder": holder}))
+    return 0
+
+
+def observe_running():
+    observed = []
+    for name in PLATFORM_DEPLOYMENTS:
+        got = kubectl("get", "deployment", name, "-o", "json")
+        deployment = load(got.stdout) if got.returncode == 0 else None
+        if not deployment:
+            continue
+        container = "api" if name == "nexora-backend" else "ui"
+        annotations = (deployment.get("metadata") or {}).get("annotations") or {}
+        observed.append({"deployment": name, "image": image_of(deployment["spec"]["template"], container),
+                         "revision": annotations.get(REVISION, "")})
+    return observed
+
+
+def interrupted(state):
+    entries = read_journal()
+    dead = [e for e in entries if e.get("phase") == "started" and not e.get("finished")]
+    if not dead:
+        print(json.dumps({"interrupted": []}))
+        return 0
+    observed = observe_running()
+    for entry in dead:
+        entry["finished"] = True
+        entries.append({"commit_sha": entry["commit_sha"], "image": entry["image"], "started_at": entry["started_at"],
+                        "finished_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "result": "interrupted", "recovery": "interrupted", "exit_code": None,
+                        "rollback_target": [], "observed": observed, "recorded": False})
+    write_journal(entries)
+    (Path(state) / "dead-holders").write_text("".join(e.get("holder", "") + "\n" for e in dead))
+    pending = [e for e in entries if e.get("phase") != "started" and not e.get("recorded")][-RESEND_LIMIT:]
+    try:
+        statuses = send(pending)
+    except (OSError, subprocess.SubprocessError):
+        statuses = [0] * len(pending)
+    for item, status in zip(pending, statuses):
+        item["recorded"] = status in (200, 201)
+    write_journal(entries)
+    print(json.dumps({"interrupted": [e.get("holder") for e in dead], "observed": observed}))
     return 0
 
 
@@ -209,13 +347,17 @@ def record(state, commit, image, started, exit_code, recovery):
     summary = {"platform_release": entry["result"], "commit_sha": commit, "recovery": recovery,
                "rollback_target": [f"{t['deployment']}:{t['kind']}:{t['revision']}" for t in entry["rollback_target"]]}
     try:
-        entries = read_journal() + [{**entry, "recorded": False}]
+        entries = read_journal()
+        for item in entries:  # this run's "started" entry: it finished
+            if item.get("phase") == "started" and item.get("commit_sha") == commit and item.get("started_at") == started:
+                item["finished"] = True
+        entries = entries + [{**entry, "recorded": False}]
         write_journal(entries)
         summary["journal"] = str(JOURNAL)
     except OSError as exc:
         entries = [{**entry, "recorded": False}]
         summary["journal"] = f"not written ({type(exc).__name__})"
-    pending = [e for e in entries if not e.get("recorded")][-RESEND_LIMIT:]
+    pending = [e for e in entries if e.get("phase") != "started" and not e.get("recorded")][-RESEND_LIMIT:]
     try:
         statuses = send(pending)
     except (OSError, subprocess.SubprocessError):
@@ -239,6 +381,18 @@ def main(argv):
         return plan(*args)
     if command == "mark-verified" and len(args) in (3, 4):
         return mark_verified(*args)
+    if command == "start" and len(args) == 5:
+        return start(*args)
+    if command == "interrupted" and len(args) == 1:
+        try:
+            return interrupted(*args)
+        except Exception as exc:  # detection is best effort: it never blocks the deploy that follows
+            print(json.dumps({"interrupted": "not_checked", "error": type(exc).__name__}), file=sys.stderr)
+            return 0
+    if command == "applied" and len(args) == 1:
+        return applied(*args)
+    if command == "restore" and len(args) == 3:
+        return restore(*args)
     if command == "record" and len(args) == 6:
         try:
             return record(*args)
