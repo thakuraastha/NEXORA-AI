@@ -109,13 +109,13 @@ def test_keep_alive_renews_a_long_operation_and_detects_a_lost_lease(env):
     version = env.server.lease.metadata.resource_version
     kube.keep_alive()  # renewed moments ago: nothing to do
     assert env.server.lease.metadata.resource_version == version
-    kube.renewed_at = 0
+    kube.renewed_at = None
     env.server.age_lease(kube.lease_seconds() / 2)  # half the duration has passed: still ours, renewed
     kube.keep_alive()
     assert env.server.lease.metadata.resource_version != version
     assert env.server.lease.spec.renew_time > datetime.now(timezone.utc) - timedelta(seconds=5)
     env.server.age_lease(kube.lease_seconds() + 60)  # stalled past the lease: no longer ours
-    kube.renewed_at = 0
+    kube.renewed_at = None
     with pytest.raises(FencedOut):
         kube.keep_alive()
     kube.release()
@@ -201,7 +201,7 @@ def test_losing_the_lease_while_verifying_ends_the_release_without_restoring(env
     def lose_lease(kube):
         env.server.age_lease(kube.lease_seconds() + 60)
         newer.acquire(NAME)
-        kube.renewed_at = 0
+        kube.renewed_at = None
         kube.keep_alive()  # the verifier's next observation renews first: the Lease is gone
 
     script(monkeypatch, lose_lease)
@@ -463,3 +463,16 @@ def test_restore_is_verified_with_the_rollout_verifier_and_a_rejected_restore_is
     result = deploy(Everything(crash), NAME, "new:broken", db)
     assert result["recovery"]["status"] == fencing.ROLLBACK_FAILED
     assert "recovery verification failed: crash_loop_backoff" in events(db)[0].reason
+
+
+def test_keep_alive_renews_when_the_machine_booted_moments_ago(env, monkeypatch):
+    """time.monotonic() starts near zero after boot: a lease never renewed must still renew."""
+    import time
+
+    kube = controller(env.server, env.root, "a")
+    kube.acquire(NAME)
+    version = env.server.lease.metadata.resource_version
+    kube.renewed_at = None
+    monkeypatch.setattr(time, "monotonic", lambda: 5.0)
+    kube.keep_alive()
+    assert env.server.lease.metadata.resource_version != version
