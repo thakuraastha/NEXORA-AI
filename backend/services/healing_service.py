@@ -13,7 +13,11 @@
   approval is a compare-and-set on the run status (one approval wins) and an append-only ApprovalRecord; the
   target Deployment must still be at the generation recorded when its evidence was collected, and the patch
   carries that generation as a JSON-patch test, so a Deployment changed meanwhile is refused as stale.
-  The redeployment is verified; a failed one is reverted to the pre-approval template.
+  The redeployment is verified; a failed one is reverted to the pre-approval template, and the revert itself is
+  read back (generation observed, ready replicas) and recorded as verified or not.
+* History: every status change goes through services.transitions (compare-and-set plus an append-only
+  StateTransition row); background steps record the actor ``system:self-healing``. Runs a restart left in
+  diagnosing, validating or approved are swept by services.lifecycle_recovery, never re-applied.
 
 Only Deployments in settings().healing_namespaces are ever touched; NEXORA never heals its own platform.
 """
@@ -30,10 +34,8 @@ from prometheus_client import Counter
 
 from backend.core.config import settings
 from backend.core.security import redact
-from sqlalchemy import update
-
 from backend.models.tables import HealingRun, Incident
-from backend.services import approvals, incident_service, research
+from backend.services import approvals, incident_service, research, transitions
 from backend.services.rag_service import diagnose
 
 OPEN = {"detected", "diagnosing", "validating", "awaiting_approval", "approved"}
@@ -45,8 +47,16 @@ RESOURCE_ALERTS = {"NexoraHealingCPUThrottled"}
 MAX_MEMORY_MI = 1024
 MAX_CPU_M = 1000
 VERIFY_SECONDS = 60
+REVERT_VERIFY_SECONDS = 120  # how long a revert after a failed redeploy may take to roll out before it is "not verified"
+REVERT_POLL_SECONDS = 3
+HEALER = "system:self-healing"
 LOG = logging.getLogger("nexora.healing")
 OUTCOMES = Counter("nexora_healing_outcomes_total", "Self-healing run outcomes", ["outcome"])
+
+
+def move(db, run, status, actor=HEALER, reason=None, **values):
+    """Change the run's status with a transition row (compare-and-set on its current status)."""
+    transitions.change(db, run, status, actor=actor, reason=reason or values.get("message") or status, **values)
 
 
 def now():
@@ -688,10 +698,13 @@ def link_events(db, run, incident):
 
 
 def supersede(db, fingerprint_, reason, keep=None):
-    for stale in db.query(HealingRun).filter(HealingRun.fingerprint == fingerprint_, HealingRun.status.in_(OPEN)):
+    for stale in db.query(HealingRun).filter(HealingRun.fingerprint == fingerprint_, HealingRun.status.in_(OPEN)).all():
         if keep is not None and stale.id == keep:
             continue
-        stale.status, stale.message = "superseded", reason
+        try:
+            move(db, stale, "superseded", message=reason)
+        except transitions.TransitionConflict:
+            continue  # it moved on meanwhile
         OUTCOMES.labels("superseded").inc()
 
 
@@ -720,9 +733,10 @@ def _detect(db, alerts, trigger, cluster):
         if open_runs:
             supersede(db, key, f"Superseded: undecided for over {STALE_SECONDS // 60} min when a new failure was detected")
         run = HealingRun(trigger=trigger, fingerprint=key, namespace=namespace, deployment=deployment,
-                         alert=labels.get("alertname", "manual"), message="Detected; collecting evidence")
+                         alert=labels.get("alertname", "manual"), message="Detected; collecting evidence",
+                         status="detected")
         db.add(run)
-        db.flush()
+        transitions.created(db, run, actor=HEALER, reason=f"{trigger}: {labels.get('alertname', 'manual')}")
         created.append(run)
     db.commit()
     return created
@@ -782,14 +796,14 @@ def _process(run_id, factory=None, cluster=None):
         if not features["self_healing"]:
             # Baseline B (conventional automation): NEXORA neither diagnoses nor changes anything; only
             # Kubernetes' own mechanisms can recover the workload.
-            run.status, run.resolved_at = "skipped_baseline", now()
-            run.message = "Research baseline B: self-healing disabled; no diagnosis, no change (Kubernetes only)"
+            move(db, run, "skipped_baseline", resolved_at=now(),
+                 message="Research baseline B: self-healing disabled; no diagnosis, no change (Kubernetes only)")
             OUTCOMES.labels("skipped_baseline").inc()
             db.commit()
             return
         try:
             k = cluster or Cluster()
-            run.status, run.message = "diagnosing", "Collecting pod status, events and logs"
+            move(db, run, "diagnosing", message="Collecting pod status, events and logs")
             db.commit()
             if features["metrics"] and features["business_check"]:
                 evidence = k.evidence(run.namespace, run.deployment)
@@ -800,8 +814,8 @@ def _process(run_id, factory=None, cluster=None):
             if already_healthy(k, run, evidence):
                 # The failure cleared before evidence was collected (e.g. a late alert for a replaced
                 # pod): nothing to diagnose or change, and no model call is spent on a healthy workload.
-                run.status, run.resolved_at = "cleared", now()
-                run.message = "Deployment was already healthy when evidence was collected; no action taken"
+                move(db, run, "cleared", resolved_at=now(),
+                     message="Deployment was already healthy when evidence was collected; no action taken")
                 OUTCOMES.labels("cleared").inc()
                 db.commit()
                 return
@@ -817,13 +831,13 @@ def _process(run_id, factory=None, cluster=None):
                 "research_baseline": baseline}
             plan = plan_remediation(evidence, diagnosis)
             if plan is None:
-                run.status = "needs_human"
-                run.message = recommendation(evidence, diagnosis)[:1000]
-                run.evidence_json = {**run.evidence_json, "recommendation": run.message}
+                advice = recommendation(evidence, diagnosis)[:1000]
+                run.evidence_json = {**run.evidence_json, "recommendation": advice}
+                move(db, run, "needs_human", message=advice, reason="no bounded automatic remediation applies")
                 db.commit()
                 return
             run.plan_json, run.content_hash = plan, plan_hash(plan)
-            run.status, run.message = "validating", "Running the remediated template in the isolated validation namespace"
+            move(db, run, "validating", message="Running the remediated template in the isolated validation namespace")
             db.commit()
             result = k.run_clone(run.id, run.namespace, plan["template"], settings().healing_validation_seconds)
             # The Deployment version the plan was built from: approval refuses to apply it to any other version.
@@ -832,17 +846,21 @@ def _process(run_id, factory=None, cluster=None):
             incident_service.update(db, incident, fix={"explanation": plan["summary"], "file_path": f"deployment/{run.deployment}"},
                                     validation_status="passed" if result["passed"] else "failed",
                                     deployment_status="awaiting_approval" if result["passed"] else "not_deployed")
-            run.status = "awaiting_approval" if result["passed"] else "validation_failed"
+            move(db, run, "awaiting_approval" if result["passed"] else "validation_failed",
+                 message=("Validated in isolation; awaiting operator approval to redeploy" if result["passed"]
+                          else "Remediation failed isolated validation: " + result["reason"]))
             if not result["passed"]:
                 OUTCOMES.labels("validation_failed").inc()
-            run.message = ("Validated in isolation; awaiting operator approval to redeploy" if result["passed"]
-                           else "Remediation failed isolated validation: " + result["reason"])
             db.commit()
         except Exception as exc:
             db.rollback()
             run = db.get(HealingRun, run_id)
-            run.status, run.message = "failed", f"Self-healing stopped: {type(exc).__name__}: {redact(str(exc))[:300]}"
-            db.commit()
+            message = f"Self-healing stopped: {type(exc).__name__}: {redact(str(exc))[:300]}"
+            try:
+                move(db, run, "failed", message=message)
+                db.commit()
+            except (transitions.TransitionConflict, transitions.IllegalTransition):
+                db.rollback()  # superseded or swept meanwhile: that state stands
             LOG.warning("Healing run %s failed: %s", run_id, type(exc).__name__)
 
 
@@ -856,15 +874,14 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
     current = k.deployment(run.namespace, run.deployment)
     # Compare-and-set: of two concurrent approvals exactly one moves the run out of awaiting_approval, and only
     # that one goes on to change the cluster. approved_by is written here once and never by a later transition.
-    won = db.execute(update(HealingRun)
-                     .where(HealingRun.id == run.id, HealingRun.status == "awaiting_approval",
-                            HealingRun.content_hash == content_hash)
-                     .values(status="approved", approved_by=actor,
-                             message="Approved; redeploying the validated template")).rowcount
-    if won != 1:
+    try:
+        move(db, run, "approved", actor=actor, expected="awaiting_approval",
+             where=(HealingRun.content_hash == content_hash,), approved_by=actor,
+             message="Approved; redeploying the validated template", reason=f"approved plan {content_hash}")
+    except transitions.TransitionConflict as exc:
         db.rollback()
         db.refresh(run)
-        raise ValueError(f"Run is {run.status}; it was approved or changed by another request")
+        raise ValueError(f"Run is {run.status}; it was approved or changed by another request") from exc
     recorded = ((run.validation_json or {}).get("target") or {}).get("generation")
     try:
         approvals.record(db, subject_type=approvals.HEALING, subject_id=run.id, content_hash=content_hash,
@@ -879,9 +896,9 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
     observed = (current.get("metadata") or {}).get("generation")
     if recorded is None or observed != recorded:
         # The plan was built from another version of the Deployment: applying it could undo someone's change.
-        run.status, run.resolved_at = "stale", now()
-        run.message = (f"Approved, but not applied: the Deployment changed since validation (generation {recorded} "
-                       f"-> {observed}); start a new run")
+        move(db, run, "stale", actor=actor, resolved_at=now(),
+             message=(f"Approved, but not applied: the Deployment changed since validation (generation {recorded} "
+                      f"-> {observed}); start a new run"))
         if incident:
             incident_service.update(db, incident, deployment_status="not_deployed")
         OUTCOMES.labels("stale").inc()
@@ -894,9 +911,9 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
                                      expected_generation=recorded)
     except Exception as exc:
         # Typically the generation test failed: the Deployment changed between approval and apply.
-        run.status, run.resolved_at = "redeploy_failed", now()
-        run.message = (f"Redeploy was not applied ({type(exc).__name__}); the Deployment may have changed after "
-                       "approval. Nothing was changed; start a new run")
+        move(db, run, "redeploy_failed", actor=actor, resolved_at=now(),
+             message=(f"Redeploy was not applied ({type(exc).__name__}); the Deployment may have changed after "
+                      "approval. Nothing was changed; start a new run"))
         if incident:
             incident_service.update(db, incident, deployment_status="not_deployed")
         OUTCOMES.labels(run.status).inc()
@@ -907,8 +924,8 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
         verification = k.verify(run.namespace, run.deployment, run.plan_json["template"], VERIFY_SECONDS)
     run.validation_json = {**(run.validation_json or {}), "post_deploy_verification": verification}
     if verification["passed"]:
-        run.status, run.resolved_at = "healed", now()
-        run.message = "Redeployed and verified: functional health, approved images, failure cleared, stable"
+        move(db, run, "healed", actor=actor, resolved_at=now(),
+             message="Redeployed and verified: functional health, approved images, failure cleared, stable")
         supersede(db, run.fingerprint, f"Superseded: run #{run.id} healed this Deployment", keep=run.id)
         if incident:
             # Only a verified outcome becomes trusted remediation knowledge.
@@ -919,17 +936,19 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
                                                     f"service; verified by {passed}.")
     else:
         failed = sorted(name for name, ok in verification["checks"].items() if not ok)
-        run.status = "redeploy_failed"
+        reverted = False
         if applied is not None and k.generation(run.namespace, run.deployment) != applied:
             # Someone else changed the Deployment while it was verified: reverting would overwrite their
             # change with the old (failing) template (observed live on 1 Dec). Leave it to them.
-            run.message = ("Post-deploy verification failed (" + ", ".join(failed) + "); the Deployment was changed by "
-                           "another actor meanwhile, so it was not reverted")
+            message = ("Post-deploy verification failed (" + ", ".join(failed) + "); the Deployment was changed by "
+                       "another actor meanwhile, so it was not reverted")
         else:
-            k.replace_template(run.namespace, run.deployment, before)
-            run.message = "Post-deploy verification failed (" + ", ".join(failed) + "); reverted to the pre-approval template"
+            revert = revert_template(k, run.namespace, run.deployment, before)
+            run.validation_json = {**run.validation_json, "revert_verification": revert}
+            reverted = revert["verified"]
+            message = "Post-deploy verification failed (" + ", ".join(failed) + "); " + revert["summary"]
+        move(db, run, "redeploy_failed", actor=actor, message=message, validation_json=run.validation_json)
         if incident:
-            reverted = run.message.endswith("reverted to the pre-approval template")
             incident_service.update(db, incident, deployment_status="rolled_back" if reverted else "unverified")
             # A failed fix is remembered, labelled as failed, and never becomes trusted knowledge.
             incident_service.enrich(db, incident, lessons_learned=f"{incident.category}: '{run.plan_json['summary']}' did not "
@@ -939,12 +958,54 @@ def approve(db, run, content_hash, actor, cluster=None, role="operator"):
     return run
 
 
+def revert_template(k, namespace, name, template):
+    """Re-apply the pre-approval template after a failed redeploy, then read the Deployment back until the revert's
+    generation is observed by the controller with every replica updated and ready (or REVERT_VERIFY_SECONDS pass)."""
+    try:
+        generation = k.replace_template(namespace, name, template)
+    except Exception as exc:
+        return {"applied": False, "verified": False, "error": type(exc).__name__,
+                "summary": f"the revert to the pre-approval template could not be applied ({type(exc).__name__}); "
+                           "inspect the Deployment"}
+    deadline = time.monotonic() + REVERT_VERIFY_SECONDS
+    while True:
+        try:
+            current = k.deployment(namespace, name)
+        except Exception as exc:
+            observed = {"error": type(exc).__name__}
+            verified = False
+        else:
+            meta, spec, status = current.get("metadata") or {}, current.get("spec") or {}, current.get("status") or {}
+            wanted = spec.get("replicas", 1)
+            observed = {"generation": meta.get("generation"), "observed_generation": status.get("observedGeneration"),
+                        "replicas": wanted, "updated_replicas": status.get("updatedReplicas") or 0,
+                        "ready_replicas": status.get("readyReplicas") or 0}
+            verified = ((generation is None or observed["generation"] == generation)
+                        and observed["observed_generation"] == observed["generation"]
+                        and observed["updated_replicas"] >= wanted and observed["ready_replicas"] >= wanted)
+        if verified or time.monotonic() >= deadline:
+            break
+        time.sleep(REVERT_POLL_SECONDS)
+    detail = (f"generation {observed.get('generation')}, observed {observed.get('observed_generation')}, "
+              f"{observed.get('ready_replicas')}/{observed.get('replicas')} ready") if "error" not in observed else (
+              f"the Deployment could not be read back ({observed['error']})")
+    summary = ("reverted to the pre-approval template; revert verified (" + detail + ")" if verified else
+               f"reverted to the pre-approval template, but the revert was not verified within "
+               f"{REVERT_VERIFY_SECONDS} s ({detail}); inspect the Deployment")
+    return {"applied": True, "verified": verified, "expected_generation": generation, **observed, "summary": summary}
+
+
 def reject(db, run, actor, reason=""):
     if run.status not in {"awaiting_approval", "validation_failed", "needs_human"}:
         raise ValueError(f"Run is {run.status} and cannot be rejected")
     # approved_by only ever names the approver; the rejecting operator is named in the message.
-    run.status = "rejected"
-    run.message = f"Rejected by operator {actor}" + (f": {reason}" if reason else "")
+    try:
+        move(db, run, "rejected", actor=actor, expected={"awaiting_approval", "validation_failed", "needs_human"},
+             message=f"Rejected by operator {actor}" + (f": {reason}" if reason else ""))
+    except transitions.TransitionConflict as exc:
+        db.rollback()
+        db.refresh(run)
+        raise ValueError(f"Run is {run.status} and cannot be rejected") from exc
     if run.incident_id and (incident := db.get(Incident, run.incident_id)):
         incident_service.update(db, incident, deployment_status="rejected", resolution=run.message)
     db.commit()

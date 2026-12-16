@@ -46,6 +46,11 @@ async def lifespan(app):
         from backend.core.database import SessionLocal
 
         recover_scans(SessionLocal)
+        from backend.services import lifecycle_recovery, validation_runs
+
+        # Releases a restart interrupted become recoverable (never repeated); stuck healing runs are swept.
+        lifecycle_recovery.sweep(SessionLocal, startup=True)
+        validation_runs.start_worker()
         import threading
         from backend.services.rag_service import warm_retrieval
 

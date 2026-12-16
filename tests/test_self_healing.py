@@ -43,8 +43,13 @@ class FakeCluster:
         return {**copy.deepcopy(self.state), "generation": self.spec_generation, "resource_version": str(100 + self.spec_generation)}
 
     def deployment(self, namespace, name):
+        # The controller has observed the current spec and every replica is updated and ready (a revert reads this).
         return {"metadata": {"generation": self.spec_generation, "resourceVersion": str(100 + self.spec_generation)},
-                "spec": {"template": copy.deepcopy(self.state["template"])}}
+                "spec": {"template": copy.deepcopy(self.state["template"]), "replicas": 1},
+                "status": {"observedGeneration": self.spec_generation, "updatedReplicas": 1, "readyReplicas": 1}}
+
+    def generation(self, namespace, name):
+        return self.spec_generation
 
     def run_clone(self, run_id, namespace, template, seconds):
         self.clones.append(template)
@@ -56,6 +61,7 @@ class FakeCluster:
         self.patches.append(template)
         self.state["template"] = template
         self.spec_generation += 1
+        return self.spec_generation
 
     def wait_healthy(self, namespace, name, seconds):
         return self.healthy_after_patch
@@ -85,6 +91,7 @@ def healing(monkeypatch):
         raise AssertionError("Unit tests must not reach a Kubernetes cluster; inject FakeCluster")
 
     monkeypatch.setattr(healing_service, "Cluster", no_cluster)
+    monkeypatch.setattr(healing_service, "REVERT_VERIFY_SECONDS", 0)  # FakeCluster reports a revert rolled out at once
     return healing_service
 
 

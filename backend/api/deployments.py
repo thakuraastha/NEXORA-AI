@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
@@ -30,7 +32,7 @@ def model_power(body: ModelPower, db: Session = Depends(get_db)):
         raise HTTPException(409, "AI runs on the Mac's Ollama (OLLAMA_URL); it is not started or paused from NEXORA")
 
     if not body.enabled and db.scalar(
-        select(GenerationJob).where(GenerationJob.status.in_(["queued", "running", "saving"]))
+        select(GenerationJob).where(GenerationJob.status.in_(["queued", "running", "validating", "saving"]))
     ):
         raise HTTPException(409, "Finish or cancel the active generation before pausing models")
     kube = KubernetesService(write=True)
@@ -91,14 +93,22 @@ def undo(name: str, body: RollbackRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/api/deployments/{name}/release", dependencies=[Depends(operator_required)])
-def release(name: str, body: DeployRequest, request: Request, db: Session = Depends(get_db)):
+def release(name: str, body: DeployRequest, request: Request, db: Session = Depends(get_db),
+            idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200,
+                                                          pattern=r"^[A-Za-z0-9._:-]+$")] = None):
+    """Direct release of a reviewed project. Recorded as a ReleaseRequest (services.release_requests): with an
+    Idempotency-Key a retried request returns the recorded response and never deploys twice."""
     if body.project_id is None:
         raise HTTPException(409, "Select a reviewed project before authorizing a direct release")
     from backend.api.workflow import require_runtime, verify_project_release
-    from backend.services import approvals
+    from backend.services import approvals, release_requests
     from backend.services.preflight_service import preflight
 
     project = fetch(db, body.project_id)
+    digest = release_requests.request_hash(name, body)
+    prior = release_requests.find(db, project.workspace_id, idempotency_key)
+    if prior is not None:
+        return release_requests.replay(prior, digest)
     require_runtime(db, project)
     # The recorded approval of this exact source hash authorises the release (409 names both hashes if it changed).
     approval = approvals.require_source_approval(db, project)
@@ -124,8 +134,20 @@ def release(name: str, body: DeployRequest, request: Request, db: Session = Depe
         raise HTTPException(409, detail={"message": "Deployment preflight failed", **checks})
     # Deploy the immutable digest reference once it is known, never the mutable SHA tag again.
     image = approvals.pinned(body.image, bound) if bound else body.image
-    result = external(lambda: deploy(kube, name, image, db, body.project_id, bound or ""))
+    claimed, replayed = release_requests.claim(db, name=name, body=body, project=project, key=idempotency_key,
+                                               digest=digest, actor=request.state.actor)
+    if replayed is not None:
+        return replayed
+    try:
+        result = external(lambda: deploy(kube, name, image, db, body.project_id, bound or ""))
+    except HTTPException as exc:
+        release_requests.finish(db, claimed, "failed", exc.status_code, {"detail": exc.detail})
+        raise
+    except Exception as exc:
+        release_requests.finish(db, claimed, "failed", 500, {"detail": f"Release errored ({type(exc).__name__})"})
+        raise
     if result["status"] == "deployment_failed":
+        release_requests.finish(db, claimed, "failed", 502, {"detail": result})
         raise HTTPException(502, detail=result)
     if result.get("image_digest"):
         binding = approvals.record(
@@ -135,6 +157,8 @@ def release(name: str, body: DeployRequest, request: Request, db: Session = Depe
             reason=f"{body.environment} release resolved {body.image}")
         db.commit()
         result = {**result, "approval": approvals.view(binding)}
+    result = {**result, "release_request_id": claimed.id}
+    release_requests.finish(db, claimed, "completed", 200, result)
     return result
 
 
