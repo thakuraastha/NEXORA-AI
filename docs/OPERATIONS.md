@@ -4,11 +4,11 @@ For the active Kubernetes installation, use [Run and troubleshooting guide](RUN_
 
 ## Initial service targets
 
-Use API P95 <= 500ms for ordinary API reads/queued job submissions, generation P95 <= 120s, application HTTP P95 <= 500ms, and sustained 5xx ratio <= 5%. These are initial targets, not measured guarantees. Legacy synchronous `/api/generate`, deployment approval, preflight and rollback can take longer. Generation inference remains bounded by the Ollama timeout. Tune targets after measuring your machine/model. Grafana and Prometheus rule thresholds must be changed together with runtime target settings.
+Use API P95 <= 500ms for ordinary API reads/queued job submissions, generation P95 <= 120s, application HTTP P95 <= 500ms, and sustained 5xx ratio <= 5%. These are initial targets, not measured guarantees. Deployment approval, preflight and rollback can take longer. Generation inference remains bounded by the Ollama timeout. Tune targets after measuring your machine/model. Grafana and Prometheus rule thresholds must be changed together with runtime target settings.
 
 ## Jobs
 
-The UI submits `/api/generation-jobs`, stores the job ID in its URL, and polls status every three seconds. Keep that URL to recover after refresh. Completed source and its job receipt commit in one SQLite transaction. Cancellation wins before the save transaction claims the result; it discards output rather than interrupting an Ollama inference already running. Queued jobs resume after restart; running/saving jobs become interrupted. There is one local worker selected using a process file lock. Legacy synchronous generation remains for API compatibility. No SSE token streaming is claimed: the UI shows durable stages, not fabricated percentage/token progress.
+The UI submits `/api/generation-jobs`, stores the job ID in its URL, and polls status every three seconds. Keep that URL to recover after refresh. Completed source and its job receipt commit in one SQLite transaction. Cancellation wins before the save transaction claims the result; it discards output rather than interrupting an Ollama inference already running. Queued jobs resume after restart; running/saving jobs become interrupted. There is one local worker selected using a process file lock. The legacy synchronous `POST /api/generate` is retired and answers 410 with a pointer to the job API. No SSE token streaming is claimed: the UI shows durable stages, not fabricated percentage/token progress.
 
 ## Deployments
 
@@ -57,3 +57,14 @@ Schema changes in this update add new tables using existing initialization and S
 - A live database backup was created and checksum verified. The upgrade also preserved an earlier online backup before schema initialization.
 - External alert notifications, remote OIDC, tamper-evident audit storage and a managed OpenTelemetry/Loki/Tempo backend are not configured. Local roles/audit/correlated logs/spans work independently of those services.
 - Application image promotion remains behind explicit local approval. This upgrade did not approve generated source or publish/deploy a new application image.
+
+## Generation gates
+
+Every generation passes the same gates, in every `GENERATION_MODE`:
+
+1. **Approved scope, used once.** A job needs an explicitly approved plan: a starter plan (`strategy: starter`, no model call), a model plan or a developer-authored plan (`/api/generation-plans/manual`). Submitting the job consumes the plan atomically (an `approval_records` row of subject `generation_plan` with a unique use key); submitting it again answers 409.
+2. **Static findings of the saved version.** Python syntax, ruff and bandit, imports and execution primitives, literal route decorators and the approved route set, the acceptance contract, `/health` and `/metrics`, local browser assets, `node --check` of every script (node missing is an error), and UI request targets against the FastAPI routes (an unmatched call is an error, an unresolvable one a warning, a route the UI never calls is info). They are stored with the project and its content hash (`artifact_checks`, kind `generation_findings`) and shown on the review page.
+3. **Job outcome.** `completed` means the saved version has no error findings; `review_blocked` means it has, and the message names them.
+4. **Approval.** `POST /api/projects/{id}/approve` (operator) refuses while the current hash has error findings. Changing the source is the only way to resolve one: a new hash gets its own findings.
+5. **Code fixes.** Applying a fix records the findings of the new hash and runs the existing runtime validation for it when the pre-fix source was approved and no error finding remains; otherwise the runtime check is recorded as `not_run` with the reason. The new hash still needs an operator's approval.
+

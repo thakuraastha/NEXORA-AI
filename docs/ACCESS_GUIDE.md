@@ -159,7 +159,7 @@ refuse it). `projects.approved_hash` is still written for older readers, but rel
 
 | Action | Endpoint | viewer | developer | operator / `ADMIN_TOKEN` |
 |---|---|---|---|---|
-| Generate, review, validate, publish a PR | `/api/generate…`, `/api/projects/{id}/validate`, `/publish` | – | yes | yes |
+| Generate, review, validate, publish a PR | `/api/generation-plans…`, `/api/generation-jobs…`, `/api/projects/{id}/validate`, `/publish` | – | yes | yes |
 | Approve source | `POST /api/projects/{id}/approve` | – | **403** | yes |
 | Release to staging/production | `POST /api/deployments/{name}/release` | – | **403** | yes |
 | Roll back | `POST /api/deployments/{name}/rollback` | – | **403** | yes |
