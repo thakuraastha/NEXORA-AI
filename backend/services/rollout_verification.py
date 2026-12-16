@@ -6,9 +6,9 @@
                             converged)     the Service)   stability window)
 
 A release is rejected as soon as the evidence decides it (a crash, a crash loop, OOMKilled, an eviction, an image
-that can never be pulled), when a phase runs past its deadline, when the Deployment controller reports
-ProgressDeadlineExceeded, when NEXORA's HTTP check fails, or when the release loses readiness or restarts during
-the stability window. Every rejection is classified by rollout_classifier with the phase it happened in, so a
+that can never be pulled), when a phase runs past its deadline, when NEXORA's HTTP check fails, or when the
+release loses readiness or restarts during the stability window. Kubernetes' ProgressDeadlineExceeded is reported
+as evidence but does not end a phase early: it can outlive the rollout that caused it. Every rejection is classified by rollout_classifier with the phase it happened in, so a
 slow start (startup_timeout) is not reported as a broken readiness probe and vice versa.
 
 The clock and sleep are injectable so the phase logic is tested without a cluster.
@@ -71,13 +71,6 @@ class RolloutOutcome:
         return self.classification.failure_class == HEALTHY
 
 
-def _progress_deadline_exceeded(deployment, since=None):
-    # Only a stall of the current rollout counts, not one left over from an earlier failed release.
-    from backend.services.kubernetes_service import progress_deadline_exceeded
-
-    return progress_deadline_exceeded(deployment, since)
-
-
 def _api_error_text(exc):
     # Exception type and HTTP status only: ApiException text carries response headers and body.
     status = getattr(exc, "status", None)
@@ -89,13 +82,9 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
     """Follow the rollout of `name` until it is accepted or rejected. `kube.rollout_snapshot(name)` supplies each
     observation; `smoke(name)` is NEXORA's HTTP check (skipped when None). Transient API errors are retried up to
     `max_api_errors` consecutive times before the rollout is rejected as an infrastructure failure."""
-    import datetime as _dt
-
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
     start = clock() if started_at is None else started_at
-    # Wall-clock start for the Progressing condition's lastUpdateTime (the controller's clock).
-    wall_start = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=max(0.0, clock() - start))
     timings = {}
     phase = "startup"
     phase_started = start
@@ -128,20 +117,22 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
         desired = (deployment.get("spec") or {}).get("replicas", 1)
         if fatal_signals(snapshot):
             return finish(stability_broken=phase == "stabilization")
-        stalled = _progress_deadline_exceeded(deployment, wall_start)
+        # Kubernetes' own progress deadline is not used to end the startup phase early: it equals the startup
+        # deadline, and a stall left by an earlier failed rollout can carry a fresh timestamp (live trials, 16 Dec).
+        # The classifier still reports the condition as evidence when the startup deadline expires.
 
         if phase == "startup":
             if len(pods) >= desired and pods and all(pod_started(p) for p in pods):
                 timings["started"] = round(now - start, 4)
                 phase, phase_started = "readiness", now
-            elif stalled or now - phase_started >= deadlines.startup_seconds:
+            elif now - phase_started >= deadlines.startup_seconds:
                 return finish(expired="startup")
 
         if phase == "readiness":
             if deployment_healthy(deployment) and pods and all(pod_ready(p) for p in pods):
                 timings["ready"] = round(now - start, 4)
                 phase = "health_check"
-            elif stalled or now - phase_started >= deadlines.readiness_seconds:
+            elif now - phase_started >= deadlines.readiness_seconds:
                 return finish(expired="readiness")
 
         if phase == "health_check":

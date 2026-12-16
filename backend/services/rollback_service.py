@@ -53,18 +53,22 @@ class _KeepAlive:
 
 
 def wait_healthy(kube, name):
-    import datetime as _dt
+    """Wait until the Deployment is healthy, or fail after its rollout timeout.
 
-    since = _dt.datetime.now(_dt.timezone.utc)
+    Kubernetes' ProgressDeadlineExceeded condition is not a reason to stop early: after a failed rollout is
+    restored it can stay on the Deployment (with a fresh timestamp, since the restore follows the deadline within
+    seconds) while the failed pod terminates, and stopping on it failed healthy restores (live trials, 16 Dec).
+    A rollout that is really stuck still fails here at the timeout, and the message says whether it had stalled."""
     deadline = time.monotonic() + getattr(kube, "rollout_timeout", settings().rollout_timeout)
+    current = {}
     while time.monotonic() < deadline:
         keep_alive(kube)
         current = kube.raw(name)
         if healthy(current):
             return current
-        if progress_deadline_exceeded(current, since):  # a stall left over from an earlier rollout is ignored
-            raise TimeoutError("Kubernetes progress deadline exceeded")
         time.sleep(2)
+    if progress_deadline_exceeded(current):
+        raise TimeoutError("Kubernetes progress deadline exceeded")
     raise TimeoutError("Deployment readiness verification timed out")
 
 

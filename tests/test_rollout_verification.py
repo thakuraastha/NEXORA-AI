@@ -119,12 +119,16 @@ def test_image_pull_waits_for_the_startup_deadline_and_is_classified():
     assert outcome.expired == "startup"
 
 
-def test_progress_deadline_ends_the_phase_early():
+def test_progress_deadline_is_evidence_not_an_early_exit():
+    """Kubernetes' stall condition can outlive the rollout that caused it (live trials, 16 Dec), so the startup
+    deadline decides; the condition is still reported in the evidence."""
     stalled = snapshot(deployment(total=2, ready=1, updated=1, available=1, unavailable=1,
                                   conditions=[progress_deadline_exceeded()]),
                        rolling(started=False, ready=False)["pods"])
     outcome, _ = run([(0, STARTING), (30, stalled)])
-    assert outcome.classification.failure_class == rc.STARTUP_TIMEOUT and outcome.timings["decided"] == 30
+    assert outcome.classification.failure_class == rc.STARTUP_TIMEOUT
+    assert outcome.timings["decided"] >= DEADLINES.startup_seconds
+    assert any("ProgressDeadlineExceeded" in line for line in outcome.classification.evidence)
 
 
 def test_failed_http_check_is_a_health_check_failure():
@@ -304,10 +308,37 @@ def test_a_stall_left_over_from_an_earlier_rollout_does_not_reject_a_healthy_rel
     assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
 
 
-def test_a_stall_reported_during_this_rollout_still_rejects_it():
+def test_a_stall_reported_during_this_rollout_still_rejects_it_at_the_startup_deadline():
     fresh = stale_stall(minutes_ago=0)
     outcome, _ = run([(0, with_condition(CREATING, fresh))])
     assert not outcome.accepted and outcome.expired == "startup"
+    assert outcome.timings["decided"] >= DEADLINES.startup_seconds
+
+
+def test_wait_healthy_survives_a_fresh_stall_left_by_the_rollout_it_just_restored():
+    """The 16 Dec trial run: the restore follows Kubernetes' 90 s deadline within seconds, so the leftover
+    stall carries a fresh timestamp while the failed pod terminates."""
+    from backend.services.rollback_service import wait_healthy
+    from tests.rollout_fixtures import deployment as dep
+
+    settling = dep(total=2, ready=1, updated=1, available=1, conditions=[stale_stall(minutes_ago=0)])
+    settling["status"]["terminatingReplicas"] = 1
+
+    class Kube:
+        rollout_timeout = 30
+        reads = 0
+
+        def raw(self, name):
+            self.reads += 1
+            return settling if self.reads < 3 else dep(conditions=[stale_stall(minutes_ago=0)])
+
+    import backend.services.rollback_service as rs
+
+    original, rs.time.sleep = rs.time.sleep, lambda seconds: None
+    try:
+        assert wait_healthy(Kube(), "nexora-app")["status"]["readyReplicas"] == 1
+    finally:
+        rs.time.sleep = original
 
 
 def test_progress_deadline_counts_only_for_the_observed_current_spec_and_this_wait():
