@@ -202,6 +202,29 @@ def recoveries(no_lease, root, db_factory, faults=3):
     return outcomes
 
 
+def save_report(out, run_id, report):
+    """Write the run's own file (never overwritten), then point latest.json at it.
+
+    latest.json is the alias /api/experiments/latest reads. Before it is replaced, a previous latest.json whose run
+    has no file of its own (written by an older version) is preserved as <its run_id or mtime>.json."""
+    from scripts.result_files import replace_atomically, write_new
+
+    write_new(out / (run_id + ".json"), report)
+    latest = out / "latest.json"
+    if latest.exists():
+        try:
+            previous = json.loads(latest.read_text())
+            name = str(previous.get("run_id") or "")
+        except (ValueError, AttributeError):
+            previous, name = None, ""
+        if not name or not (out / (name + ".json")).exists():
+            stamp = name or datetime.fromtimestamp(latest.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            keep = out / f"preserved-latest-{stamp}.json"
+            if not keep.exists():
+                keep.write_bytes(latest.read_bytes())
+    replace_atomically(latest, report)
+
+
 def run():
     if os.getenv("NEXORA_ABLATION_NAMESPACE") != NAMESPACE:
         raise RuntimeError("Explicit isolated ablation namespace required")
@@ -286,8 +309,7 @@ def run():
         },
     ]
     report["completed_at"] = datetime.now(timezone.utc).isoformat()
-    (out / (run_id + ".json")).write_text(json.dumps(report, indent=2))
-    (out / "latest.json").write_text(json.dumps(report, indent=2))
+    save_report(out, run_id, report)
     print(json.dumps({"run_id": run_id, "table": report["table"]}, indent=2), flush=True)
 
 
