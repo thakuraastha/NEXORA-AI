@@ -116,26 +116,116 @@ class KubernetesService:
         ]
 
     @operation("kubernetes.patch")
-    def patch(self, name, body):
+    def patch(self, name, body, fence=None):
+        """JSON-patch the Deployment. With `fence` ({"generation": G or None}) this is a fenced write: the
+        Lease is renewed first (raising FencedOut if this operation lost it) and the patch starts with `test`
+        operations on this operation's fence token and holder, and on generation G when given, which the API
+        server evaluates atomically with the change. A refused test raises FencedOut or Superseded."""
+        from backend.services import fencing
+
         operations = []
         if "metadata" in body:
             current = self.raw(name)
-            annotations = {**(current["metadata"].get("annotations") or {}), **(body["metadata"].get("annotations") or {})}
-            operations.append({"op": "add", "path": "/metadata/annotations", "value": annotations})
+            additions = body["metadata"].get("annotations") or {}
+            if current["metadata"].get("annotations"):
+                # One operation per key: never rewrite annotations another writer added since the read.
+                operations += [{"op": "add", "path": fencing.annotation_path(k), "value": v} for k, v in additions.items()]
+            else:
+                operations.append({"op": "add", "path": "/metadata/annotations", "value": dict(additions)})
         if "spec" in body and "template" in body["spec"]:
             operations.append({"op": "replace", "path": "/spec/template", "value": body["spec"]["template"]})
         if "strategy" in body.get("spec", {}):
             operations.append({"op": "add", "path": "/spec/strategy", "value": body["spec"]["strategy"]})
         if "replicas" in body.get("spec", {}):
             operations.append({"op": "replace", "path": "/spec/replicas", "value": body["spec"]["replicas"]})
-        # Passing an operation list selects JSON Patch in the official SDK.
-        self.apps.patch_namespaced_deployment(
-            valid_name(name),
-            self.namespace,
-            operations,
-            _content_type="application/json-patch+json",
-            _request_timeout=15,
-        )
+        if fence is not None:
+            self.renew()
+            operations = fencing.guard_operations(self.fence_token, self.holder, fence.get("generation")) + operations
+        return self._json_patch(name, operations, fence)
+
+    def _json_patch(self, name, operations, fence=None):
+        from kubernetes.client.exceptions import ApiException
+        from backend.services import fencing
+
+        try:
+            # Passing an operation list selects JSON Patch in the official SDK.
+            written = self.apps.patch_namespaced_deployment(
+                valid_name(name),
+                self.namespace,
+                operations,
+                _content_type="application/json-patch+json",
+                _request_timeout=15,
+            )
+        except ApiException as exc:
+            # 422: a `test` operation failed; 409: a conflicting write. Judge which from a fresh read.
+            if fence is None or exc.status not in {409, 422}:
+                raise
+            try:
+                current = self.raw(name)
+            except Exception:
+                current = None
+            reason = fencing.refused(current, self.fence_token, self.holder, fence.get("generation"))
+            if reason is None:
+                raise
+            raise reason from exc
+        return self.api_client.sanitize_for_serialization(written) if written is not None else None
+
+    def claim_fence(self, name, attempts=5):
+        """Stamp the next fence token on Deployment `name` for this operation (requires the Lease). The claim is
+        conditioned on the resourceVersion that was read, so two claimants can never both succeed."""
+        from kubernetes.client.exceptions import ApiException
+        from backend.services import fencing
+
+        self.renew()
+        for _ in range(attempts):
+            current = self.raw(name)
+            token = fencing.token_of(current) + 1
+            try:
+                self._json_patch(name, fencing.claim_operations(current, token, self.holder))
+            except ApiException as exc:
+                if exc.status in {409, 422}:  # written since the read (often a status update): read again
+                    continue
+                raise
+            self.fence_token = token
+            return token
+        raise fencing.FencedOut(f"could not claim a fence token on {name}: it kept changing")
+
+    def renew(self):
+        """Prove and extend ownership of the Lease. The replace is conditioned on the resourceVersion just read,
+        so it cannot overwrite a takeover; a Lease that is gone, has another uid or holder, or has already
+        expired means this operation lost the lock (FencedOut)."""
+        import time
+        from kubernetes.client.exceptions import ApiException
+        from backend.services import fencing
+
+        try:
+            current = self.coordination.read_namespaced_lease(LEASE_NAME, self.lease_namespace, _request_timeout=10)
+        except ApiException as exc:
+            if exc.status == 404:
+                raise fencing.FencedOut("the operation Lease no longer exists") from exc
+            raise
+        if current.metadata.uid != self.lease.metadata.uid or current.spec.holder_identity != self.holder:
+            raise fencing.FencedOut(f"the operation Lease is held by {current.spec.holder_identity or 'unknown holder'}")
+        if self.lease_expired(current):
+            raise fencing.FencedOut("the operation Lease expired before it was renewed")
+        body = self._lease_body(None, renewed_only=True)
+        body["metadata"]["resourceVersion"] = current.metadata.resource_version
+        try:
+            self.lease = self.coordination.replace_namespaced_lease(LEASE_NAME, self.lease_namespace, body,
+                                                                    _request_timeout=10)
+        except ApiException as exc:
+            if exc.status in {404, 409}:
+                raise fencing.FencedOut("the operation Lease changed while it was being renewed") from exc
+            raise
+        self.renewed_at = time.monotonic()
+        return self.lease
+
+    def keep_alive(self):
+        """Renew the Lease when a third of its duration has passed since the last renewal (long verifications)."""
+        import time
+
+        if time.monotonic() - getattr(self, "renewed_at", 0) >= self.lease_seconds() / 3:
+            self.renew()
 
     def acquire(self, name):
         from kubernetes.client.exceptions import ApiException
@@ -157,8 +247,15 @@ class KubernetesService:
         if not installation.exists():
             installation.write_text(uuid.uuid4().hex)
         self.controller_id = installation.read_text().strip()
+        # Unique per operation: a later operation of this installation never passes for this one.
+        self.lease_name_suffix = uuid.uuid4().hex[:12] + ":" + name
+        self.holder = self.controller_id + ":" + self.lease_name_suffix
+        self.fence_token = None
         try:
             self.lease = self._claim_lease(name)
+            import time
+
+            self.renewed_at = time.monotonic()
         except ApiException as exc:
             self.local_lock.close()
             if exc.status == 409:
@@ -169,22 +266,25 @@ class KubernetesService:
             raise
 
     def lease_seconds(self):
-        # No renewal loop: the duration must outlive one deploy plus its verified restoration.
+        # The holder renews before every write and every third of this duration while it verifies (keep_alive);
+        # the duration still outlives one deploy plus its verified restoration if a renewal is late.
         timeout = getattr(self, "rollout_timeout", settings().rollout_timeout)
         return max(600, 3 * int(timeout) + 120)
 
-    def _lease_body(self, name):
+    def _lease_body(self, name, renewed_only=False):
         from datetime import datetime, timezone
 
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if not renewed_only:
+            self.acquired_at = stamp
         return {
             "apiVersion": "coordination.k8s.io/v1",
             "kind": "Lease",
             "metadata": {"name": LEASE_NAME},
             "spec": {
-                "holderIdentity": self.controller_id + ":" + name,
+                "holderIdentity": getattr(self, "holder", None) or self.controller_id + ":" + name,
                 "leaseDurationSeconds": self.lease_seconds(),
-                "acquireTime": stamp,
+                "acquireTime": getattr(self, "acquired_at", stamp),
                 "renewTime": stamp,
             },
         }
@@ -250,6 +350,18 @@ class KubernetesService:
                 raise
         finally:
             self.local_lock.close()
+
+    def operation_holder(self):
+        """{"holder", "live"} of the operation Lease, or None when no operation holds it (read only)."""
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            lease = self.coordination.read_namespaced_lease(LEASE_NAME, self.lease_namespace, _request_timeout=10)
+        except ApiException as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return {"holder": lease.spec.holder_identity or "", "live": not self.lease_expired(lease)}
 
     @operation("kubernetes.smoke")
     def smoke(self, name):
