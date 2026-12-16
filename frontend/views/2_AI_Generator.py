@@ -254,6 +254,7 @@ if scoped:
             "POST",
             "/api/generation-jobs",
             json={**request, "plan_id": plan["plan_id"], "scope_approved": True, "approved_additions": additions},
+            idempotency_key="plan-" + plan["plan_id"],  # a resend of this plan returns its job, never a second one
         )
         if result:
             st.query_params["generation_job"] = result["job_id"]
@@ -272,7 +273,9 @@ if job_id:
                 st.query_params.pop("generation_job", None)
                 st.rerun()
             return
-        if job["status"] in {"completed", "review_blocked", "failed", "cancelled", "interrupted"} and not st.session_state.get(terminal_key):
+        terminal = {"awaiting_approval", "completed", "review_blocked", "failed", "cancelled", "interrupted",
+                    "recoverable"}
+        if job["status"] in terminal and not st.session_state.get(terminal_key):
             st.session_state[terminal_key] = True
             st.rerun()
         if job["status"] == "review_blocked":
@@ -292,7 +295,12 @@ if job_id:
             if st.button("Cancel generation"):
                 api("POST", f"/api/generation-jobs/{job_id}/cancel")
                 st.rerun()
-        elif job["status"] in {"completed", "review_blocked"}:
+        elif job["status"] in {"recoverable", "interrupted"} and not job.get("result"):
+            if st.button("Retry this generation", help="Requeues the same approved plan; nothing was saved before the restart"):
+                if api("POST", f"/api/generation-jobs/{job_id}/retry"):
+                    st.session_state.pop(terminal_key, None)
+                    st.rerun()
+        elif job["status"] in {"awaiting_approval", "releasing", "completed", "review_blocked"} and job.get("result"):
             if st.button("Open generated project", type="primary"):
                 result = job["result"]
                 st.session_state["generated"] = {**result, "approved_hash": ""}

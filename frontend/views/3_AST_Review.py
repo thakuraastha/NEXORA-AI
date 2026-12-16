@@ -105,8 +105,23 @@ with source_tab:
     if st.button(
         "Validate runnable project", type="primary", disabled=not (authorized() and p["approved"] and execute)
     ):
-        if api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True}, timeout=160):
+        started = api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True},
+                      timeout=60)
+        if started:
+            if started.get("run_status") in {"queued", "running"}:
+                st.session_state[f"review.validation.{pid}.{version}"] = started["validation_run_id"]
             st.rerun()
+    pending = st.session_state.get(f"review.validation.{pid}.{version}")
+    if pending:
+        @st.fragment(run_every="3s")
+        def validation_progress():
+            run = api("GET", f"/api/validation-runs/{pending}")
+            if not run or run["run_status"] not in {"queued", "running"}:
+                st.session_state.pop(f"review.validation.{pid}.{version}", None)
+                st.rerun()
+            st.info(f"Runtime validation {run['run_status']} · {run['message']} (the backend keeps it across restarts)")
+
+        validation_progress()
     runtime = next((check["result"] for check in record["checks"] if check["kind"] == "runtime"), None)
     if runtime:
         if runtime.get("executor") != "kubernetes":

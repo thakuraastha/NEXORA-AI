@@ -46,10 +46,13 @@ async def lifespan(app):
         from backend.core.database import SessionLocal
 
         recover_scans(SessionLocal)
-        from backend.services import recovery_sweep
+        from backend.services import lifecycle_recovery, recovery_sweep, validation_runs
 
         # Startup pass, then periodic: journaled release outcomes, and rollbacks a dead process left "attempting".
         recovery_sweep.start()
+        # Releases a restart interrupted become recoverable (never repeated); stuck healing runs are swept.
+        lifecycle_recovery.sweep(SessionLocal, startup=True)
+        validation_runs.start_worker()
         import threading
         from backend.services.rag_service import warm_retrieval
 

@@ -15,6 +15,23 @@ from backend.schemas.requests import GenerateRequest
 _lock = threading.Lock()
 _started = False
 log = logging.getLogger("nexora.jobs")
+WORKER = "system:generation-worker"
+# Generation states a live worker owns; "saving" is the pre-0013 name of validating.
+IN_FLIGHT = ("running", "validating", "saving")
+RETRY_SECONDS = 2  # pause after a failed iteration (for example "database is locked") before retrying
+MAX_REQUEUES = 2  # a recoverable job can be requeued by its user at most this many times
+
+
+def interrupt_in_flight(db, reason):
+    """Move every in-flight job to recoverable with a transition row; the inference is never replayed automatically."""
+    from backend.services import transitions
+
+    for job in db.scalars(select(GenerationJob).where(GenerationJob.status.in_(IN_FLIGHT))):
+        try:
+            transitions.change(db, job, "recoverable", actor=WORKER, reason=reason, message=reason)
+        except transitions.TransitionConflict:
+            continue  # finished or cancelled meanwhile
+    db.commit()
 
 
 def failure_message(exc):
@@ -56,7 +73,7 @@ def heartbeat(job_id, stop):
 
     This proves the process is alive, not that inference progresses: a hung model call is bounded by
     ollama_timeout_seconds and the watchdog's generation deadline instead. An idle worker marks any
-    running row it does not own as interrupted within about a second (live, 1 Dec), so the watchdog's
+    in-flight row it does not own as recoverable within about a second (live, 1 Dec), so the watchdog's
     heartbeat check is the backstop for a worker thread that died mid-job."""
     from sqlalchemy import update
 
@@ -64,7 +81,7 @@ def heartbeat(job_id, stop):
         try:
             with SessionLocal() as db:
                 db.execute(update(GenerationJob).where(GenerationJob.id == job_id,
-                                                       GenerationJob.status.in_(["running", "saving"]))
+                                                       GenerationJob.status.in_(IN_FLIGHT))
                            .values(updated_at=now()))
                 db.commit()
         except Exception:
@@ -91,39 +108,38 @@ def start_worker():
             log.warning("Generation worker not started: another process already owns %s", worker_lock_path())
             return
         # Keep this descriptor alive for the worker lifetime.
-        # An interrupted inference is never replayed automatically.
+        # An interrupted inference is never replayed automatically: the job becomes recoverable.
+        from backend.services import transitions
+
         with SessionLocal() as db:
-            for job in db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["running", "saving"]))):
-                job.status = "interrupted"
-                job.message = "Server restarted. Submit a new generation after reviewing existing projects."
-            db.commit()
+            interrupt_in_flight(db, "Backend restarted before this generation finished; nothing was saved. "
+                                    "Retry it, or submit a new plan after reviewing existing projects.")
         while True:
             try:
                 identifier = None
                 with SessionLocal() as db:
-                    # Only this worker holds the process lock; any leftover running row
+                    # Only this worker holds the process lock; any leftover in-flight row
                     # here belongs to a previous failed iteration, never a live inference.
-                    for stale in db.scalars(
-                        select(GenerationJob).where(GenerationJob.status.in_(["running", "saving"]))
-                    ):
-                        stale.status = "interrupted"
-                        stale.message = "Worker interrupted; inspect projects before submitting again"
-                    db.commit()
+                    interrupt_in_flight(db, "Worker iteration failed before this generation finished; nothing was "
+                                            "saved. Retry it, or inspect projects before submitting again.")
                     job = db.scalar(
                         select(GenerationJob).where(GenerationJob.status == "queued").order_by(GenerationJob.created_at)
                     )
                     if job:
                         identifier = job.id
-                        job.status = "running"
-                        job.message = "Generating and validating source"
-                        job.updated_at = now()
                         try:
                             body = GenerateRequest(**job.request_json)
                         except (ValueError, TypeError):
-                            job.status = "failed"
-                            job.message = "Stored generation request is invalid; submit a corrected request"
-                            job.updated_at = now()
+                            message = "Stored generation request is invalid; submit a corrected request"
+                            transitions.change(db, job, "failed", actor=WORKER, reason=message, message=message)
                             db.commit()
+                            continue
+                        try:
+                            transitions.change(db, job, "running", actor=WORKER, expected="queued",
+                                               reason="claimed by the generation worker",
+                                               message="Generating and validating source")
+                        except transitions.TransitionConflict:
+                            db.rollback()  # cancelled between the read and the claim
                             continue
                         trace = job.request_json.get("_trace_id", job.id)
                         db.commit()
@@ -149,18 +165,20 @@ def start_worker():
                         )
                         with SessionLocal() as db:
                             job = db.get(GenerationJob, identifier)
-                            if job.status != "cancelled":
-                                job.status = "failed"
-                                job.message = failure_message(exc)
-                                job.updated_at = now()
+                            message = failure_message(exc)
+                            try:  # a cancelled (or otherwise finished) job keeps its state
+                                transitions.change(db, job, "failed", actor=WORKER, expected=IN_FLIGHT,
+                                                   reason=message, message=message)
                                 db.commit()
+                            except transitions.TransitionConflict:
+                                db.rollback()
                 else:
                     threading.Event().wait(1)
             except Exception:
                 logging.getLogger("nexora.jobs").exception(
                     "Generation worker iteration failed; retrying database access"
                 )
-                threading.Event().wait(2)
+                threading.Event().wait(RETRY_SECONDS)
 
     def supervised_work():
         global _started
@@ -173,17 +191,48 @@ def start_worker():
     threading.Thread(target=supervised_work, daemon=True, name="nexora-generation").start()
 
 
-def submit(body, db):
-    if len(list(db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["queued", "running"]))))) >= 5:
+def request_hash(body):
+    import hashlib
+    import json
+
+    return hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True, default=str).encode()).hexdigest()
+
+
+def find_submission(db, key, body):
+    """The job an earlier request with this Idempotency-Key created (None if none); 409 if its request differed."""
+    if not key:
+        return None
+    job = db.scalar(select(GenerationJob).where(GenerationJob.idempotency_key == key))
+    if job is None:
+        return None
+    if job.request_hash != request_hash(body):
+        raise HTTPException(409, "This Idempotency-Key was already used for a different generation request; "
+                                 "use a new key for a new request")
+    return job
+
+
+def submit(body, db, idempotency_key=None, actor="unknown"):
+    from sqlalchemy.exc import IntegrityError
+    from backend.services import transitions
+
+    if len(list(db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["queued", *IN_FLIGHT]))))) >= 5:
         raise HTTPException(429, "Generation queue is full; try again later")
     job = GenerationJob(
         id=uuid.uuid4().hex,
+        status="queued",
         request_json={
             **body.model_dump(),
             "_trace_id": request_id.get(),
         },
         result_json=None,
+        idempotency_key=idempotency_key,
+        request_hash=request_hash(body),
     )
     db.add(job)
-    db.commit()
+    try:
+        transitions.created(db, job, actor=actor, reason="submitted with an approved scope plan")
+        db.commit()
+    except IntegrityError as exc:  # the same Idempotency-Key was used by a concurrent request
+        db.rollback()
+        raise HTTPException(409, "This Idempotency-Key is already in use") from exc
     return {"job_id": job.id, "status": job.status}

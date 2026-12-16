@@ -61,11 +61,81 @@ also requires actual HTML, CSS and JavaScript files, rather than returning an AP
 and calling it a full-stack application.
 
 Generation runs through durable job records so a browser refresh can recover its
-status. The backend has one serialized worker. Queued, running, saving, completed,
-failed, cancelled and interrupted states are stored. Cancellation prevents saving
+status. The backend has one serialized worker. Cancellation prevents saving
 remaining results, but cannot immediately interrupt an already running inference.
-A backend restart marks interrupted inference for explicit review/resubmission;
-it does not silently replay a potentially completed action.
+A backend restart marks interrupted inference recoverable for explicit retry or
+resubmission; it does not silently replay a potentially completed action. The
+states, legal transitions, idempotency keys and restart behaviour are described in
+[Job lifecycle and recovery](#job-lifecycle-and-recovery).
+
+### Job lifecycle and recovery
+
+Every state change of a generation job, runtime validation run, self-healing run and
+direct release request goes through one helper (`backend/services/transitions.py`): a
+compare-and-set UPDATE on the current state plus one append-only `state_transitions`
+row (entity, from, to, actor, reason), committed in the same transaction as the work it
+records. The actor is the signed-in identity, or `system:<component>` for background
+work (`system:generation-worker`, `system:validation-worker`, `system:watchdog`,
+`system:self-healing`, `system:lifecycle-recovery`). The table refuses UPDATE and DELETE
+(ORM and SQLite triggers). A move the state machine does not list raises and writes nothing.
+`GET /api/generation-jobs/{id}` and `GET /api/validation-runs/{id}` return the history.
+
+Generation job states and legal transitions:
+
+| From | To |
+| --- | --- |
+| (new) | queued |
+| queued | running, cancelled, failed |
+| running | validating, failed, cancelled, recoverable |
+| validating | awaiting_approval (saved, no error findings), review_blocked (saved, error findings), failed, cancelled, recoverable |
+| awaiting_approval, review_blocked | releasing (a direct release of the saved project starts) |
+| releasing | completed (release healthy), awaiting_approval (release failed; the approval stands), recoverable |
+| recoverable | queued (user retry, nothing was saved; at most 2), releasing (the project is released again) |
+| completed, failed, cancelled | none |
+
+`running` is model inference, `validating` is the claimed save: findings are collected
+and the project, its findings and the job's new state commit in one transaction.
+`awaiting_approval` means the source is saved and waits for an operator's approval and a
+release; approval itself is an ApprovalRecord and does not move the job. Rows written by
+an older backend keep working: `saving` is treated as `validating`, and migration 0013
+renames `interrupted` to `recoverable` (with a `system:migration-0013` transition row).
+
+Runtime validation runs: `queued -> running -> passed | failed | unavailable`;
+`running -> recoverable -> queued` once after a restart. `POST /api/projects/{id}/validate`
+records the run, waits up to 20 s and answers 200 with the result, or 202 with
+`validation_run_id` to poll. One queued or running run exists per project and hash. The
+finished run writes the `runtime` artifact check the release gate reads.
+
+Release requests: `releasing -> completed | failed`, `releasing -> recoverable` after a restart.
+
+Idempotency. `POST /api/generation-jobs` and `POST /api/deployments/{name}/release`
+accept an `Idempotency-Key` header (letters, digits, `.`, `_`, `:`, `-`; at most 200).
+A repeat with the same key and the same body returns the original job or the recorded
+release response with `Idempotent-Replayed: true`, and never queues or deploys again.
+The same key with a different body is refused (409). A release repeated while the first
+is still running, or after a restart left it recoverable, is refused (409). Keys are
+unique per workspace (database unique indexes), so concurrent duplicates create one
+job or one release. Without a key, behaviour is unchanged: a resubmitted plan is refused
+as single-use, and each release request deploys. The UI sends a key per plan and per
+intended release. Platform release records are unique on (environment, commit, deploy
+start); a duplicate is answered as already recorded (200).
+
+What happens on restart:
+
+- Generation: queued jobs run; running and validating jobs become `recoverable` (nothing
+  was saved) and are not replayed. `POST /api/generation-jobs/{id}/retry` requeues one.
+- Validation: running runs become `recoverable` and are requeued once; a second
+  interruption leaves the run recoverable and a new validation must be requested.
+- Releases: a request still `releasing` becomes `recoverable`, with its job; the cluster
+  change is not repeated. Inspect the deployment (Releases, Recovery) and release again
+  with a new key. This assumes one backend process (the shipped image runs one uvicorn
+  process); a second process would need a time bound here.
+- Self-healing: runs with no progress for 15 minutes in diagnosing or validating become
+  `recoverable` (nothing was applied; a new detection opens a fresh run); a run stuck
+  `approved` becomes `needs_human`, because whether the template was applied is unknown.
+  This sweep also runs every minute. A failed redeploy's revert is read back (observed
+  generation, updated and ready replicas) and recorded as verified or not verified.
+- Static scans: queued and running scans become `interrupted`.
 
 A small cache reuses exact successful generation inputs. It is a speed aid, not a
 substitute for source validation. Model loading, inference, static checks, isolated

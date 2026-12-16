@@ -79,16 +79,22 @@ class Finding:
 def check_generation_jobs(db, cfg, **_):
     """Stalled generation: no heartbeat within its deadline, or running past the generation deadline."""
     findings, moment = [], now()
-    for job in db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["running", "saving"]))):
+    for job in db.scalars(select(GenerationJob).where(GenerationJob.status.in_(["running", "validating", "saving"]))):
         quiet = (moment - aware(job.updated_at)).total_seconds()
         running = (moment - aware(job.created_at)).total_seconds()
         if quiet > cfg.watchdog_job_heartbeat_seconds or running > cfg.watchdog_generation_deadline_seconds:
             def cancel(job_id=job.id):
+                from backend.services import transitions
+
                 row = db.get(GenerationJob, job_id)
-                if row and row.status in {"running", "saving"}:
+                if row:
                     # The worker checks cancellation before committing, so no partial project is saved.
-                    row.status, row.message, row.updated_at = "cancelled", "Cancelled by watchdog: generation stalled", now()
-                    db.flush()
+                    message = "Cancelled by watchdog: generation stalled"
+                    try:
+                        transitions.change(db, row, "cancelled", actor="system:watchdog", reason=message,
+                                           expected={"running", "validating", "saving"}, message=message)
+                    except transitions.TransitionConflict:
+                        return "generation already finished"
                 return "cancelled stalled generation"
             findings.append(Finding("generation_stalled", job.id, f"Generation {job.id} stalled ({int(quiet)} s without heartbeat, "
                                     f"{int(running)} s running)", "warning", f"generation/{job.id}",

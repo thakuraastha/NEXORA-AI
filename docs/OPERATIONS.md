@@ -8,7 +8,7 @@ Use API P95 <= 500ms for ordinary API reads/queued job submissions, generation P
 
 ## Jobs
 
-The UI submits `/api/generation-jobs`, stores the job ID in its URL, and polls status every three seconds. Keep that URL to recover after refresh. Completed source and its job receipt commit in one SQLite transaction. Cancellation wins before the save transaction claims the result; it discards output rather than interrupting an Ollama inference already running. Queued jobs resume after restart; running/saving jobs become interrupted. There is one local worker selected using a process file lock. The legacy synchronous `POST /api/generate` is retired and answers 410 with a pointer to the job API. No SSE token streaming is claimed: the UI shows durable stages, not fabricated percentage/token progress.
+The UI submits `/api/generation-jobs`, stores the job ID in its URL, and polls status every three seconds. Keep that URL to recover after refresh. Completed source and its job receipt commit in one SQLite transaction. Cancellation wins before the save transaction claims the result; it discards output rather than interrupting an Ollama inference already running. Queued jobs resume after restart; running/validating jobs become recoverable (see "Job lifecycle and recovery" in NEXORA_TECHNICAL_GUIDE.md). There is one local worker selected using a process file lock. The legacy synchronous `POST /api/generate` is retired and answers 410 with a pointer to the job API. No SSE token streaming is claimed: the UI shows durable stages, not fabricated percentage/token progress.
 
 ## Deployments
 

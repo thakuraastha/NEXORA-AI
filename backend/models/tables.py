@@ -47,6 +47,10 @@ class PipelineRun(Base):
 
 class Deployment(Base):
     __tablename__ = "deployments"
+    # Migration 0013: one platform release per (environment, commit, deploy start); a resend is the same release.
+    __table_args__ = (Index("uq_deployments_platform_release", "environment", "commit_sha", "started_at", unique=True,
+                            sqlite_where=text("environment = 'platform'"),
+                            postgresql_where=text("environment = 'platform'")),)
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"))
     namespace: Mapped[str]
@@ -224,7 +228,10 @@ class RollbackEvent(Base):
 
 
 class GenerationJob(Base):
+    """One generation request through its lifecycle (services.transitions.GENERATION_JOB lists the legal moves)."""
+
     __tablename__ = "generation_jobs"
+    __table_args__ = (UniqueConstraint("workspace_id", "idempotency_key", name="uq_generation_jobs_idempotency"),)
     id: Mapped[str] = mapped_column(primary_key=True)
     status: Mapped[str] = mapped_column(default="queued")
     request_json: Mapped[dict] = mapped_column(JSON)
@@ -233,6 +240,11 @@ class GenerationJob(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
     updated_at: Mapped[datetime] = mapped_column(default=now)
     workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
+    # Migration 0013: the client's Idempotency-Key and the SHA-256 of the request it was first used with, and the
+    # project the job saved (set in the same transaction as the project).
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), default=None)
+    request_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    project_id: Mapped[int | None] = mapped_column(default=None, index=True)
 
 
 class GenerationPlan(Base):
@@ -504,5 +516,95 @@ for _statement in APPROVAL_TRIGGERS:
     event.listen(ApprovalRecord.__table__, "after_create", DDL(_statement).execute_if(dialect="sqlite"))
 
 
+class StateTransition(Base):
+    """Append-only lifecycle history (migration 0013): one row per state change of a generation job, runtime
+    validation run, self-healing run or release request, written in the same transaction as the change
+    (services.transitions). actor is the user identity, or ``system:<component>`` for background work."""
+
+    __tablename__ = "state_transitions"
+    __table_args__ = (Index("ix_state_transitions_entity", "entity_type", "entity_id"), {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(primary_key=True)
+    entity_type: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[str] = mapped_column(String(64))
+    from_state: Mapped[str] = mapped_column(String(32), default="")
+    to_state: Mapped[str] = mapped_column(String(32))
+    actor: Mapped[str] = mapped_column(String(100))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class ValidationRun(Base):
+    """One durable runtime validation of an exact project source hash (migration 0013).
+
+    queued -> running -> passed | failed | unavailable; a restart turns running into recoverable and requeues it
+    once. Completion also writes the ``runtime`` ArtifactCheck the release gate reads. At most one queued or
+    running validation exists per project and hash (partial unique index)."""
+
+    __tablename__ = "validation_runs"
+    __table_args__ = (Index("uq_validation_runs_active", "project_id", "content_hash", unique=True,
+                            sqlite_where=text("status IN ('queued', 'running')"),
+                            postgresql_where=text("status IN ('queued', 'running')")),)
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    attempts: Mapped[int] = mapped_column(default=0)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    message: Mapped[str] = mapped_column(Text, default="Queued")
+    requested_by: Mapped[str] = mapped_column(String(100), default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+    completed_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class ReleaseRequest(Base):
+    """One direct release attempt (POST /api/deployments/{name}/release), migration 0013.
+
+    releasing -> completed | failed; a restart turns releasing into recoverable (never redeployed automatically).
+    idempotency_key (unique per workspace) makes a retried request return the recorded response instead of
+    releasing again; response_status/response_json are that recorded response."""
+
+    __tablename__ = "release_requests"
+    __table_args__ = (UniqueConstraint("workspace_id", "idempotency_key", name="uq_release_requests_idempotency"),
+                      {"sqlite_autoincrement": True})
+    id: Mapped[int] = mapped_column(primary_key=True)
+    workspace_id: Mapped[int] = mapped_column(default=1, server_default="1", index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(200), default=None)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    deployment_name: Mapped[str] = mapped_column(String(63))
+    environment: Mapped[str] = mapped_column(String(16))
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), default=None)
+    generation_job_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    image: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(16), default="releasing", index=True)
+    response_status: Mapped[int | None] = mapped_column(default=None)
+    response_json: Mapped[dict | None] = mapped_column(JSON, default=None)
+    actor: Mapped[str] = mapped_column(String(100), default="")
+    message: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+@event.listens_for(StateTransition, "before_update")
+def _transition_update(mapper, connection, target):
+    raise ImmutableRecordError("State transitions are append-only")
+
+
+@event.listens_for(StateTransition, "before_delete")
+def _transition_delete(mapper, connection, target):
+    raise ImmutableRecordError("State transitions are append-only and cannot be deleted")
+
+
+TRANSITION_TRIGGERS = [
+    "CREATE TRIGGER IF NOT EXISTS state_transitions_no_update BEFORE UPDATE ON state_transitions "
+    "BEGIN SELECT RAISE(ABORT, 'state transitions are append-only'); END",
+    "CREATE TRIGGER IF NOT EXISTS state_transitions_no_delete BEFORE DELETE ON state_transitions "
+    "BEGIN SELECT RAISE(ABORT, 'state transitions are append-only'); END",
+]
+for _statement in TRANSITION_TRIGGERS:
+    event.listen(StateTransition.__table__, "after_create", DDL(_statement).execute_if(dialect="sqlite"))
+
+
 # Rows owned by a workspace: every ORM query on these is limited to the request's workspace.
-TENANT_MODELS = (Project, GenerationJob, GenerationPlan)
+TENANT_MODELS = (Project, GenerationJob, GenerationPlan, ValidationRun, ReleaseRequest)

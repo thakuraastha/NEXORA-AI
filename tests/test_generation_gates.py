@@ -220,7 +220,7 @@ def session():
 @needs_node
 def test_generation_persists_findings_for_the_saved_hash(client, template_mode):
     result = generate(client, {"project_name": "web-app", "prompt": "A browser greeting app", "template": "fastapi-web"})
-    assert result.status_code == 201 and result.json()["job_status"] == "completed"
+    assert result.status_code == 201 and result.json()["job_status"] == "awaiting_approval"
     output = result.json()
     with session() as db:
         rows = list(db.scalars(select(ArtifactCheck).where(ArtifactCheck.kind == "generation_findings")))
@@ -316,7 +316,7 @@ def test_a_refused_submission_does_not_consume_the_plan(client, template_mode, m
 
     approved = plan(client, REQUEST)
 
-    def full(body, db):
+    def full(body, db, **kwargs):
         raise HTTPException(429, "Generation queue is full; try again later")
 
     monkeypatch.setattr("backend.services.job_service.submit", full)

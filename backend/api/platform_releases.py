@@ -6,7 +6,9 @@ failed) and, when it rolled back, which revision each Deployment was restored to
 verified release or only the previous one. The record reuses the existing tables: a ``deployments`` row with
 environment "platform" (migration 0010 adds its commit SHA and start time) and, for a rollback, a
 ``rollback_events`` row linked to it. The body carries no credential, and recording is idempotent: the same
-commit and start time are one release, so the deploy script can resend entries the backend missed.
+commit and start time are one release, so the deploy script can resend entries the backend missed. Migration 0013
+enforces that in the database (unique index on environment, commit SHA and start time); a concurrent duplicate that
+loses the race is answered like a resend (200 with the recorded release).
 """
 from typing import Literal
 
@@ -122,21 +124,38 @@ def view(row, event):
     }
 
 
+def recorded(db, commit_sha, started):
+    return db.scalar(select(Deployment).where(Deployment.environment == PLATFORM, Deployment.commit_sha == commit_sha,
+                                              Deployment.started_at == started))
+
+
+def already_recorded(db, row, response):
+    response.status_code = 200
+    return view(row, db.scalar(select(RollbackEvent).where(RollbackEvent.deployment_id == row.id)))
+
+
 @router.post("/api/platform-releases", status_code=201, dependencies=[Depends(operator_write), Depends(bounded_body)])
 def record_release(body: PlatformRelease, response: Response, db: Session = Depends(get_db)):
+    from sqlalchemy.exc import IntegrityError
+
     started = naive_utc(body.started_at)
-    row = db.scalar(select(Deployment).where(Deployment.environment == PLATFORM, Deployment.commit_sha == body.commit_sha,
-                                             Deployment.started_at == started))
+    row = recorded(db, body.commit_sha, started)
     if row is not None:  # Resent after an earlier failure to reach the backend: already recorded.
-        response.status_code = 200
-        return view(row, db.scalar(select(RollbackEvent).where(RollbackEvent.deployment_id == row.id)))
+        return already_recorded(db, row, response)
     row = Deployment(
         namespace=NAMESPACE, deployment_name=PLATFORM_TARGET, environment=PLATFORM,
         image_reference=body.image, image_digest=body.image.split("@", 1)[1], revision="",
         status=body.result, commit_sha=body.commit_sha, started_at=started, deployed_at=naive_utc(body.finished_at),
     )
     db.add(row)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:  # a concurrent resend recorded it between the check above and this insert
+        db.rollback()
+        row = recorded(db, body.commit_sha, started)
+        if row is None:
+            raise
+        return already_recorded(db, row, response)
     event = None
     if body.recovery != "not_required":
         targets = [t.model_dump() for t in body.rollback_target]

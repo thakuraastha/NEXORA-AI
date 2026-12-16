@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy.orm import Session
-from sqlalchemy import update
 from backend.core.database import get_db
 from backend.models.tables import Project
 from backend.schemas.requests import GenerateRequest
@@ -44,15 +45,17 @@ def generation(body: GenerateRequest, db, job_id=None):
         ) from exc
     if job_id:
         from backend.models.tables import GenerationJob
+        from backend.services import transitions
+        from backend.services.job_service import WORKER
 
-        claimed = db.execute(
-            update(GenerationJob)
-            .where(GenerationJob.id == job_id, GenerationJob.status == "running")
-            .values(status="saving")
-        )
-        if claimed.rowcount != 1:
+        # Claim the result: cancellation wins until here; from now on the job saves in this one transaction.
+        try:
+            transitions.change(db, db.get(GenerationJob, job_id), "validating", actor=WORKER, expected="running",
+                               reason="inference finished; collecting findings and saving the project",
+                               message="Validating and saving the generated source")
+        except (transitions.TransitionConflict, transitions.IllegalTransition) as exc:
             db.rollback()
-            raise HTTPException(409, "Generation cancelled or interrupted")
+            raise HTTPException(409, "Generation cancelled or interrupted") from exc
     p = Project(name=body.project_name, prompt=body.prompt, template=body.template, files=result["files"])
     db.add(p)
     db.flush()
@@ -78,14 +81,13 @@ def generation(body: GenerateRequest, db, job_id=None):
     output = {"project_id": p.id, **result, "findings": findings, "review_blocked": bool(blocking),
               "file_list": list(p.files), "content_hash": content_hash(p.files)}
     if job_id:
-        from backend.models.tables import now
-
         job = db.get(GenerationJob, job_id)
         # A saved project whose final attempt still has error findings is not "ready": say what blocks it.
-        job.status = "review_blocked" if blocking else "completed"
-        job.result_json = output
-        job.message = ("Review blocked: " + generation_findings.summary(findings)) if blocking else "Ready for review"
-        job.updated_at = now()
+        message = (("Review blocked: " + generation_findings.summary(findings)) if blocking
+                   else "Saved; ready for review, operator approval and release")
+        transitions.change(db, job, "review_blocked" if blocking else "awaiting_approval", actor=WORKER,
+                           expected="validating", reason=message, message=message, result_json=output,
+                           project_id=p.id)
     db.commit()
     # Project review immediately includes a durable static scan of this saved version.
     from backend.api.deadcode import create_scan
@@ -110,24 +112,55 @@ def legacy_generation():
     )
 
 
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=200,
+                                              pattern=r"^[A-Za-z0-9._:-]+$")]
+
+
+def actor_of(request):
+    return getattr(request.state, "actor", None) or "unknown"
+
+
 @router.post("/api/generation-jobs", status_code=202)
-def create_job(body: GenerateRequest, request: Request, db: Session = Depends(get_db)):
-    from backend.services.job_service import submit
+def create_job(body: GenerateRequest, request: Request, response: Response, db: Session = Depends(get_db),
+               idempotency_key: IdempotencyKey = None):
+    """Queue a generation. With an Idempotency-Key header a repeat of the same request returns the job the first
+    one created (Idempotent-Replayed: true) instead of a 409 for the consumed plan; the same key with a different
+    request is refused (409). Without a key every request is a new submission, as before."""
+    from backend.services.job_service import find_submission, submit
     from backend.api.workflow import approved_scope, consume_plan
 
+    def replay(job):
+        response.headers["Idempotent-Replayed"] = "true"
+        return {"job_id": job.id, "status": job.status}
+
+    prior = find_submission(db, idempotency_key, body)
+    if prior is not None:
+        return replay(prior)
     approved_scope(body, db)
     if body.model is not None:
         from backend.services.model_service import validate_model
 
         validate_model(body.model)  # an unknown or unreachable model is refused before a job is queued
-    # Single use: the plan is consumed in the same transaction that queues the job.
-    consume_plan(db, body, request)
-    return submit(body, db)
+    try:
+        # Single use: the plan is consumed in the same transaction that queues the job.
+        consume_plan(db, body, request)
+        return submit(body, db, idempotency_key=idempotency_key, actor=actor_of(request))
+    except HTTPException as exc:
+        if not idempotency_key or exc.status_code != 409:
+            raise
+        # A concurrent request with the same key won the plan or the key: answer with its job.
+        db.rollback()
+        prior = find_submission(db, idempotency_key, body)
+        if prior is None:
+            raise
+        return replay(prior)
 
 
 @router.get("/api/generation-jobs/{job_id}")
 def get_job(job_id: str, db: Session = Depends(get_db)):
     from backend.models.tables import GenerationJob
+
+    from backend.services import transitions
 
     job = db.get(GenerationJob, job_id)
     if job is None:
@@ -138,7 +171,9 @@ def get_job(job_id: str, db: Session = Depends(get_db)):
         "message": job.message,
         "result": job.result_json,
         "trace_id": job.request_json.get("_trace_id"),
+        "project_id": job.project_id,
         **job_supervision(job),
+        "transitions": [transitions.view(row) for row in transitions.history(db, "generation_job", job.id)],
     }
 
 
@@ -151,7 +186,7 @@ def job_supervision(job):
     moment = now()
     quiet = max(0, (moment - aware(job.updated_at)).total_seconds())
     elapsed = max(0, (moment - aware(job.created_at)).total_seconds())
-    watched = job.status in {"running", "saving"}
+    watched = job.status in {"running", "validating", "saving"}
     exceeded = watched and (quiet > cfg.watchdog_job_heartbeat_seconds or elapsed > cfg.watchdog_generation_deadline_seconds)
     return {"created_at": aware(job.created_at).isoformat(), "updated_at": aware(job.updated_at).isoformat(),
             "elapsed_seconds": round(elapsed, 1), "watchdog": {
@@ -162,21 +197,52 @@ def job_supervision(job):
 
 
 @router.post("/api/generation-jobs/{job_id}/cancel")
-def cancel_job(job_id: str, db: Session = Depends(get_db)):
-    from backend.models.tables import GenerationJob, now
+def cancel_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    from backend.models.tables import GenerationJob
+    from backend.services import transitions
 
     job = db.get(GenerationJob, job_id)
     if job is None:
         raise HTTPException(404, "Generation job not found")
-    db.execute(
-        update(GenerationJob)
-        .where(GenerationJob.id == job_id, GenerationJob.status.in_(["queued", "running"]))
-        .values(
-            status="cancelled", message="Cancelled; remaining inference results will be discarded", updated_at=now()
-        )
-    )
-    db.commit()
+    message = "Cancelled; remaining inference results will be discarded"
+    try:  # only a queued or running job can be cancelled; any other state is answered as it is
+        transitions.change(db, job, "cancelled", actor=actor_of(request), expected={"queued", "running"},
+                           reason="cancelled by the user", message=message)
+        db.commit()
+    except transitions.TransitionConflict:
+        db.rollback()
     db.refresh(job)
+    return {"job_id": job.id, "status": job.status}
+
+
+@router.post("/api/generation-jobs/{job_id}/retry")
+def retry_job(job_id: str, request: Request, db: Session = Depends(get_db)):
+    """Requeue a generation a restart interrupted (recoverable, nothing saved). Bounded: at most MAX_REQUEUES times.
+
+    The consumed scope plan stays the job's authority; no second plan approval or second job is created."""
+    from sqlalchemy import func, select
+
+    from backend.models.tables import GenerationJob, StateTransition
+    from backend.services import transitions
+    from backend.services.job_service import MAX_REQUEUES
+
+    job = db.get(GenerationJob, job_id)
+    if job is None:
+        raise HTTPException(404, "Generation job not found")
+    if job.status not in {"recoverable", "interrupted"} or job.project_id is not None:
+        raise HTTPException(409, f"Job is {job.status}; only a generation interrupted before saving can be retried")
+    retries = db.scalar(select(func.count()).select_from(StateTransition).where(
+        StateTransition.entity_type == "generation_job", StateTransition.entity_id == job.id,
+        StateTransition.to_state == "queued", StateTransition.from_state.in_(["recoverable", "interrupted"])))
+    if retries >= MAX_REQUEUES:
+        raise HTTPException(409, f"Job was already retried {retries} times; submit a new scope plan instead")
+    try:
+        transitions.change(db, job, "queued", actor=actor_of(request), expected={"recoverable", "interrupted"},
+                           reason=f"retry {retries + 1} of {MAX_REQUEUES} requested by the user", message="Queued again")
+    except transitions.TransitionConflict as exc:
+        db.rollback()
+        raise HTTPException(409, "Job changed meanwhile; reload it") from exc
+    db.commit()
     return {"job_id": job.id, "status": job.status}
 
 

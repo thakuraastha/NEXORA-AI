@@ -110,11 +110,19 @@ st.caption("Release verification checks the image's successful GitHub Actions CI
            "releases above are unchanged.")
 need_admin()
 if st.button("Deploy and verify; recover on failure", disabled=not (authorized("operator") and valid_image and active)):
+    import uuid
+
+    # One key per intended release: a retry after a timeout returns the recorded result instead of redeploying.
+    release_key = f"kube.release.key.{active['id']}.{environment}.{image}"
+    key = st.session_state.setdefault(release_key, "release-" + uuid.uuid4().hex)
     response = api(
         "POST",
         "/api/deployments/nexora-app/release",
         json={"image": image, "project_id": active["id"], "environment": environment},
+        idempotency_key=key,
     )
+    if response is not None or st.session_state.get("api.last_status"):
+        st.session_state.pop(release_key, None)  # answered (success or a recorded refusal): next click is new
     st.session_state["kube.release"] = response
     st.session_state["kube.release_error"] = st.session_state.get("api.last_error") if response is None else None
     snapshot("kube.deployments", "/api/deployments", True)

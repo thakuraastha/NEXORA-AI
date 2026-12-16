@@ -6,8 +6,8 @@ import uuid
 import zipfile
 import json
 from typing import Annotated, Literal
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -347,24 +347,52 @@ class VersionApproval(BaseModel):
     approved: StrictBool
 
 
+VALIDATION_WAIT_SECONDS = 20  # how long the request waits for the durable run before answering 202
+
+
+def await_run(db, run):
+    """Wait up to VALIDATION_WAIT_SECONDS for the validation worker to finish the run; returns its latest state."""
+    from backend.models.tables import ValidationRun
+
+    deadline = time.monotonic() + VALIDATION_WAIT_SECONDS
+    while run.status in {"queued", "running"} and time.monotonic() < deadline:
+        time.sleep(0.5)
+        db.expire_all()
+        run = db.get(ValidationRun, run.id)
+    return run
+
+
 @router.post("/api/projects/{project_id}/validate", dependencies=[Depends(admin)])
-def validate(project_id: int, body: VersionApproval, db: Session = Depends(get_db)):
-    from backend.services import approvals
+def validate(project_id: int, body: VersionApproval, request: Request, db: Session = Depends(get_db)):
+    """Queue a durable runtime validation of this exact approved source (services.validation_runs).
+
+    Waits up to VALIDATION_WAIT_SECONDS: a finished run answers 200 with its result, otherwise 202 with the run id
+    to poll (GET /api/validation-runs/{id}). A backend restart does not lose the request: the run is requeued."""
+    from backend.services import approvals, validation_runs
 
     project = fetch(db, project_id)
     if not body.approved or content_hash(project.files) != body.content_hash:
         raise HTTPException(409, "Review and approve this exact source before isolated execution")
     approvals.require_source_approval(db, project, body.content_hash)
-    from backend.services.artifact_validation import validate_runtime
+    run, _ = validation_runs.request(db, project, body.content_hash, getattr(request.state, "actor", None))
+    run = await_run(db, run)
+    if run.status in {"queued", "running"}:
+        return JSONResponse(status_code=202, content={"content_hash": body.content_hash, "status": run.status,
+                                                      **validation_runs.view(run),
+                                                      "poll": f"/api/validation-runs/{run.id}"})
+    return {"content_hash": body.content_hash, **(run.result or {}), **validation_runs.view(run)}
 
-    result = validate_runtime(dict(project.files))
-    db.add(
-        ArtifactCheck(
-            id=uuid.uuid4().hex, project_id=project_id, content_hash=body.content_hash, kind="runtime", result=result
-        )
-    )
-    db.commit()
-    return {"content_hash": body.content_hash, **result}
+
+@router.get("/api/validation-runs/{run_id}")
+def validation_run(run_id: str, db: Session = Depends(get_db)):
+    from backend.models.tables import ValidationRun
+    from backend.services import transitions, validation_runs
+
+    run = db.get(ValidationRun, run_id)
+    if run is None:
+        raise HTTPException(404, "Validation run not found")
+    return {**validation_runs.view(run), "transitions": [
+        transitions.view(row) for row in transitions.history(db, "validation_run", run.id)]}
 
 
 def require_runtime(db, project):

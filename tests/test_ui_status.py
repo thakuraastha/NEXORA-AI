@@ -16,11 +16,14 @@ CANONICAL = {"pending", "running", "successful", "failed", "blocked", "degraded"
 # backend passes through), grouped by entity. Each must map onto a canonical state, never "unknown".
 BACKEND_STATUSES = {
     "healing runs": ["detected", "diagnosing", "validating", "awaiting_approval", "validation_failed", "approved",
-                     "healed", "redeploy_failed", "needs_human", "cleared", "superseded", "rejected", "failed"],
+                     "healed", "redeploy_failed", "needs_human", "cleared", "superseded", "rejected", "failed", "stale",
+                     "skipped_baseline", "recoverable"],
     "operational events": ["open", "recovering", "escalated", "resolved"],
     "heartbeats and alerts": ["ok", "failed", "firing", "resolved"],
-    "generation jobs": ["queued", "running", "saving", "completed", "review_blocked", "failed", "cancelled",
-                        "interrupted"],
+    "generation jobs": ["queued", "running", "validating", "saving", "awaiting_approval", "releasing", "completed",
+                        "review_blocked", "failed", "cancelled", "recoverable", "interrupted"],
+    "validation runs and release requests": ["queued", "running", "passed", "failed", "unavailable", "recoverable",
+                                             "releasing", "completed"],
     "pipeline runs (local)": ["requested", "dispatch_requested", "locally_approved", "healthy", "deployment_failed",
                               "operation_error"],
     "GitHub workflow runs": ["queued", "in_progress", "waiting", "pending", "completed", "success", "failure",
