@@ -30,7 +30,8 @@ def configuration():
     cfg = settings()
     # Explicit public-safe fields only: never serialize the settings object or credentials.
     names = ["kube_namespace", "validation_namespace", "ollama_model", "ollama_num_ctx", "ollama_num_predict",
-             "generation_mode", "rollout_timeout", "healing_namespaces", "watchdog_enabled",
+             "generation_mode", "rollout_timeout", "startup_deadline_seconds", "readiness_deadline_seconds",
+             "stabilization_seconds", "healing_namespaces", "watchdog_enabled",
              "api_latency_target_seconds", "generation_target_seconds", "github_repository", "grafana_url"]
     return {"settings": {name: getattr(cfg, name, None) for name in names}, "credentials": "Not returned",
             "editing": "Managed by the existing deployment configuration; changes require reviewed infrastructure updates"}

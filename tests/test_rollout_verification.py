@@ -1,0 +1,282 @@
+"""Phased release verification: separate deadlines, stability window, and the class each rejection gets."""
+
+import copy
+
+import pytest
+from sqlalchemy import select
+
+from backend.core.config import Settings
+from backend.models.tables import OperationReceipt, RollbackEvent
+from backend.services import rollout_classifier as rc
+from backend.services.rollback_service import deploy, failure_receipt_id
+from backend.services.rollout_verification import RolloutDeadlines, deadlines_for, verify_rollout
+from tests.rollout_fixtures import (
+    REVISION, converged, deployment, event, pod, progress_deadline_exceeded, rolling, snapshot, terminated, waiting,
+)
+from tests.test_rollback import FakeCluster
+
+DEADLINES = RolloutDeadlines(90, 15, 15)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Script:
+    """A controller whose observations follow a script keyed by elapsed seconds since the patch."""
+
+    def __init__(self, clock, timeline, smoke_error=None):
+        self.clock, self.timeline, self.smoke_error = clock, timeline, smoke_error
+        self.start = clock()
+        self.calls = 0
+        self.smoked = []
+
+    def rollout_snapshot(self, name):
+        self.calls += 1
+        elapsed = self.clock() - self.start
+        current = None
+        for at, observed in self.timeline:
+            if elapsed >= at:
+                current = observed
+        if isinstance(current, Exception):
+            raise current
+        return copy.deepcopy(current)
+
+    def smoke(self, name):
+        self.smoked.append(self.clock() - self.start)
+        if self.smoke_error:
+            raise RuntimeError(self.smoke_error)
+
+
+def run(timeline, deadlines=DEADLINES, smoke_error=None):
+    clock = Clock()
+    kube = Script(clock, timeline, smoke_error)
+    outcome = verify_rollout(kube, "nexora-app", deadlines, smoke=kube.smoke, clock=clock, sleep=clock.sleep)
+    return outcome, kube
+
+
+CREATING = rolling(state=waiting("ContainerCreating"), started=False, ready=False, phase="Pending")
+STARTING = rolling(started=False, ready=False)  # running, startupProbe not passed yet
+STARTED = rolling(ready=False)                  # startupProbe passed, not Ready yet
+
+
+def test_healthy_release_passes_every_phase_and_the_stability_window():
+    outcome, kube = run([(0, CREATING), (4, STARTING), (8, STARTED), (12, converged())])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+    assert outcome.timings["started"] == 8 and outcome.timings["ready"] == 12
+    assert outcome.timings["health_checked"] == 12 and kube.smoked == [12]
+    assert outcome.timings["stable"] >= 12 + DEADLINES.stabilization_seconds
+    assert outcome.restarts == {"nexora-app-7c9f8b6d4-x2kq9/app": 0}
+    assert outcome.expired is None
+
+
+def test_slow_start_is_a_startup_timeout_not_a_readiness_failure():
+    outcome, _ = run([(0, CREATING), (4, STARTING)])
+    assert outcome.classification.failure_class == rc.STARTUP_TIMEOUT
+    assert outcome.expired == "startup" and outcome.classification.phase == "startup"
+    assert 90 <= outcome.timings["decided"] < 93
+
+
+def test_a_slow_start_within_the_startup_deadline_is_accepted():
+    # Started after 80 s: the old single 12 s deadline would have rejected this healthy release.
+    outcome, _ = run([(0, STARTING), (80, STARTED), (84, converged())])
+    assert outcome.accepted and outcome.timings["started"] == 80
+
+
+def test_readiness_deadline_counts_from_startup():
+    outcome, _ = run([(0, STARTING), (60, STARTED)])
+    assert outcome.classification.failure_class == rc.READINESS_PROBE_FAILURE
+    assert outcome.expired == "readiness"
+    assert 60 + 15 <= outcome.timings["decided"] < 60 + 15 + 3
+
+
+def test_ready_pods_that_never_converge_are_a_stabilization_timeout():
+    outcome, _ = run([(0, STARTED), (2, rolling())])
+    assert outcome.classification.failure_class == rc.STABILIZATION_TIMEOUT
+    assert outcome.expired == "readiness"
+
+
+def test_crash_loop_is_rejected_without_waiting_for_a_deadline():
+    crash = rolling(state=waiting("CrashLoopBackOff", "back-off 10s restarting failed container"), started=False,
+                    ready=False, restarts=2, last_state=terminated("Error", 1))
+    outcome, _ = run([(0, CREATING), (6, crash)])
+    assert outcome.classification.failure_class == rc.CRASH_LOOP_BACKOFF
+    assert outcome.timings["decided"] == 6 and outcome.expired is None
+
+
+def test_image_pull_waits_for_the_startup_deadline_and_is_classified():
+    pulling = rolling(state=waiting("ImagePullBackOff", 'Back-off pulling image "registry.invalid/x:1"'),
+                      started=False, ready=False, phase="Pending")
+    outcome, _ = run([(0, pulling)])
+    assert outcome.classification.failure_class == rc.IMAGE_PULL_FAILURE
+    assert outcome.expired == "startup"
+
+
+def test_progress_deadline_ends_the_phase_early():
+    stalled = snapshot(deployment(total=2, ready=1, updated=1, available=1, unavailable=1,
+                                  conditions=[progress_deadline_exceeded()]),
+                       rolling(started=False, ready=False)["pods"])
+    outcome, _ = run([(0, STARTING), (30, stalled)])
+    assert outcome.classification.failure_class == rc.STARTUP_TIMEOUT and outcome.timings["decided"] == 30
+
+
+def test_failed_http_check_is_a_health_check_failure():
+    outcome, kube = run([(0, converged())], smoke_error="Application health endpoint did not confirm status=ok")
+    assert outcome.classification.failure_class == rc.HEALTH_CHECK_FAILURE
+    assert kube.smoked == [0]
+    assert any("status=ok" in line for line in outcome.classification.evidence)
+
+
+def test_restart_inside_the_stability_window_rejects_the_release():
+    restarted = snapshot(deployment(), [pod(restarts=1, last_state=terminated("Error", 1))])
+    outcome, _ = run([(0, converged()), (6, restarted)])
+    assert outcome.classification.failure_class == rc.APPLICATION_CRASH
+    assert outcome.classification.phase == "stabilization"
+
+
+def test_lost_readiness_inside_the_stability_window_rejects_the_release():
+    unready = snapshot(deployment(ready=0, available=0, unavailable=1), [pod(ready=False)],
+                       [event("Unhealthy", "Readiness probe failed: HTTP probe failed with statuscode: 503")])
+    outcome, _ = run([(0, converged()), (4, unready)])
+    assert outcome.classification.failure_class == rc.READINESS_PROBE_FAILURE
+    assert outcome.classification.phase == "stabilization"
+
+
+def test_zero_stability_window_accepts_after_the_http_check():
+    outcome, kube = run([(0, converged())], deadlines=RolloutDeadlines(90, 15, 0))
+    assert outcome.accepted and kube.calls == 1
+
+
+def test_transient_api_errors_are_retried_and_persistent_ones_are_infrastructure():
+    flaky = [(0, ConnectionError("reset")), (2, converged())]
+    outcome, _ = run(flaky)
+    assert outcome.accepted
+    down, kube = run([(0, ConnectionError("connection refused"))])
+    assert down.classification.failure_class == rc.INFRASTRUCTURE_FAILURE
+    assert kube.calls == 3
+    assert down.classification.evidence == ["cluster API error: ConnectionError"]
+
+
+def test_deadline_settings_and_override():
+    cfg = Settings(_env_file=None)
+    deadlines = RolloutDeadlines.from_settings(cfg)
+    assert deadlines == RolloutDeadlines(90, 15, 15)
+    assert deadlines.worst_case_seconds == cfg.rollout_timeout == 120
+    tuned = Settings(_env_file=None, startup_deadline_seconds=40, readiness_deadline_seconds=10, stabilization_seconds=5)
+    assert RolloutDeadlines.from_settings(tuned).as_dict() == {
+        "startup_seconds": 40.0, "readiness_seconds": 10.0, "stabilization_seconds": 5.0}
+
+    class Experiment:
+        rollout_deadlines = RolloutDeadlines(12, 0, 0)
+
+    assert deadlines_for(Experiment()) == RolloutDeadlines(12, 0, 0)
+
+
+def test_deadline_settings_read_the_environment(monkeypatch):
+    monkeypatch.setenv("STARTUP_DEADLINE_SECONDS", "60")
+    monkeypatch.setenv("STABILIZATION_SECONDS", "30")
+    cfg = Settings(_env_file=None)
+    assert (cfg.startup_deadline_seconds, cfg.readiness_deadline_seconds, cfg.stabilization_seconds) == (60, 15, 30)
+
+
+class ObservedCluster(FakeCluster):
+    """The release fake with pod/event observation: the candidate image decides what Kubernetes reports."""
+
+    rollout_deadlines = RolloutDeadlines(90, 15, 0)
+
+    def __init__(self, broken):
+        super().__init__()
+        self.broken = broken
+
+    def rollout_snapshot(self, name):
+        image = self.data["spec"]["template"]["spec"]["containers"][0]["image"]
+        if image == "new:broken":
+            return self.broken
+        current = converged()
+        current["deployment"]["spec"]["template"] = copy.deepcopy(self.data["spec"]["template"])
+        current["deployment"]["metadata"]["annotations"] = {
+            **self.data["metadata"]["annotations"], "deployment.kubernetes.io/revision": REVISION}
+        return current
+
+
+@pytest.fixture
+def restores(monkeypatch):
+    # Never sleep for real on the release path: a wrong fixture would otherwise wait out a 90 s deadline.
+    clock = Clock()
+    monkeypatch.setattr("backend.services.rollout_verification.time", type("T", (), {
+        "monotonic": staticmethod(clock), "sleep": staticmethod(clock.sleep)}))
+
+    def wait(kube, name):  # the rollback target becomes healthy at once
+        kube.data["status"]["observedGeneration"] = kube.data["metadata"]["generation"]
+        return kube.raw(name)
+
+    monkeypatch.setattr("backend.services.rollback_service.wait_healthy", wait)
+
+
+def session():
+    from backend.core.database import get_db
+    from backend.main import app
+
+    return next(app.dependency_overrides[get_db]())
+
+
+def test_rejected_release_records_and_exposes_its_class(client, restores):
+    db = session()
+    crash = rolling(state=waiting("CrashLoopBackOff", "back-off 20s restarting failed container=app"),
+                    started=False, ready=False, restarts=3, last_state=terminated("Error", 1))
+    kube = ObservedCluster(crash)
+    result = deploy(kube, "nexora-app", "new:broken", db)
+    assert result["status"] == "deployment_failed" and result["recovery"]["status"] == "recovered"
+    assert result["failure_class"] == rc.CRASH_LOOP_BACKOFF
+    assert result["cause"] == "RuntimeError"  # unchanged meaning: not a deadline expiry
+    failure = result["failure"]
+    assert failure["message"] == rc.MESSAGES[rc.CRASH_LOOP_BACKOFF]
+    assert any("CrashLoopBackOff" in line for line in failure["evidence"])
+    assert failure["deadlines"] == {"startup_seconds": 90, "readiness_seconds": 15, "stabilization_seconds": 0}
+    assert failure["restarts"] == {"nexora-app-7c9f8b6d4-x2kq9/app": 3}
+
+    event_row = db.scalar(select(RollbackEvent))
+    assert event_row.reason.startswith("New release failed: crash_loop_backoff: ")
+    assert db.get(OperationReceipt, failure_receipt_id(event_row.deployment_id)).result == failure
+
+    history = client.get("/api/deployment-history").json()
+    by_status = {row["status"]: row for row in history}
+    assert by_status["failed"]["failure_class"] == rc.CRASH_LOOP_BACKOFF
+    assert by_status["failed"]["failure"]["evidence"] == failure["evidence"]
+    assert by_status["recovered"]["failure_class"] is None
+    rollbacks = client.get("/api/rollback-history").json()
+    assert rollbacks[0]["failure_class"] == rc.CRASH_LOOP_BACKOFF and rollbacks[0]["status"] == "recovered"
+
+
+def test_deadline_rejection_keeps_timeout_cause(client, restores):
+    db = session()
+    kube = ObservedCluster(rolling(started=False, ready=False))
+    kube.rollout_deadlines = RolloutDeadlines(0, 15, 0)  # startup deadline already over at the first observation
+    result = deploy(kube, "nexora-app", "new:broken", db)
+    assert result["failure_class"] == rc.STARTUP_TIMEOUT and result["cause"] == "TimeoutError"
+    assert result["failure"]["expired_deadline"] == "startup"
+
+
+def test_accepted_release_reports_its_verification(client, restores):
+    db = session()
+    kube = ObservedCluster(None)
+    result = deploy(kube, "nexora-app", "new:good", db)
+    assert result["status"] == "healthy" and result["failure_class"] == rc.HEALTHY
+    assert result["verification"]["timings"]["ready"] >= 0
+    assert result["verification"]["deadlines"]["startup_seconds"] == 90
+
+
+def test_evidence_is_redacted_before_it_is_stored(client, restores):
+    db = session()
+    leaky = rolling(state=waiting("CreateContainerConfigError", "invalid env: API_KEY=abc123secret"), started=False,
+                    ready=False, phase="Pending")
+    result = deploy(ObservedCluster(leaky), "nexora-app", "new:broken", db)
+    assert result["failure_class"] == rc.APPLICATION_CRASH
+    assert not any("abc123secret" in line for line in result["failure"]["evidence"])
