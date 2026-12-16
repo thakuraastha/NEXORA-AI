@@ -99,6 +99,80 @@ not proof of an exported distributed trace. Configure an actual log/trace backen
 before promising those drill-downs. Alertmanager is installed; external notification
 routing still requires a chosen receiver.
 
+## Release verification: phases, deadlines and failure classes
+
+> **Not yet run live.** The phased verifier, the classifier and the new trial harness are covered by unit tests
+> with recorded Kubernetes object shapes only. No release or trial has used them on the VM yet; the only observed
+> trial run is the historical `20261124T170837Z` (one 12 s deadline, see
+> [its README](research/rollout-trials/20261124T170837Z/README.md)).
+
+An application release (`POST /api/deployments/{name}/release`, delivery approval) is verified in phases, each
+against its own deadline (`backend/services/rollout_verification.py`, settings in `backend/core/config.py`):
+
+| Phase | Ends when | Deadline (env, default) |
+| --- | --- | --- |
+| startup | every candidate container runs and passed its startupProbe | `STARTUP_DEADLINE_SECONDS`, 90 s: the startupProbe budget (3 s x 30) and `progressDeadlineSeconds: 90` |
+| readiness | candidate pods Ready and the rollout converged | `READINESS_DEADLINE_SECONDS`, 15 s from startup: five 3 s readinessProbe periods |
+| health check | NEXORA's own `GET /health` through the Service returns `status: ok` | one attempt |
+| stabilization | pods stayed Ready with no restart for the whole window | `STABILIZATION_SECONDS`, 15 s |
+
+The worst case (90 + 15 + 15 = 120 s) equals the former single `ROLLOUT_TIMEOUT`, which now bounds only the
+wait for a rollback. A crash, crash loop, OOMKilled, eviction or an image that can never be pulled rejects the
+release at once; `ImagePullBackOff` and probe failures are judged against their deadlines.
+
+Each rejection gets one class from `backend/services/rollout_classifier.py` (its docstring gives the exact
+precedence): `startup_timeout`, `image_pull_failure`, `readiness_probe_failure`, `health_check_failure`,
+`application_crash`, `crash_loop_backoff`, `resource_exhaustion`, `scheduling_failure`,
+`infrastructure_failure`, `stabilization_timeout`, or `healthy`. Only pods of the new ReplicaSet are judged,
+and events count only while the condition they describe still holds. The release response carries
+`failure_class` and `failure` (message, evidence lines, phase, deadlines, timings, restarts); `cause` keeps its
+old values (`TimeoutError` for an expired deadline, `RuntimeError` otherwise). The record is stored as an
+operation receipt of the failed deployment row and returned by `/api/deployment-history` and
+`/api/rollback-history`; no schema change was needed.
+
+### Running rollout trials on the VM
+
+`scripts/measure_rollout_trials.py` runs against the `nexora-ablation` namespace only. It needs the namespace
+and experiment RBAC (`kubernetes/platform/ablation.yaml`) and a healthy `fixture` Deployment there, as the
+24 November harness did; check both first. Each run creates its own `rollout-trial-<run id>` Deployment,
+Service and ConfigMap and deletes them at the end (`--keep-fixture` keeps them). Trials inject faults: do not
+run them during a demo or while another release is in progress.
+
+```bash
+gcloud compute ssh nexora-vm --zone asia-south1-b --tunnel-through-iap
+sudo k3s kubectl apply -f kubernetes/platform/ablation.yaml
+sudo k3s kubectl -n nexora-ablation get deploy fixture          # must exist and be Ready
+IMAGE=$(sudo k3s kubectl -n nexora get deploy nexora-backend -o jsonpath='{.spec.template.spec.containers[0].image}')
+sudo k3s kubectl -n nexora run rollout-trials --restart=Never --image="$IMAGE" \
+  --overrides='{"spec":{"serviceAccountName":"nexora-experiment"}}' \
+  --env NEXORA_ABLATION_NAMESPACE=nexora-ablation --command -- sh -c \
+  'python -m scripts.measure_rollout_trials --output-root /tmp/trials \
+     --resource-profile "c3-standard-8, k3s single node" --availability-probe; sleep 900'
+sudo k3s kubectl -n nexora logs -f rollout-trials                # one line per trial
+sudo k3s kubectl -n nexora cp rollout-trials:/tmp/trials ./rollout-trials
+sudo k3s kubectl -n nexora delete pod rollout-trials
+```
+
+Copy the run directory into `docs/research/rollout-trials/` in the repository (one new directory per run; never
+replace an existing one) and summarize it:
+
+```bash
+python -m scripts.summarize_rollout_trials docs/research/rollout-trials/<run id>
+```
+
+Useful variations (one factor per run):
+
+| Option | Effect |
+| --- | --- |
+| `--legacy-12s-deadline` | the historical protocol: one 12 s deadline, no startupProbe, no stability window |
+| `--scenarios healthy,slow_start,readiness,crash,image_pull,oom,unschedulable` | adds a healthy slow starter (`--slow-start-seconds`, default 60) and resource/scheduling faults |
+| `--inference-load` | bounded concurrent Ollama generate loop during each trial; pass `--env OLLAMA_URL=... --env OLLAMA_MODEL=...` with the backend's values to `kubectl run`. Request counts are recorded per trial |
+| `--image-pull-policy Always` / `--uncached` | pull policy of the candidate; `--uncached` only labels the run and is valid only if the image was removed from the node (`sudo k3s crictl rmi <image>`) before each trial. The observed cache state (`Pulled` event) is recorded either way |
+| `--observe-rejected-seconds` | how long a rejected healthy candidate is still observed to measure its real time-to-ready (default 180) |
+
+The summary reports the confusion matrix, false rejection and false acceptance rates with Wilson 95% intervals,
+per-scenario class accuracy, recovery duration, and downtime only for runs with `--availability-probe`.
+
 ## Recovery and backups
 
 1. Restore owned loopback forwards with `python -m scripts.kubernetes_runtime start`.

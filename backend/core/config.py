@@ -51,7 +51,21 @@ class Settings(BaseSettings):
     kube_write_config: str = ""
     prometheus_url: str = "http://localhost:9090"
     grafana_url: str = "http://localhost:3000/d/nexora/nexora-ai"
+    # Recovery (restoring the previous template) still waits up to rollout_timeout for a complete Ready rollout.
     rollout_timeout: int = 120
+    # A new release is verified in three phases, each with its own deadline, so a rejection names the phase that
+    # ran out of time (backend/services/rollout_verification.py):
+    # - startup: from the patch until every candidate container runs and has passed its startupProbe. Releases get
+    #   startupProbe periodSeconds 3 x failureThreshold 30 = 90 s, and kubernetes/deployment.yaml sets
+    #   progressDeadlineSeconds 90, so the kubelet and the Deployment controller give up at the same point.
+    # - readiness: from startup until the pods are Ready and the Deployment has converged. The readinessProbe
+    #   runs every 3 s, so 15 s is five probe periods, enough for one success plus retiring the old replica.
+    # - stabilization: the stability window. Every candidate pod must stay Ready with no restart for this long
+    #   (after NEXORA's own /health check) before the release is accepted. 15 s is five readiness periods.
+    # Worst case 90 + 15 + 15 = 120 s, the same budget the single rollout_timeout gave before.
+    startup_deadline_seconds: int = 90
+    readiness_deadline_seconds: int = 15
+    stabilization_seconds: int = 15
     validation_namespace: str = "nexora-validation"
     validation_image: str = ""
     validation_kubeconfig: str = ""
