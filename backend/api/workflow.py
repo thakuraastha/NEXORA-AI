@@ -6,8 +6,8 @@ import uuid
 import zipfile
 import json
 from typing import Annotated, Literal
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -194,15 +194,17 @@ def plan(body: GenerateRequest, db: Session = Depends(get_db)):
     return {"plan_id": row.id, **row.plan}
 
 
-def approved_scope(body, db):
-    if not body.plan_id:
-        from backend.core.config import settings
+def approved_scope(body, db, consumed=False):
+    """The approved scope of a generation request. Every generation needs one, in every GENERATION_MODE: a
+    starter plan, a model plan or a developer-authored (manual) plan, explicitly approved and unchanged.
 
-        if settings().generation_mode == "llm":
-            raise HTTPException(409, "Review and explicitly approve an app scope before model generation")
-        if body.approved_additions or body.strategy == "starter":
-            raise HTTPException(409, "Review and approve a scope plan first")
-        return None
+    consumed=True (the job worker) additionally requires that a job already consumed the plan."""
+    if not body.plan_id:
+        raise HTTPException(
+            409,
+            "Review and explicitly approve an app scope before generation: create a plan with "
+            "POST /api/generation-plans (strategy starter needs no model) or /api/generation-plans/manual",
+        )
     row = db.get(GenerationPlan, body.plan_id)
     if not row or any(
         row.request_json.get(key) != body.model_dump().get(key)
@@ -214,6 +216,11 @@ def approved_scope(body, db):
     allowed = {item["id"] for item in row.plan["proposed_additions"]}
     if not set(body.approved_additions) <= allowed:
         raise HTTPException(409, "Unknown optional addition")
+    if consumed:
+        from backend.services import approvals
+
+        if approvals.latest(db, approvals.PLAN, row.id) is None:
+            raise HTTPException(409, "This scope plan was not submitted through a generation job")
     features = row.plan["requirements"] + [
         item for item in row.plan["proposed_additions"] if item["id"] in body.approved_additions
     ]
@@ -225,6 +232,32 @@ def approved_scope(body, db):
         "approved_additions": body.approved_additions,
         "acceptance_checks": row.plan.get("acceptance_checks", []),
     }
+
+
+def plan_hash(row, approved_additions):
+    import hashlib
+
+    data = json.dumps({"plan": row.plan, "request": row.request_json, "additions": sorted(approved_additions)},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def consume_plan(db, body, request):
+    """Record the developer's scope approval as a single-use ApprovalRecord (flushed, not committed).
+
+    The unique use key makes this atomic: a second job for the same plan, even a concurrent one, gets 409."""
+    from backend.services import approvals
+
+    row = db.get(GenerationPlan, body.plan_id)
+    try:
+        return approvals.record(db, subject_type=approvals.PLAN, subject_id=row.id,
+                                content_hash=plan_hash(row, body.approved_additions),
+                                approver=getattr(request.state, "actor", None), role=getattr(request.state, "role", None),
+                                use_key=f"{approvals.PLAN}:{row.id}", workspace_id=row.workspace_id,
+                                reason="scope approved and consumed by one generation job")
+    except approvals.AlreadyApproved as exc:
+        raise HTTPException(409, "This scope plan was already used by a generation job; plans are single-use. "
+                                 "Review and approve a new plan to generate again") from exc
 
 
 @router.get("/api/projects/{project_id}/bundle")
@@ -280,6 +313,11 @@ def review(project_id: int, db: Session = Depends(get_db)):
         db.add(static)
         db.commit()
         checks.insert(0, static)
+    from backend.services import approvals, generation_findings
+
+    findings = generation_findings.current(db, project, reports=static.result["reports"])
+    db.commit()
+    approval = approvals.source_view(db, project)
     return {
         "project": {
             "id": project.id,
@@ -287,9 +325,13 @@ def review(project_id: int, db: Session = Depends(get_db)):
             "prompt": project.prompt,
             "files": project.files,
             "content_hash": version,
-            "approved": project.approved_hash == version,
+            "approved": approval is not None,
+            "approval": approval,
             "pull_request": project.repository_url,
+            # Error findings for this hash make the approval endpoint refuse (409).
+            "approval_blocked": findings.result["blocking"] > 0,
         },
+        "findings": generation_findings.view(findings),
         "checks": [
             {"id": row.id, "kind": row.kind, "result": row.result, "created_at": row.created_at} for row in checks
         ],
@@ -305,25 +347,52 @@ class VersionApproval(BaseModel):
     approved: StrictBool
 
 
-@router.post("/api/projects/{project_id}/validate", dependencies=[Depends(admin)])
-def validate(project_id: int, body: VersionApproval, db: Session = Depends(get_db)):
-    project = fetch(db, project_id)
-    if (
-        not body.approved
-        or project.approved_hash != body.content_hash
-        or content_hash(project.files) != body.content_hash
-    ):
-        raise HTTPException(409, "Review and approve this exact source before isolated execution")
-    from backend.services.artifact_validation import validate_runtime
+VALIDATION_WAIT_SECONDS = 20  # how long the request waits for the durable run before answering 202
 
-    result = validate_runtime(dict(project.files))
-    db.add(
-        ArtifactCheck(
-            id=uuid.uuid4().hex, project_id=project_id, content_hash=body.content_hash, kind="runtime", result=result
-        )
-    )
-    db.commit()
-    return {"content_hash": body.content_hash, **result}
+
+def await_run(db, run):
+    """Wait up to VALIDATION_WAIT_SECONDS for the validation worker to finish the run; returns its latest state."""
+    from backend.models.tables import ValidationRun
+
+    deadline = time.monotonic() + VALIDATION_WAIT_SECONDS
+    while run.status in {"queued", "running"} and time.monotonic() < deadline:
+        time.sleep(0.5)
+        db.expire_all()
+        run = db.get(ValidationRun, run.id)
+    return run
+
+
+@router.post("/api/projects/{project_id}/validate", dependencies=[Depends(admin)])
+def validate(project_id: int, body: VersionApproval, request: Request, db: Session = Depends(get_db)):
+    """Queue a durable runtime validation of this exact approved source (services.validation_runs).
+
+    Waits up to VALIDATION_WAIT_SECONDS: a finished run answers 200 with its result, otherwise 202 with the run id
+    to poll (GET /api/validation-runs/{id}). A backend restart does not lose the request: the run is requeued."""
+    from backend.services import approvals, validation_runs
+
+    project = fetch(db, project_id)
+    if not body.approved or content_hash(project.files) != body.content_hash:
+        raise HTTPException(409, "Review and approve this exact source before isolated execution")
+    approvals.require_source_approval(db, project, body.content_hash)
+    run, _ = validation_runs.request(db, project, body.content_hash, getattr(request.state, "actor", None))
+    run = await_run(db, run)
+    if run.status in {"queued", "running"}:
+        return JSONResponse(status_code=202, content={"content_hash": body.content_hash, "status": run.status,
+                                                      **validation_runs.view(run),
+                                                      "poll": f"/api/validation-runs/{run.id}"})
+    return {"content_hash": body.content_hash, **(run.result or {}), **validation_runs.view(run)}
+
+
+@router.get("/api/validation-runs/{run_id}")
+def validation_run(run_id: str, db: Session = Depends(get_db)):
+    from backend.models.tables import ValidationRun
+    from backend.services import transitions, validation_runs
+
+    run = db.get(ValidationRun, run_id)
+    if run is None:
+        raise HTTPException(404, "Validation run not found")
+    return {**validation_runs.view(run), "transitions": [
+        transitions.view(row) for row in transitions.history(db, "validation_run", run.id)]}
 
 
 def require_runtime(db, project):

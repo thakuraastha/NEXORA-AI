@@ -8,7 +8,7 @@ from alembic.config import Config
 from backend.core.config import ROOT
 
 # Latest Alembic revision; a database already at head skips the guarded upgrade path.
-HEAD = "0011_platform_release_history"
+HEAD = "0013_job_lifecycle"
 
 
 def upgrade(engine):

@@ -21,6 +21,8 @@ if active:
     if lineage:
         for stage in ["review", "ci", "release", "monitoring"]:
             st.write(STAGE_LABELS[stage] + " · " + lineage[stage])
+        if status.approval_line(lineage.get("approval")):
+            st.caption(status.approval_line(lineage["approval"]))
         for error in lineage["errors"]:
             st.warning(error)
         if lineage.get("next_action"):
@@ -113,6 +115,8 @@ for delivery in deliveries:
             status.show(stage)
             st.write("CI passed → awaiting approval → deploying → " + delivery.get("stage", delivery["local_status"]))
             st.code(delivery["image"], language="text")
+            if status.approval_line(delivery.get("approval")):
+                st.caption(status.approval_line(delivery["approval"]))
             if delivery.get("result"):
                 st.json(delivery["result"])
             st.caption(f"Started: {delivery.get('started_at')} · Completed: {delivery.get('completed_at')}")

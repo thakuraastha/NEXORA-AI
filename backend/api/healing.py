@@ -5,10 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.core.database import get_db
-from backend.core.security import admin, healing_webhook
+from backend.core.security import admin, healing_webhook, operator_required
 from backend.services.kubernetes_service import valid_name
 from backend.models.tables import HealingRun
-from backend.services import healing_service
+from backend.services import approvals, healing_service
 
 router = APIRouter(tags=["Self-healing"])
 
@@ -52,9 +52,15 @@ def start(body: ManualRun, db: Session = Depends(get_db)):
     return healing_service.view(runs[0])
 
 
+def shown(db, item, detail=False):
+    """A run with its approval record (approver, role, time, plan hash) when it was approved."""
+    return {**healing_service.view(item, detail=detail),
+            "approval": approvals.view(approvals.latest(db, approvals.HEALING, item.id))}
+
+
 @router.get("/api/healing/runs", dependencies=[Depends(admin)])
 def runs(db: Session = Depends(get_db)):
-    return [healing_service.view(r) for r in db.scalars(select(HealingRun).order_by(HealingRun.id.desc()).limit(100))]
+    return [shown(db, r) for r in db.scalars(select(HealingRun).order_by(HealingRun.id.desc()).limit(100))]
 
 
 @router.get("/api/healing/runs/{run_id}", dependencies=[Depends(admin)])
@@ -62,21 +68,22 @@ def run(run_id: int, db: Session = Depends(get_db)):
     item = db.get(HealingRun, run_id)
     if item is None:
         raise HTTPException(404, "Healing run not found")
-    return healing_service.view(item, detail=True)
+    return shown(db, item, detail=True)
 
 
-@router.post("/api/healing/runs/{run_id}/approve", dependencies=[Depends(admin)])
+@router.post("/api/healing/runs/{run_id}/approve", dependencies=[Depends(operator_required)])
 def approve(run_id: int, body: Decision, request: Request, db: Session = Depends(get_db)):
     item = db.get(HealingRun, run_id)
     if item is None:
         raise HTTPException(404, "Healing run not found")
     try:
-        return healing_service.view(healing_service.approve(db, item, body.content_hash, request.state.actor))
+        approved = healing_service.approve(db, item, body.content_hash, request.state.actor, role=request.state.role)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    return shown(db, approved)
 
 
-@router.post("/api/healing/runs/{run_id}/reject", dependencies=[Depends(admin)])
+@router.post("/api/healing/runs/{run_id}/reject", dependencies=[Depends(operator_required)])
 def reject(run_id: int, body: Decision, request: Request, db: Session = Depends(get_db)):
     item = db.get(HealingRun, run_id)
     if item is None:

@@ -90,12 +90,58 @@ def apply(diagnosis_id: int, body: ApproveRequest, db: Session = Depends(get_db)
     path = editable_path(proposal["file_path"])
     if p.files.get(path) != proposal["before"]:
         raise HTTPException(409, "Source changed since proposal; request a new fix")
+    from backend.services import approvals
+
+    # Was the source this patch applies to approved by an operator? Then everything that would execute in
+    # validation has been reviewed by a person: the approved source plus this admin-approved patch.
+    base_approved = approvals.source_approval(db, p) is not None
     p.files = {**p.files, path: proposal["after"]}
     p.approved_hash = ""
     db.commit()
+    runtime = validate_fixed_source(db, p, base_approved)
     return {
         "project_id": p.id,
         "status": "patch_staged_for_review",
         "content_hash": content_hash(p.files),
-        "message": "Review and approve the updated project before opening a GitHub pull request",
+        "findings": runtime["findings"],
+        "runtime": runtime["runtime"],
+        "message": "Runtime validation of the patched source: " + runtime["runtime"]["status"]
+        + ". Review and approve the updated project before opening a GitHub pull request",
     }
+
+
+def validate_fixed_source(db, project, base_approved):
+    """After a fix: persist the findings of the new hash, then run the existing runtime validation for it
+    (artifact_validation.validate_runtime, synchronous) and record the result as its ``runtime`` check, so
+    the operator approves a version whose runtime evidence already exists.
+
+    Generated code is executed only when the pre-fix source had an operator approval and the new hash has
+    no error findings; otherwise the result is recorded as not_run with the reason."""
+    import uuid
+
+    from backend.models.tables import ArtifactCheck
+    from backend.services import generation_findings
+
+    version = content_hash(project.files)
+    found = generation_findings.current(db, project, origin="fix")
+    blocking = generation_findings.errors(found.result["findings"])
+    if not base_approved:
+        result = {"status": "not_run", "executor": "none",
+                  "detail": "The source this fix was applied to was never approved by an operator, so its code is "
+                            "not executed before review. Approve the current source, then validate it."}
+    elif blocking:
+        result = {"status": "not_run", "executor": "none",
+                  "detail": "Not executed: " + generation_findings.summary(found.result["findings"])}
+    else:
+        from backend.services.artifact_validation import validate_runtime
+
+        try:
+            result = validate_runtime(dict(project.files))
+        except Exception as exc:  # noqa: BLE001 - the applied patch stays; the failure is the recorded result
+            result = {"status": "unavailable", "executor": "kubernetes",
+                      "detail": f"Runtime validation could not run ({type(exc).__name__}); retry it from review"}
+    db.add(ArtifactCheck(id=uuid.uuid4().hex, project_id=project.id, content_hash=version, kind="runtime",
+                         result={**result, "trigger": "code_fix"}))
+    db.commit()
+    return {"findings": {"id": found.id, "counts": found.result["counts"], "blocking": found.result["blocking"]},
+            "runtime": result}

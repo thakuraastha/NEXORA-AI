@@ -5,6 +5,7 @@ import runpy
 from pathlib import Path
 import streamlit as st
 from client import setup, api, project_flow, authorized, need_admin
+import status
 
 setup("AST code review")
 project = project_flow(1)
@@ -60,6 +61,25 @@ with source_tab:
                 st.dataframe(report["issues"], hide_index=True)
             else:
                 st.write("No reported findings")
+    persisted = record.get("findings") or {}
+    gate = [item for item in persisted.get("findings", []) if item["severity"] == "error"]
+    with st.expander(
+        f"Generation findings for {version[:12]} · {len(gate)} blocking", expanded=bool(gate)
+    ):
+        st.caption(
+            "Static, contract, routing, web, JavaScript, UI-wiring, AST and security findings recorded for this "
+            "exact source. Error findings block approval until the source changes."
+        )
+        if persisted.get("findings"):
+            st.dataframe(
+                [{key: item.get(key) for key in ["severity", "stage", "file", "line", "message"]}
+                 for item in persisted["findings"]],
+                hide_index=True,
+            )
+        else:
+            st.write("No recorded findings")
+    if p.get("approval_blocked"):
+        st.error("Approval is blocked: fix the error findings above (or regenerate) first.")
     st.subheader("Review → validate → publish")
     need_admin()
     accepted = st.checkbox(
@@ -67,7 +87,13 @@ with source_tab:
     )
     if p["approved"]:
         st.success("This exact source version is approved.")
-    if st.button("Approve reviewed source", disabled=not (authorized() and accepted and not p["approved"])):
+        if status.approval_line(p.get("approval")):
+            st.caption(status.approval_line(p["approval"]))
+    # Separation of duties: only an operator can approve source for release.
+    if st.button(
+        "Approve reviewed source",
+        disabled=not (authorized("operator") and accepted and not p["approved"] and not p.get("approval_blocked")),
+    ):
         if api("POST", f"/api/projects/{pid}/approve", json={"content_hash": version}):
             st.rerun()
     st.caption(
@@ -79,8 +105,23 @@ with source_tab:
     if st.button(
         "Validate runnable project", type="primary", disabled=not (authorized() and p["approved"] and execute)
     ):
-        if api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True}, timeout=160):
+        started = api("POST", f"/api/projects/{pid}/validate", json={"content_hash": version, "approved": True},
+                      timeout=60)
+        if started:
+            if started.get("run_status") in {"queued", "running"}:
+                st.session_state[f"review.validation.{pid}.{version}"] = started["validation_run_id"]
             st.rerun()
+    pending = st.session_state.get(f"review.validation.{pid}.{version}")
+    if pending:
+        @st.fragment(run_every="3s")
+        def validation_progress():
+            run = api("GET", f"/api/validation-runs/{pending}")
+            if not run or run["run_status"] not in {"queued", "running"}:
+                st.session_state.pop(f"review.validation.{pid}.{version}", None)
+                st.rerun()
+            st.info(f"Runtime validation {run['run_status']} · {run['message']} (the backend keeps it across restarts)")
+
+        validation_progress()
     runtime = next((check["result"] for check in record["checks"] if check["kind"] == "runtime"), None)
     if runtime:
         if runtime.get("executor") != "kubernetes":

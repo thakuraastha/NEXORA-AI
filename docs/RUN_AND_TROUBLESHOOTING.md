@@ -278,7 +278,7 @@ incident. Never hide a real failed release or failed recovery.
 | Generation or chat is slow | Use one small model, one job, compact scope and concrete examples. Avoid simultaneous builds/benchmarks. Monitor actual timing; 2–5 seconds is not guaranteed for custom inference. |
 | Model pod restarts / OOMKilled | Inspect pod events and `kubectl top pods -n nexora`. Pause models, select a smaller one and keep context bounded. Do not delete the model PVC to resolve RAM pressure. |
 | Model contract needs revision | Read the specific source/route/dependency error. Correct scope or retry with a better-fitting model. One repair is bounded; unsafe/incomplete artifacts cannot be approved. |
-| A job is interrupted | The server restarted during inference. Inspect saved projects and submit explicitly if needed; no automatic replay is assumed. |
+| A job is recoverable (interrupted) | The server restarted during inference; nothing was saved. Retry it from Create app (at most twice) or submit a new plan; no automatic replay is assumed. |
 | Static checks unavailable | Refresh review. Ruff uses `--no-cache` on the read-only image. Verify tool presence inside the backend image; rebuild through the source/image process rather than installing packages into a running pod. |
 | Workspace action returns 401/403 | Enter the live workspace token, Check workspace access, and confirm role. Operator is needed for power, release, recovery and backup controls. |
 | Private GitHub returns 404/403 | Verify owner/repo, selected repositories, token expiry, Contents/PR/Actions permissions, organization approval and SSO. A URL alone grants no access. |
@@ -288,7 +288,7 @@ incident. Never hide a real failed release or failed recovery.
 | Pending / unschedulable pod | Check node memory/disk/CPU headroom and events. Pause models and experiments before adding replicas. Do not lower readiness/security gates to force a rollout. |
 | Metrics are unavailable | Check Prometheus targets, the selected project/workload and service monitor. Backend metrics are scraped directly; the old host Pushgateway bridge is not required. |
 | Local Grafana works but cloud is empty | Verify the actual Grafana stack and its datasource. An email/login does not automatically connect this cluster's metrics. |
-| A release was interrupted | Refresh history and use Releases → Reconcile actual cluster result. It verifies exact image/health and does not repeat a mutation. |
+| A release was interrupted | The release request is `recoverable` after the restart and its Idempotency-Key replays 409. Refresh history and use Releases → Reconcile actual cluster result. It verifies exact image/health and does not repeat a mutation; release again with a new request if needed. |
 | A stale Lease blocks release | Use Recovery → inspect operation lock. Reconcile the matching lock identity and expected healthy image; do not blindly delete Leases. |
 | Mac feels overloaded | Cancel your active AI test, pause models, close unused preview tabs and stop NEXORA completely when finished. Do not run fault/benchmark suites during normal use. |
 

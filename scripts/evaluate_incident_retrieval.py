@@ -20,6 +20,9 @@ as a new failure does. Exit status 1 when trusted-only retrieval returns an untr
 knowledge-base version is returned.
 
     .venv/bin/python -m scripts.evaluate_incident_retrieval --output data/incident-retrieval-evaluation.json
+
+The report goes to a new timestamped file by default (data/incident-retrieval-evaluation-<UTC time>.json); an
+existing --output is never overwritten unless --force is given.
 """
 
 import argparse
@@ -257,23 +260,38 @@ def failed(report):
                 or trusted.get("rule_disagrees_with_labels"))
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    from datetime import datetime, timezone
+
+    from scripts.result_files import refuse_existing, write_new
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--fixtures", type=Path, default=FIXTURES, help="labelled incidents and queries (JSON)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--chroma-dir", type=Path, help="existing Chroma persist directory (queried as a copy)")
     source.add_argument("--export", type=Path, help="JSON export of a collection")
     parser.add_argument("--collection", help="collection name with --chroma-dir")
-    parser.add_argument("--output", type=Path, default=ROOT / "data/incident-retrieval-evaluation.json")
-    args = parser.parse_args()
+    parser.add_argument("--output", type=Path, default=None,
+                        help="default: data/incident-retrieval-evaluation-<UTC time>.json")
+    parser.add_argument("--force", action="store_true", help="replace an existing --output file")
+    args = parser.parse_args(argv)
+    if args.output is None:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        args.output = ROOT / f"data/incident-retrieval-evaluation-{stamp}.json"
+    refuse_existing(args.output, args.force)  # before the (slow) evaluation, not after it
     # search() warns on every skipped incompatible document; here they are counted in the report instead.
     logging.getLogger("nexora.incidents").setLevel(logging.ERROR)
     if args.chroma_dir and not args.chroma_dir.is_dir():
         parser.error(f"{args.chroma_dir} is not a directory")
     report = run(args)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2) + "\n")
+    if args.force and args.output.exists():
+        args.output.unlink()
+    write_new(args.output, report)
     print(json.dumps({key: report[key] for key in ("source", "embedding_model", "queries", "documents", "results",
                                                    "trusted_knowledge", "versioning")}, indent=2))
     print(f"report: {args.output}", file=sys.stderr)
-    sys.exit(1 if failed(report) else 0)
+    return 1 if failed(report) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

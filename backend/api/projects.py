@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select, update, delete
 from sqlalchemy.orm import Session
 from backend.core.database import get_db
-from backend.core.security import admin, content_hash
+from backend.core.security import admin, content_hash, operator_required
 from backend.models.tables import Project, CodeReview, PipelineRun, Deployment, Diagnosis
 from backend.schemas.requests import ProjectCreate, ProjectUpdate, ApproveRequest
 
@@ -41,33 +41,37 @@ def detail(project_id: int, db: Session = Depends(get_db)):
     return serialize(fetch(db, project_id))
 
 
-@router.post("/{project_id}/approve", dependencies=[Depends(admin)])
-def approve(project_id: int, body: ApproveRequest, db: Session = Depends(get_db)):
+@router.post("/{project_id}/approve", dependencies=[Depends(operator_required)])
+def approve(project_id: int, body: ApproveRequest, request: Request, db: Session = Depends(get_db)):
     p = fetch(db, project_id)
     if not p.files or body.content_hash != content_hash(p.files):
         raise HTTPException(409, "Content changed or no generated files; review again")
-    from backend.services.ast_service import analyze
+    from backend.services import generation_findings
 
-    reports = [analyze(source, path) for path, source in p.files.items() if path.endswith(".py")]
-    if not reports or any(
-        not report["valid"]
-        or any(report.get("tools", {}).get(tool, {}).get("status") != "completed" for tool in ["ruff", "bandit"])
-        for report in reports
-    ):
-        errors = [
-            f"{item['file']} line {item['line']}: {item['description']}"
-            for report in reports
-            for item in report["issues"]
-            if item["severity"] == "error"
-        ]
+    # The persisted findings of this exact hash (generation, fix or review); computed now if none exist.
+    found = generation_findings.current(db, p, origin="approval")
+    blocking = generation_findings.errors(found.result["findings"])
+    if blocking:
+        db.commit()  # keep the findings evidence even though approval is refused
         raise HTTPException(
             409,
-            "Current source must pass static syntax and security checks before approval"
-            + (": " + "; ".join(errors[:5]) if errors else ""),
+            f"Content hash {body.content_hash} has unresolved error findings; static syntax, security, contract "
+            "and wiring checks must pass before approval: "
+            + "; ".join(f"[{item['stage']}] {item['file'] or ''}"
+                        + (f" line {item['line']}" if item.get("line") else "") + f": {item['message'][:200]}"
+                        for item in blocking[:5])
+            + (f" (+{len(blocking) - 5} more)" if len(blocking) > 5 else ""),
         )
+    from backend.services import approvals
+
+    # The append-only record is what release decisions read; approved_hash stays for older readers.
+    approval = approvals.record(db, subject_type=approvals.SOURCE, subject_id=p.id, content_hash=body.content_hash,
+                                approver=request.state.actor, role=request.state.role, workspace_id=p.workspace_id,
+                                reason="source reviewed: no error findings for this content hash "
+                                       f"(findings record {found.id})")
     p.approved_hash = body.content_hash
     db.commit()
-    return {"approved": True, "content_hash": p.approved_hash}
+    return {"approved": True, "content_hash": p.approved_hash, "approval": approvals.view(approval)}
 
 
 @router.patch("/{project_id}", dependencies=[Depends(admin)])
@@ -109,13 +113,17 @@ def journey(project_id: int, db: Session = Depends(get_db)):
     from sqlalchemy import select
     import re
 
+    from backend.services import approvals
+
     project = fetch(db, project_id)
-    exact = bool(project.files) and project.approved_hash == content_hash(project.files)
+    approval = approvals.source_view(db, project)
+    exact = approval is not None
     result = {
         "project_id": project_id,
         "name": project.name,
         "generation": "saved" if project.files else "not generated",
         "review": "approved exact source" if exact else "review required",
+        "approval": approval,
         "pull_request": project.repository_url or None,
         # Say what unlocks each stage instead of an opaque "not linked".
         "ci": NOT_PUBLISHED_CI,
@@ -230,9 +238,17 @@ def journey(project_id: int, db: Session = Depends(get_db)):
                 for container in current["spec"]["template"]["spec"]["containers"]
                 if container["name"] == "app"
             ]
+            from backend.models.tables import ApprovalRecord
+
+            # Releases are pinned to the approved digest (repo@sha256:…), which is the same merged image.
+            allowed = {result["image"]} | {
+                approvals.pinned(result["image"], digest)
+                for digest in db.scalars(select(ApprovalRecord.image_digest).where(
+                    ApprovalRecord.source_revision == sha, ApprovalRecord.image_digest.is_not(None)))
+            }
             result["monitoring"] = (
                 "running exact merged image"
-                if images == [result["image"]] and healthy(current)
+                if len(images) == 1 and images[0] in allowed and healthy(current)
                 else "merged image is not currently healthy on the cluster"
             )
         except Exception:

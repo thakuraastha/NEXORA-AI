@@ -1,0 +1,46 @@
+{
+  "run_id": "20261124T170837Z",
+  "scope": "Single-node warm-image controller fixtures, 12s experiment rollout deadline; not production MTTR or human performance",
+  "classification": {
+    "correct": 17,
+    "total": 20
+  },
+  "healthy_acceptance": {
+    "accepted": 2,
+    "total": 5
+  },
+  "verified_fault_recovery": {
+    "success": 15,
+    "total": 15
+  },
+  "recovery": {
+    "n": 15,
+    "mean_seconds": 22.015833333333333,
+    "sample_sd_seconds": 11.395666829524448
+  },
+  "by_fault": {
+    "crash": {
+      "n": 5,
+      "mean_seconds": 18.94954,
+      "sample_sd_seconds": 4.297451823231995
+    },
+    "image_pull": {
+      "n": 5,
+      "mean_seconds": 20.24194,
+      "sample_sd_seconds": 5.3936315190231525
+    },
+    "readiness": {
+      "n": 5,
+      "mean_seconds": 26.85602,
+      "sample_sd_seconds": 19.025892920228475
+    }
+  },
+  "unmeasured": [
+    "Matched unguarded/conventional/manual baselines",
+    "Representative generated-app static pass rate",
+    "Representative image leakage rate",
+    "Service-outage MTTR",
+    "Composite diagnostic score"
+  ],
+  "uncertainty": "Sample standard deviation across individual recovery trials; not a confidence interval or variation across independent experiment runs."
+}
