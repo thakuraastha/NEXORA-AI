@@ -354,7 +354,7 @@ def run(argv=None):  # pragma: no cover - needs the live experiment namespace
     from sqlalchemy.orm import sessionmaker
     from backend.core.database import Base
     from backend.services.kubernetes_service import healthy
-    from backend.services.rollback_service import restore, wait_healthy
+    from backend.services.rollback_service import claim, restore, wait_healthy
     from backend.services.rollout_verification import verify_rollout
     from scripts.run_ablations import NAMESPACE, controller
 
@@ -437,6 +437,7 @@ def run(argv=None):  # pragma: no cover - needs the live experiment namespace
                     if args.inference_load else None
                 probe = AvailabilityProbe(service_health, args.probe_interval) if args.availability_probe else None
                 kube.acquire(name)
+                claim(kube, name)  # the fence token, as the release path takes it; the restore is fenced
                 try:
                     if load:
                         load.__enter__()
