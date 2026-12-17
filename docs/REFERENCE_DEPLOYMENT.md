@@ -176,7 +176,7 @@ not configured. External alert notification: not configured.*
 ## Rollback
 
 *Choosing the last verified release as the target: exercised live in the 16–17 Dec deploys. An automatic
-rollback of the platform: **not exercised live** (no deploy has needed one). Manual `kubectl rollout undo`: not
+rollback of the platform: **not exercised live** (it has never been triggered). Manual `kubectl rollout undo`: not
 exercised live.*
 
 - **Automatic.** If verification fails, `deploy_on_vm.sh` restores, under its fence, the last verified release
