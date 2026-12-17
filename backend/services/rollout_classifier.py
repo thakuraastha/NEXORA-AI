@@ -31,7 +31,8 @@ Precedence (the first rule that matches decides; the order is part of the contra
                             (FailedCreatePodSandBox, NetworkNotReady).
  6. startup_timeout         the kubelet killed the container because its startupProbe budget ran
                             out ("failed startup probe, will be restarted"). Ranked above the crash
-                            classes because the restart is the kubelet's deadline, not an exit.
+                            classes because the restart is the kubelet's deadline, not an exit. If the
+                            probe got HTTP error answers, it is readiness_probe_failure instead.
  7. crash_loop_backoff      a container is waiting in CrashLoopBackOff (it exited repeatedly).
  8. application_crash       a container terminated with a non-zero exit code, could not be created
                             or run (CreateContainerError, CreateContainerConfigError,
@@ -154,6 +155,28 @@ def deployment_healthy(deployment):
         and status.get("terminatingReplicas", 0) == 0
         and status.get("unavailableReplicas", 0) == 0
     )
+
+
+def deployment_serving(deployment, own_pods_ready=None):
+    """The rollout is complete and every desired replica is ready and available. Unlike deployment_healthy,
+    pods of an earlier ReplicaSet that are still terminating do not count against it: a rejected release's pod
+    shutting down is not instability of the release that replaced it (live trials, 17 Dec: restores of readiness
+    faults failed their stability window while the rejected pod terminated)."""
+    if not deployment:
+        return False
+    status = deployment.get("status") or {}
+    desired = (deployment.get("spec") or {}).get("replicas", 1)
+    if desired <= 0 or status.get("observedGeneration", 0) < (deployment.get("metadata") or {}).get("generation", 1):
+        return False
+    if status.get("updatedReplicas", 0) != desired:
+        return False
+    if own_pods_ready is not None:
+        # Counted from the release's own pods. status.replicas excludes terminating pods, so a pod of the
+        # replaced release that is shutting down does not count, while an old ReplicaSet that was never scaled
+        # down (replicas > desired) still means the rollout has not converged.
+        return own_pods_ready >= desired and status.get("replicas", 0) == desired
+    return (all(status.get(k, 0) == desired for k in ["readyReplicas", "availableReplicas"])
+            and status.get("unavailableReplicas", 0) == 0)
 
 
 def new_replica_set(snapshot):
@@ -385,11 +408,19 @@ def classify(snapshot, *, expired=None, phase=None, health_check_error=None, api
         return result(INFRASTRUCTURE_FAILURE, evidence,
                       "The node could not provide a sandbox or network for the release's pods")
 
-    # 6. kubelet killed the container at the end of its startupProbe budget
-    for event in events:
-        if event.get("reason") == "Killing" and STARTUP_KILL.search(event.get("message") or ""):
-            evidence.append(_event_line(event))
-    if evidence:
+    # 6. kubelet killed the container at the end of its startupProbe budget. If the probe reached the application
+    # and got HTTP error answers, the application was running and reporting itself unready: that is a readiness
+    # failure, whether or not the kubelet's kill has happened yet (live trials, 17 Dec: the startupProbe budget and
+    # the startup deadline are both 90 s, so the same fault was labelled either way depending on which came first).
+    kills = [e for e in events if e.get("reason") == "Killing" and STARTUP_KILL.search(e.get("message") or "")]
+    if kills:
+        answered = [e for e in events if e.get("reason") == "Unhealthy"
+                    and STARTUP_ANSWERED_ERROR.search(e.get("message") or "")]
+        if answered:
+            evidence.append("the application runs and answers its health probe, but with an HTTP error status")
+            evidence.extend(_event_line(e) for e in answered + kills)
+            return result(READINESS_PROBE_FAILURE, evidence)
+        evidence.extend(_event_line(e) for e in kills)
         return result(STARTUP_TIMEOUT, evidence,
                       "The container did not pass its startupProbe in time and the kubelet restarted it")
 

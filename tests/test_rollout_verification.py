@@ -376,3 +376,75 @@ def test_wait_healthy_ignores_a_stale_stall_while_the_restored_release_settles()
         assert wait_healthy(Kube(), "nexora-app")["status"]["readyReplicas"] == 1
     finally:
         rs.time.sleep = original
+
+
+def test_a_rejected_pod_terminating_during_the_stability_window_does_not_break_it():
+    """Live trials (17 Dec): restoring a readiness fault returns to the old, already-ready ReplicaSet; the
+    rejected pod then terminates inside the 15 s window, and that failed the restore as stabilization_timeout."""
+    leaving = copy.deepcopy(converged())
+    leaving["deployment"]["status"]["terminatingReplicas"] = 1
+    outcome, _ = run([(0, converged()), (3, leaving), (12, leaving)])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_restart_of_the_release_itself_still_breaks_the_stability_window():
+    restarted = copy.deepcopy(converged())
+    restarted["pods"][0]["status"]["containerStatuses"][0]["restartCount"] = 1
+    outcome, _ = run([(0, converged()), (5, restarted)])
+    assert not outcome.accepted
+
+
+def test_a_replaced_pod_still_counted_unavailable_does_not_break_the_stability_window():
+    """Live trials under inference load (17 Dec): after a restore the Deployment still counted the rejected
+    release's pod as unavailable while the controller scaled it away; the restored pods stayed Ready."""
+    lagging = copy.deepcopy(converged())
+    # The values recorded by the live run: the rejected pod is terminating, not counted in replicas.
+    lagging["deployment"]["status"].update(replicas=1, unavailableReplicas=0, terminatingReplicas=1)
+    outcome, _ = run([(0, converged()), (3, lagging), (12, lagging)])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_release_pod_losing_readiness_still_breaks_the_stability_window():
+    unready = copy.deepcopy(converged())
+    unready["pods"][0]["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
+    outcome, _ = run([(0, converged()), (5, unready)])
+    assert not outcome.accepted
+
+
+def test_a_pod_leaving_the_snapshot_during_the_stability_window_does_not_break_it():
+    """Live trials under inference load (17 Dec): the restore's window compared restart dicts with ==, so a
+    rejected pod that was counted at the start and then left the snapshot failed a healthy restore."""
+    from tests.rollout_fixtures import OLD_HASH, pod
+
+    two = copy.deepcopy(converged())
+    leaving = pod(name="nexora-app-old-leaving", template_hash=OLD_HASH)
+    leaving["metadata"]["labels"]["pod-template-hash"] = two["pods"][0]["metadata"]["labels"]["pod-template-hash"]
+    two["pods"].append(leaving)
+    outcome, _ = run([(0, two), (3, converged()), (12, converged())])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_new_pod_appearing_in_the_stability_window_breaks_it_and_says_why():
+    from tests.rollout_fixtures import pod
+
+    replaced = copy.deepcopy(converged())
+    replacement = pod(name="nexora-app-7c9f8b6d4-new01")
+    replaced["pods"] = [replacement]
+    outcome, _ = run([(0, converged()), (5, replaced)])
+    assert not outcome.accepted
+    assert any("replacement" in line for line in outcome.classification.evidence)
+
+
+def test_a_rejected_pod_still_terminating_does_not_hold_the_restored_release_unready():
+    """Live trials under inference load (17 Dec): the restored release was Ready at once, but the rejected
+    readiness-fault pod took longer than the 15 s readiness deadline to terminate (terminating=1)."""
+    terminating = copy.deepcopy(converged())
+    terminating["deployment"]["status"]["terminatingReplicas"] = 1
+    outcome, _ = run([(0, terminating), (60, converged())])
+    assert outcome.accepted and outcome.timings["ready"] == 0
+
+
+def test_an_unready_release_pod_still_expires_the_readiness_deadline_with_a_reason():
+    outcome, _ = run([(0, STARTED)])
+    assert not outcome.accepted and outcome.expired == "readiness"
+    assert any("readiness deadline expired" in line for line in outcome.classification.evidence)

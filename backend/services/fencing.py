@@ -95,6 +95,9 @@ def refused(current, token, holder, generation=None):
     Returns None when the read shows nothing that explains the refusal (the caller treats it as a failure)."""
     if current is None:
         return FencedOut("the Deployment could not be read after the fenced write was refused")
+    if token is None:
+        # A fenced write by an operation that never claimed a token: refused, and said so (not a crash).
+        return FencedOut("this operation holds no fence token on the Deployment (it never claimed one)")
     found, owner = token_of(current), holder_of(current)
     if found != int(token) or owner != holder:
         return FencedOut(f"the Deployment carries fence {found} held by {owner or 'nobody'}; this operation holds "

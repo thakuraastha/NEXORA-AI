@@ -288,7 +288,9 @@ def restore(kube, name, db, reason, previous, failed, deployment_id=None, genera
     except (FencedOut, Superseded) as exc:
         status, detail = exc.outcome, f"; recovery stopped: {exc.outcome}: {str(exc)[:200]}"
     except RolloutRejected as exc:
-        detail = f"; recovery verification failed: {exc.outcome.classification.failure_class}"
+        evidence = " | ".join(str(line) for line in (exc.outcome.classification.evidence or [])[:3])
+        detail = f"; recovery verification failed: {exc.outcome.classification.failure_class}" + \
+            (f" ({evidence[:400]})" if evidence else "")
     except Exception as exc:
         detail = f"; recovery verification failed: {type(exc).__name__}"
     OUTCOMES.labels("recovery", status).inc()

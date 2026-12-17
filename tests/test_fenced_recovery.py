@@ -487,3 +487,35 @@ def test_keep_alive_does_nothing_without_a_held_lease(env):
     kube.release()
     kube.keep_alive()  # released: does not try to renew the deleted Lease
     assert env.server.lease is None
+
+
+def test_a_restore_by_an_operation_that_never_claimed_a_fence_is_fenced_out_not_a_crash(env, monkeypatch):
+    """Live trial finding (17 Dec): the trial harness took the Lease but no fence token, and the refused
+    restore crashed on int(None) and was recorded as a generic rollback_failed."""
+    from backend.services.rollback_service import restore
+
+    script(monkeypatch, None)
+    kube = controller(env.server, env.root, "a")
+    kube.acquire(NAME)
+    previous = copy.deepcopy(env.server.deployment["spec"]["template"])
+    result = restore(kube, NAME, session(), "restore without a fence", previous, "1")
+    assert result["status"] == fencing.FENCED_OUT
+    kube.release()
+
+
+def test_a_restore_after_claiming_a_fence_recovers(env, monkeypatch):
+    from backend.services.rollback_service import claim, restore
+
+    script(monkeypatch, None)
+    kube = controller(env.server, env.root, "a")
+    kube.acquire(NAME)
+    claim(kube, NAME)
+    previous = copy.deepcopy(env.server.deployment["spec"]["template"])
+    kube.patch(NAME, {"spec": {"template": {**previous, "metadata": {"labels": {"app": "x"}}}}})
+    result = restore(kube, NAME, session(), "restore with a fence", previous, "1")
+    assert result["status"] == fencing.RECOVERED
+    kube.release()
+
+
+def test_refused_without_a_token_reports_fenced_out():
+    assert isinstance(fencing.refused({"metadata": {"annotations": {}}}, None, "holder"), fencing.FencedOut)
