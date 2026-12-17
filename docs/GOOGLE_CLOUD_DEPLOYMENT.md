@@ -2,7 +2,7 @@
 
 ## Live deployment (29 November 2026)
 
-NEXORA runs on Google Cloud as a public website. Every push to `main` on GitHub builds and deploys it.
+NEXORA runs on Google Cloud as a public website. This VM with K3s is the one supported deployment; the operator's view of it (installation, configuration, upgrades, backup, restore, monitoring, rollback) is [REFERENCE_DEPLOYMENT.md](REFERENCE_DEPLOYMENT.md). Every push to `main` that changes more than documentation starts a Cloud Build build, which **waits for an operator's approval** in Cloud Build before it builds and deploys (`approval_config` on the `nexora-deploy` trigger, since 1 Dec 2026).
 
 | Site | Address |
 |---|---|
@@ -29,7 +29,7 @@ The site is open from 08:00 to 02:00 IST.
 | VM | `nexora-vm`: c3-standard-8 (8 vCPU, 32 GB), Ubuntu 24.04, 100 GB pd-balanced. It runs K3s (stable channel) with the `nexora-workload` AppArmor profile, set up by `deploy/gcp/vm_startup.sh`. |
 | Services on the VM | Backend, Studio, in-cluster Ollama with `qwen2.5-coder:7b` (CPU, 8,192 context), restricted validation Jobs, Prometheus, Grafana and Alertmanager (kube-prometheus-stack 92.16.0) |
 | Images | Artifact Registry `asia-south1-docker.pkg.dev/gen-lang-client-0103573973/nexora/{platform,validation}`, deployed by digest |
-| GitHub link | Cloud Build connection `nexora-github` → repository `NEXORA-AI` → trigger `nexora-deploy` on `^main$` (pushes that change only `docs/**` or `*.md` are skipped), running `deploy/gcp/cloudbuild.yaml` as `nexora-deployer` |
+| GitHub link | Cloud Build connection `nexora-github` → repository `NEXORA-AI` → trigger `nexora-deploy` on `^main$` (pushes that change only `docs/**` or `*.md` are skipped; every build needs an operator's approval), running `deploy/gcp/cloudbuild.yaml` as `nexora-deployer` |
 | Deploy step | Copies `kubernetes/`, `monitoring/` and `deploy/gcp/` to the VM over IAP SSH, then runs `deploy/gcp/deploy_on_vm.sh` with the exact digests. That script pulls the images with the VM's short-lived token, upgrades monitoring, applies the manifests, pulls the model if missing, indexes the runbooks and waits for every rollout. |
 | Rollback and release history | Before changing anything, `deploy_on_vm.sh` chooses each rollback target with `scripts/ci/platform_release.py plan`: the **last verified release**, named by the `nexora.ai/verified-revision` annotation on `nexora-backend` and `nexora-frontend` (the same marker the lab's self-healing uses), read from the ReplicaSet Kubernetes keeps for it. If there is no marker, or that ReplicaSet is gone, it falls back to the template running before the deploy and logs a `WARNING ... falls back to the previous release` line. After both Deployments pass `verify_rollout.py` (digest, readiness, HTTP, functional self-test), `mark-verified` records that revision, image digest and commit as the new last verified release (annotation only; no rollout). A restored release that passes verification is marked again. Every run that held the deployment lease records its outcome (commit SHA, image digest, start and finish, `success` / `rolled_back` / `failed`, rollback target) in `/var/lib/nexora/platform-releases.jsonl` on the VM and sends it to the backend from inside the backend pod (`POST /api/platform-releases`, using the pod's own token). Entries the backend missed are resent by the next deploy. The history appears under **Recovery and rollback history** (`GET /api/platform-releases`, `/api/deployment-history?environment=platform`, `/api/rollback-history`). Recording is best effort and never changes the deploy's result. Runs refused by the lease or the host lock are not recorded; they remain in the Cloud Build log only. |
 | Secrets | The workspace token is in Secret Manager (`nexora-admin-token`). Only the VM's service account can read it, and it is never printed. GitHub API access (CI/CD and Releases pages) is not configured; connect it from Studio with a fine-grained token. |
@@ -88,12 +88,17 @@ Starting it brings every service and the website back from its disks. The daily 
 
 ---
 
-The sections below are the earlier readiness notes, kept for reference.
+## Superseded: GKE readiness notes (29 November 2026)
 
+> **Historical, superseded.** Everything below this line was written on 29 November 2026, before the VM above
+> existed, for a GKE plan that was never carried out. NEXORA was deployed on the K3s VM described above instead;
+> no GKE cluster exists. Statements below that no Google Cloud resources exist, that the project is
+> "My First Project", or that the deployment sequence is still to be done are no longer true. Kept for history
+> only; for operating the deployment use [REFERENCE_DEPLOYMENT.md](REFERENCE_DEPLOYMENT.md).
 
-Prepared 29 November 2026 (IST). No Google Cloud resources have been created.
+Prepared 29 November 2026 (IST). At that time no Google Cloud resources had been created.
 
-## Current cloud account check
+### Current cloud account check
 
 The selected project is **My First Project**, ID `project-3d4acef8-fe89-4e4a-9dc`.
 After the user's billing setup, the console labels the account **Paid account**.
@@ -102,7 +107,7 @@ prepayment may take up to 24 hours to appear. Treat trial funding as unverified.
 The user's last explicit spending limit is zero; no paid resources may be
 provisioned until a revised limit is supplied or usable trial funding is verified.
 
-## Complete service inventory for migration
+### Complete service inventory for migration
 
 Observed from the running cluster on 29 November 2026:
 
@@ -129,7 +134,7 @@ GitHub Actions and the existing Grafana Cloud account remain external integratio
 When the Secret Manager secret `nexora-grafana-cloud-token` exists, each deploy also sends a filtered set of
 metrics to Grafana Cloud (`monitoring/prometheus/grafana-cloud.yaml`); see `docs/RUN_AND_TROUBLESHOOTING.md`, section 6.
 
-## Observed local health
+### Observed local health
 
 - API `/health`: HTTP 200, service reports `ok`.
 - Existing unit/application suite: 282 passed, 12 infrastructure tests deselected, 30.62 seconds.
@@ -145,7 +150,7 @@ This is a bounded readiness check, not a guarantee of flawless behavior. Generat
 
 The selected preview's CPU/memory cards have no matching container series even though pod-level cAdvisor data exists and its application metrics work. The UI correctly shows “No data.” Historical preview restart counts are not current restart incidents. Confirm resource telemetry after migration; do not replace missing measurements with zeroes. Grafana Cloud remote ingestion has not been established by these local checks.
 
-## Inputs required before provisioning
+### Inputs required before provisioning
 
 1. Google Cloud project ID, permitted region and monthly spending limit.
 2. Access to the intended project with billing enabled and permission to manage GKE/Artifact Registry. Use interactive Google sign-in; do not paste passwords or service-account keys into chat.
@@ -154,7 +159,7 @@ The selected preview's CPU/memory cards have no matching container series even t
 
 GKE nodes, persistent disks, load balancing, outbound traffic and any GPU inference incur separate charges. A budget alert does not enforce a spending cap. Choose node capacity and model size against the approved limit before creation. The rendered model profile uses CPU inference with 3B, not the Mac's 7B Metal performance; cloud latency must be measured separately.
 
-## Prepared private manifest renderer
+### Prepared private manifest renderer
 
 Run from the repository with the environment's Python:
 
@@ -177,7 +182,7 @@ Differences from the local setup:
 - Services stay ClusterIP. No external IP, public API or public model port is created.
 - Empty credential-store Secret and populated settings Secret must be initialized separately. Settings require a nonempty `ACCESS_USERS_JSON` with named users to protect API reads as well as writes. Generate fresh workspace tokens for cloud use. Never commit rendered secrets.
 
-## Deployment sequence after project and budget are supplied
+### Deployment sequence after project and budget are supplied
 
 1. Authenticate `gcloud` to the selected account and explicitly select the approved project. Inventory clusters, billing and quotas before enabling APIs or creating resources.
 2. Select a supported GKE cluster with network-policy enforcement, PD CSI and adequate capacity. Keep an explicit cloud kubeconfig distinct from `data/k3s-kubeconfig`; pass it on every kubectl command. Never run the local migration/rollout scripts against cloud.
@@ -191,7 +196,7 @@ Differences from the local setup:
 10. Test a disposable full-stack app: plan → approved generation → ZIP → code/dead-code review → explicitly approved PR → CI → approved release → preflight → rollout → smoke checks → monitoring. Preserve image digests, run links and timestamps. Test backup restoration and interrupted-release recovery on a disposable target.
 11. Only after cloud acceptance, decide which local workloads to pause to reduce Mac load. Keep a recoverable local backup until cloud restore and data checks pass.
 
-## Recovery and completion criteria
+### Recovery and completion criteria
 
 ImagePullBackOff: inspect Pod events, exact digest, architecture and node service-account registry access. Pending PVC: inspect the StorageClass, CSI controller and zone constraints. Pending Pods: inspect scheduling events, requests and quota before enlarging nodes. Model timeouts/OOM: inspect runner logs and memory; do not silently raise resource costs. Authorization failures: verify the selected project/account and scoped IAM, rather than weakening auth.
 

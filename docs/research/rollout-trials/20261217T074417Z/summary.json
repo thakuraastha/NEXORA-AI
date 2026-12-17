@@ -1,0 +1,166 @@
+{
+  "run_id": "20261217T074417Z",
+  "run": {
+    "run_id": "20261217T074417Z",
+    "started_at": "2026-12-17T07:44:17.835603+00:00",
+    "namespace": "nexora-ablation",
+    "fixture": "rollout-trial-20261217t074417z",
+    "scenarios": [
+      "healthy",
+      "readiness",
+      "crash",
+      "image_pull"
+    ],
+    "trials_per_scenario": 5,
+    "seed": 42,
+    "deadline_mode": "production_phased",
+    "deadlines": {
+      "startup_seconds": 90.0,
+      "readiness_seconds": 15.0,
+      "stabilization_seconds": 15.0
+    },
+    "options": {
+      "image_pull_policy": "IfNotPresent",
+      "image_cache": "warm (the fixture image is already on the node; not removed between trials)",
+      "resource_profile": "c3-standard-8 (8 vCPU, 32 GiB), K3s single node"
+    },
+    "inference_load": {
+      "enabled": true,
+      "model": "qwen2.5-coder:7b",
+      "concurrency": 2,
+      "max_requests_per_trial": 20
+    },
+    "availability_probe": {
+      "enabled": true,
+      "interval_seconds": 0.5
+    },
+    "observe_rejected_seconds": 180,
+    "scope": "Single-node controller fixture in nexora-ablation; not production MTTR or human performance",
+    "definitions": {
+      "detection_seconds": "Patch until the verifier accepted or rejected the candidate",
+      "time_to_ready_seconds": "Patch until the candidate was Ready and the rollout converged (also measured for a rejected healthy candidate, by continued observation)",
+      "recovery_seconds": "Patch until the restored previous template was Ready and passed /health; includes detection and, for a rejected healthy candidate, the observation time",
+      "downtime_seconds": "Only with --availability-probe: time the fixture Service did not answer /health"
+    }
+  },
+  "evaluation": {
+    "trials": 20,
+    "confusion_matrix": {
+      "healthy_accepted": 5,
+      "healthy_rejected": 0,
+      "faulty_accepted": 0,
+      "faulty_rejected": 15
+    },
+    "false_rejection_rate": {
+      "count": 0,
+      "n": 5,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.4345
+      ]
+    },
+    "false_acceptance_rate": {
+      "count": 0,
+      "n": 15,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2039
+      ]
+    },
+    "per_scenario": {
+      "crash": {
+        "n": 5,
+        "decision_correct": 5,
+        "class_accuracy": {
+          "count": 5,
+          "n": 5,
+          "rate": 1.0,
+          "wilson_95": [
+            0.5655,
+            1.0
+          ]
+        },
+        "predicted_classes": {
+          "application_crash": 5
+        }
+      },
+      "healthy": {
+        "n": 5,
+        "decision_correct": 5,
+        "class_accuracy": {
+          "count": 5,
+          "n": 5,
+          "rate": 1.0,
+          "wilson_95": [
+            0.5655,
+            1.0
+          ]
+        },
+        "predicted_classes": {
+          "healthy": 5
+        }
+      },
+      "image_pull": {
+        "n": 5,
+        "decision_correct": 5,
+        "class_accuracy": {
+          "count": 5,
+          "n": 5,
+          "rate": 1.0,
+          "wilson_95": [
+            0.5655,
+            1.0
+          ]
+        },
+        "predicted_classes": {
+          "image_pull_failure": 5
+        }
+      },
+      "readiness": {
+        "n": 5,
+        "decision_correct": 5,
+        "class_accuracy": {
+          "count": 5,
+          "n": 5,
+          "rate": 1.0,
+          "wilson_95": [
+            0.5655,
+            1.0
+          ]
+        },
+        "predicted_classes": {
+          "readiness_probe_failure": 5
+        }
+      }
+    },
+    "healthy_time_to_ready": {
+      "n": 5,
+      "mean_seconds": 5.5839,
+      "sample_sd_seconds": 1.1389,
+      "median_seconds": 6.3824,
+      "min_seconds": 4.2618,
+      "max_seconds": 6.4691
+    },
+    "recovery_duration": {
+      "n": 12,
+      "mean_seconds": 72.932,
+      "sample_sd_seconds": 45.6457,
+      "median_seconds": 109.2819,
+      "min_seconds": 21.095,
+      "max_seconds": 111.0111,
+      "definition": "Patch until the restored previous template was Ready and passed /health (verified recoveries of rejected candidates). An old replica may keep serving meanwhile, so this is not downtime."
+    },
+    "downtime": {
+      "n": 20,
+      "mean_seconds": 0.0,
+      "sample_sd_seconds": 0.0,
+      "median_seconds": 0.0,
+      "min_seconds": 0.0,
+      "max_seconds": 0.0,
+      "trials_with_availability_probe": 20
+    },
+    "uncertainty": "Wilson 95% score intervals for the rates; durations are descriptive statistics of individual trials, not confidence intervals."
+  }
+}

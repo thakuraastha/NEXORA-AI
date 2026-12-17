@@ -1,0 +1,1365 @@
+{
+  "generated_at": "2026-12-17T13:31:22.261963+00:00",
+  "run_directory": "20261217T095319Z",
+  "denominator": "every recorded attempt, including failures, rejections, timeouts and platform errors",
+  "overall": {
+    "attempts": 22,
+    "success": {
+      "count": 2,
+      "of": 22,
+      "rate": 0.0909,
+      "wilson_95": [
+        0.0253,
+        0.2781
+      ]
+    },
+    "first_attempt_success": {
+      "count": 1,
+      "of": 22,
+      "rate": 0.0455,
+      "wilson_95": [
+        0.0081,
+        0.218
+      ]
+    },
+    "success_after_repair": {
+      "count": 1,
+      "of": 22,
+      "rate": 0.0455,
+      "wilson_95": [
+        0.0081,
+        0.218
+      ]
+    },
+    "timeout": {
+      "count": 2,
+      "of": 22,
+      "rate": 0.0909,
+      "wilson_95": [
+        0.0253,
+        0.2781
+      ]
+    },
+    "rejected": {
+      "count": 0,
+      "of": 22,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.1487
+      ]
+    },
+    "platform_error": {
+      "count": 0,
+      "of": 22,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.1487
+      ]
+    },
+    "api_only_pass_not_counted": 0,
+    "repair_attempts": {
+      "n": 20,
+      "median": 0.0,
+      "p90": 2,
+      "max": 2
+    },
+    "stages": {
+      "scope": {
+        "attempts": 22,
+        "reached": 22,
+        "passed": 22,
+        "pass_rate_of_all_attempts": {
+          "count": 22,
+          "of": 22,
+          "rate": 1.0,
+          "wilson_95": [
+            0.8513,
+            1.0
+          ]
+        },
+        "latency_seconds": {
+          "n": 22,
+          "median": 0.011,
+          "p90": 0.015,
+          "max": 0.079
+        }
+      },
+      "generation": {
+        "attempts": 22,
+        "reached": 22,
+        "passed": 20,
+        "pass_rate_of_all_attempts": {
+          "count": 20,
+          "of": 22,
+          "rate": 0.9091,
+          "wilson_95": [
+            0.7219,
+            0.9747
+          ]
+        },
+        "latency_seconds": {
+          "n": 22,
+          "median": 375.74,
+          "p90": 1207.375,
+          "max": 1502.981
+        }
+      },
+      "static": {
+        "attempts": 22,
+        "reached": 20,
+        "passed": 18,
+        "pass_rate_of_all_attempts": {
+          "count": 18,
+          "of": 22,
+          "rate": 0.8182,
+          "wilson_95": [
+            0.6148,
+            0.9269
+          ]
+        },
+        "latency_seconds": null
+      },
+      "approval": {
+        "attempts": 22,
+        "reached": 18,
+        "passed": 18,
+        "pass_rate_of_all_attempts": {
+          "count": 18,
+          "of": 22,
+          "rate": 0.8182,
+          "wilson_95": [
+            0.6148,
+            0.9269
+          ]
+        },
+        "latency_seconds": {
+          "n": 18,
+          "median": 0.009,
+          "p90": 0.009,
+          "max": 0.014
+        }
+      },
+      "runtime": {
+        "attempts": 22,
+        "reached": 18,
+        "passed": 2,
+        "pass_rate_of_all_attempts": {
+          "count": 2,
+          "of": 22,
+          "rate": 0.0909,
+          "wilson_95": [
+            0.0253,
+            0.2781
+          ]
+        },
+        "latency_seconds": {
+          "n": 18,
+          "median": 6.079,
+          "p90": 7.101,
+          "max": 13.095
+        }
+      },
+      "browser": {
+        "attempts": 12,
+        "reached": 1,
+        "passed": 1,
+        "pass_rate_of_all_attempts": {
+          "count": 1,
+          "of": 12,
+          "rate": 0.0833,
+          "wilson_95": [
+            0.0149,
+            0.3539
+          ]
+        },
+        "latency_seconds": {
+          "n": 1,
+          "median": 13.095,
+          "p90": 13.095,
+          "max": 13.095
+        }
+      }
+    },
+    "model_calls": "not exposed by the NEXORA API",
+    "tokens": "not exposed by the NEXORA API"
+  },
+  "full_stack_web": {
+    "attempts": 12,
+    "success": {
+      "count": 1,
+      "of": 12,
+      "rate": 0.0833,
+      "wilson_95": [
+        0.0149,
+        0.3539
+      ]
+    },
+    "first_attempt_success": {
+      "count": 1,
+      "of": 12,
+      "rate": 0.0833,
+      "wilson_95": [
+        0.0149,
+        0.3539
+      ]
+    },
+    "success_after_repair": {
+      "count": 0,
+      "of": 12,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2425
+      ]
+    },
+    "timeout": {
+      "count": 2,
+      "of": 12,
+      "rate": 0.1667,
+      "wilson_95": [
+        0.047,
+        0.448
+      ]
+    },
+    "rejected": {
+      "count": 0,
+      "of": 12,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2425
+      ]
+    },
+    "platform_error": {
+      "count": 0,
+      "of": 12,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2425
+      ]
+    },
+    "api_only_pass_not_counted": 0,
+    "repair_attempts": {
+      "n": 10,
+      "median": 0.0,
+      "p90": 1,
+      "max": 2
+    },
+    "stages": {
+      "scope": {
+        "attempts": 12,
+        "reached": 12,
+        "passed": 12,
+        "pass_rate_of_all_attempts": {
+          "count": 12,
+          "of": 12,
+          "rate": 1.0,
+          "wilson_95": [
+            0.7575,
+            1.0
+          ]
+        },
+        "latency_seconds": {
+          "n": 12,
+          "median": 0.011,
+          "p90": 0.014,
+          "max": 0.015
+        }
+      },
+      "generation": {
+        "attempts": 12,
+        "reached": 12,
+        "passed": 10,
+        "pass_rate_of_all_attempts": {
+          "count": 10,
+          "of": 12,
+          "rate": 0.8333,
+          "wilson_95": [
+            0.552,
+            0.953
+          ]
+        },
+        "latency_seconds": {
+          "n": 12,
+          "median": 643.767,
+          "p90": 1502.956,
+          "max": 1502.981
+        }
+      },
+      "static": {
+        "attempts": 12,
+        "reached": 10,
+        "passed": 9,
+        "pass_rate_of_all_attempts": {
+          "count": 9,
+          "of": 12,
+          "rate": 0.75,
+          "wilson_95": [
+            0.4677,
+            0.9111
+          ]
+        },
+        "latency_seconds": null
+      },
+      "approval": {
+        "attempts": 12,
+        "reached": 9,
+        "passed": 9,
+        "pass_rate_of_all_attempts": {
+          "count": 9,
+          "of": 12,
+          "rate": 0.75,
+          "wilson_95": [
+            0.4677,
+            0.9111
+          ]
+        },
+        "latency_seconds": {
+          "n": 9,
+          "median": 0.009,
+          "p90": 0.009,
+          "max": 0.009
+        }
+      },
+      "runtime": {
+        "attempts": 12,
+        "reached": 9,
+        "passed": 1,
+        "pass_rate_of_all_attempts": {
+          "count": 1,
+          "of": 12,
+          "rate": 0.0833,
+          "wilson_95": [
+            0.0149,
+            0.3539
+          ]
+        },
+        "latency_seconds": {
+          "n": 9,
+          "median": 6.069,
+          "p90": 13.095,
+          "max": 13.095
+        }
+      },
+      "browser": {
+        "attempts": 12,
+        "reached": 1,
+        "passed": 1,
+        "pass_rate_of_all_attempts": {
+          "count": 1,
+          "of": 12,
+          "rate": 0.0833,
+          "wilson_95": [
+            0.0149,
+            0.3539
+          ]
+        },
+        "latency_seconds": {
+          "n": 1,
+          "median": 13.095,
+          "p90": 13.095,
+          "max": 13.095
+        }
+      }
+    },
+    "model_calls": "not exposed by the NEXORA API",
+    "tokens": "not exposed by the NEXORA API"
+  },
+  "api_only_profiles": {
+    "attempts": 10,
+    "success": {
+      "count": 1,
+      "of": 10,
+      "rate": 0.1,
+      "wilson_95": [
+        0.0179,
+        0.4042
+      ]
+    },
+    "first_attempt_success": {
+      "count": 0,
+      "of": 10,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2775
+      ]
+    },
+    "success_after_repair": {
+      "count": 1,
+      "of": 10,
+      "rate": 0.1,
+      "wilson_95": [
+        0.0179,
+        0.4042
+      ]
+    },
+    "timeout": {
+      "count": 0,
+      "of": 10,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2775
+      ]
+    },
+    "rejected": {
+      "count": 0,
+      "of": 10,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2775
+      ]
+    },
+    "platform_error": {
+      "count": 0,
+      "of": 10,
+      "rate": 0.0,
+      "wilson_95": [
+        0.0,
+        0.2775
+      ]
+    },
+    "api_only_pass_not_counted": 0,
+    "repair_attempts": {
+      "n": 10,
+      "median": 0.0,
+      "p90": 2,
+      "max": 2
+    },
+    "stages": {
+      "scope": {
+        "attempts": 10,
+        "reached": 10,
+        "passed": 10,
+        "pass_rate_of_all_attempts": {
+          "count": 10,
+          "of": 10,
+          "rate": 1.0,
+          "wilson_95": [
+            0.7225,
+            1.0
+          ]
+        },
+        "latency_seconds": {
+          "n": 10,
+          "median": 0.01,
+          "p90": 0.019,
+          "max": 0.079
+        }
+      },
+      "generation": {
+        "attempts": 10,
+        "reached": 10,
+        "passed": 10,
+        "pass_rate_of_all_attempts": {
+          "count": 10,
+          "of": 10,
+          "rate": 1.0,
+          "wilson_95": [
+            0.7225,
+            1.0
+          ]
+        },
+        "latency_seconds": {
+          "n": 10,
+          "median": 318.121,
+          "p90": 671.32,
+          "max": 746.446
+        }
+      },
+      "static": {
+        "attempts": 10,
+        "reached": 10,
+        "passed": 9,
+        "pass_rate_of_all_attempts": {
+          "count": 9,
+          "of": 10,
+          "rate": 0.9,
+          "wilson_95": [
+            0.5958,
+            0.9821
+          ]
+        },
+        "latency_seconds": null
+      },
+      "approval": {
+        "attempts": 10,
+        "reached": 9,
+        "passed": 9,
+        "pass_rate_of_all_attempts": {
+          "count": 9,
+          "of": 10,
+          "rate": 0.9,
+          "wilson_95": [
+            0.5958,
+            0.9821
+          ]
+        },
+        "latency_seconds": {
+          "n": 9,
+          "median": 0.009,
+          "p90": 0.014,
+          "max": 0.014
+        }
+      },
+      "runtime": {
+        "attempts": 10,
+        "reached": 9,
+        "passed": 1,
+        "pass_rate_of_all_attempts": {
+          "count": 1,
+          "of": 10,
+          "rate": 0.1,
+          "wilson_95": [
+            0.0179,
+            0.4042
+          ]
+        },
+        "latency_seconds": {
+          "n": 9,
+          "median": 6.08,
+          "p90": 7.101,
+          "max": 7.101
+        }
+      }
+    },
+    "model_calls": "not exposed by the NEXORA API",
+    "tokens": "not exposed by the NEXORA API"
+  },
+  "by_profile": {
+    "fastapi-hello": {
+      "attempts": 6,
+      "success": {
+        "count": 1,
+        "of": 6,
+        "rate": 0.1667,
+        "wilson_95": [
+          0.0301,
+          0.5635
+        ]
+      },
+      "first_attempt_success": {
+        "count": 0,
+        "of": 6,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "success_after_repair": {
+        "count": 1,
+        "of": 6,
+        "rate": 0.1667,
+        "wilson_95": [
+          0.0301,
+          0.5635
+        ]
+      },
+      "timeout": {
+        "count": 0,
+        "of": 6,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "rejected": {
+        "count": 0,
+        "of": 6,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "platform_error": {
+        "count": 0,
+        "of": 6,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.3903
+        ]
+      },
+      "api_only_pass_not_counted": 0,
+      "repair_attempts": {
+        "n": 6,
+        "median": 0.0,
+        "p90": 2,
+        "max": 2
+      },
+      "stages": {
+        "scope": {
+          "attempts": 6,
+          "reached": 6,
+          "passed": 6,
+          "pass_rate_of_all_attempts": {
+            "count": 6,
+            "of": 6,
+            "rate": 1.0,
+            "wilson_95": [
+              0.6097,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 6,
+            "median": 0.01,
+            "p90": 0.079,
+            "max": 0.079
+          }
+        },
+        "generation": {
+          "attempts": 6,
+          "reached": 6,
+          "passed": 6,
+          "pass_rate_of_all_attempts": {
+            "count": 6,
+            "of": 6,
+            "rate": 1.0,
+            "wilson_95": [
+              0.6097,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 6,
+            "median": 318.121,
+            "p90": 586.134,
+            "max": 586.134
+          }
+        },
+        "static": {
+          "attempts": 6,
+          "reached": 6,
+          "passed": 6,
+          "pass_rate_of_all_attempts": {
+            "count": 6,
+            "of": 6,
+            "rate": 1.0,
+            "wilson_95": [
+              0.6097,
+              1.0
+            ]
+          },
+          "latency_seconds": null
+        },
+        "approval": {
+          "attempts": 6,
+          "reached": 6,
+          "passed": 6,
+          "pass_rate_of_all_attempts": {
+            "count": 6,
+            "of": 6,
+            "rate": 1.0,
+            "wilson_95": [
+              0.6097,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 6,
+            "median": 0.009,
+            "p90": 0.014,
+            "max": 0.014
+          }
+        },
+        "runtime": {
+          "attempts": 6,
+          "reached": 6,
+          "passed": 1,
+          "pass_rate_of_all_attempts": {
+            "count": 1,
+            "of": 6,
+            "rate": 0.1667,
+            "wilson_95": [
+              0.0301,
+              0.5635
+            ]
+          },
+          "latency_seconds": {
+            "n": 6,
+            "median": 6.082,
+            "p90": 7.101,
+            "max": 7.101
+          }
+        }
+      },
+      "model_calls": "not exposed by the NEXORA API",
+      "tokens": "not exposed by the NEXORA API"
+    },
+    "fastapi-notes": {
+      "attempts": 2,
+      "success": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "first_attempt_success": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "success_after_repair": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "timeout": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "rejected": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "platform_error": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "api_only_pass_not_counted": 0,
+      "repair_attempts": {
+        "n": 2,
+        "median": 0.5,
+        "p90": 1,
+        "max": 1
+      },
+      "stages": {
+        "scope": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 0.012,
+            "p90": 0.014,
+            "max": 0.014
+          }
+        },
+        "generation": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 433.357,
+            "p90": 671.32,
+            "max": 671.32
+          }
+        },
+        "static": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": null
+        },
+        "approval": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 0.009,
+            "p90": 0.009,
+            "max": 0.009
+          }
+        },
+        "runtime": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 0,
+          "pass_rate_of_all_attempts": {
+            "count": 0,
+            "of": 2,
+            "rate": 0.0,
+            "wilson_95": [
+              0.0,
+              0.6576
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 6.075,
+            "p90": 6.08,
+            "max": 6.08
+          }
+        }
+      },
+      "model_calls": "not exposed by the NEXORA API",
+      "tokens": "not exposed by the NEXORA API"
+    },
+    "fastapi-tasks": {
+      "attempts": 2,
+      "success": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "first_attempt_success": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "success_after_repair": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "timeout": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "rejected": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "platform_error": {
+        "count": 0,
+        "of": 2,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.6576
+        ]
+      },
+      "api_only_pass_not_counted": 0,
+      "repair_attempts": {
+        "n": 2,
+        "median": 1.0,
+        "p90": 2,
+        "max": 2
+      },
+      "stages": {
+        "scope": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 0.011,
+            "p90": 0.011,
+            "max": 0.011
+          }
+        },
+        "generation": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 2,
+          "pass_rate_of_all_attempts": {
+            "count": 2,
+            "of": 2,
+            "rate": 1.0,
+            "wilson_95": [
+              0.3424,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 2,
+            "median": 468.413,
+            "p90": 746.446,
+            "max": 746.446
+          }
+        },
+        "static": {
+          "attempts": 2,
+          "reached": 2,
+          "passed": 1,
+          "pass_rate_of_all_attempts": {
+            "count": 1,
+            "of": 2,
+            "rate": 0.5,
+            "wilson_95": [
+              0.0945,
+              0.9055
+            ]
+          },
+          "latency_seconds": null
+        },
+        "approval": {
+          "attempts": 2,
+          "reached": 1,
+          "passed": 1,
+          "pass_rate_of_all_attempts": {
+            "count": 1,
+            "of": 2,
+            "rate": 0.5,
+            "wilson_95": [
+              0.0945,
+              0.9055
+            ]
+          },
+          "latency_seconds": {
+            "n": 1,
+            "median": 0.009,
+            "p90": 0.009,
+            "max": 0.009
+          }
+        },
+        "runtime": {
+          "attempts": 2,
+          "reached": 1,
+          "passed": 0,
+          "pass_rate_of_all_attempts": {
+            "count": 0,
+            "of": 2,
+            "rate": 0.0,
+            "wilson_95": [
+              0.0,
+              0.6576
+            ]
+          },
+          "latency_seconds": {
+            "n": 1,
+            "median": 6.42,
+            "p90": 6.42,
+            "max": 6.42
+          }
+        }
+      },
+      "model_calls": "not exposed by the NEXORA API",
+      "tokens": "not exposed by the NEXORA API"
+    },
+    "fastapi-web": {
+      "attempts": 12,
+      "success": {
+        "count": 1,
+        "of": 12,
+        "rate": 0.0833,
+        "wilson_95": [
+          0.0149,
+          0.3539
+        ]
+      },
+      "first_attempt_success": {
+        "count": 1,
+        "of": 12,
+        "rate": 0.0833,
+        "wilson_95": [
+          0.0149,
+          0.3539
+        ]
+      },
+      "success_after_repair": {
+        "count": 0,
+        "of": 12,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.2425
+        ]
+      },
+      "timeout": {
+        "count": 2,
+        "of": 12,
+        "rate": 0.1667,
+        "wilson_95": [
+          0.047,
+          0.448
+        ]
+      },
+      "rejected": {
+        "count": 0,
+        "of": 12,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.2425
+        ]
+      },
+      "platform_error": {
+        "count": 0,
+        "of": 12,
+        "rate": 0.0,
+        "wilson_95": [
+          0.0,
+          0.2425
+        ]
+      },
+      "api_only_pass_not_counted": 0,
+      "repair_attempts": {
+        "n": 10,
+        "median": 0.0,
+        "p90": 1,
+        "max": 2
+      },
+      "stages": {
+        "scope": {
+          "attempts": 12,
+          "reached": 12,
+          "passed": 12,
+          "pass_rate_of_all_attempts": {
+            "count": 12,
+            "of": 12,
+            "rate": 1.0,
+            "wilson_95": [
+              0.7575,
+              1.0
+            ]
+          },
+          "latency_seconds": {
+            "n": 12,
+            "median": 0.011,
+            "p90": 0.014,
+            "max": 0.015
+          }
+        },
+        "generation": {
+          "attempts": 12,
+          "reached": 12,
+          "passed": 10,
+          "pass_rate_of_all_attempts": {
+            "count": 10,
+            "of": 12,
+            "rate": 0.8333,
+            "wilson_95": [
+              0.552,
+              0.953
+            ]
+          },
+          "latency_seconds": {
+            "n": 12,
+            "median": 643.767,
+            "p90": 1502.956,
+            "max": 1502.981
+          }
+        },
+        "static": {
+          "attempts": 12,
+          "reached": 10,
+          "passed": 9,
+          "pass_rate_of_all_attempts": {
+            "count": 9,
+            "of": 12,
+            "rate": 0.75,
+            "wilson_95": [
+              0.4677,
+              0.9111
+            ]
+          },
+          "latency_seconds": null
+        },
+        "approval": {
+          "attempts": 12,
+          "reached": 9,
+          "passed": 9,
+          "pass_rate_of_all_attempts": {
+            "count": 9,
+            "of": 12,
+            "rate": 0.75,
+            "wilson_95": [
+              0.4677,
+              0.9111
+            ]
+          },
+          "latency_seconds": {
+            "n": 9,
+            "median": 0.009,
+            "p90": 0.009,
+            "max": 0.009
+          }
+        },
+        "runtime": {
+          "attempts": 12,
+          "reached": 9,
+          "passed": 1,
+          "pass_rate_of_all_attempts": {
+            "count": 1,
+            "of": 12,
+            "rate": 0.0833,
+            "wilson_95": [
+              0.0149,
+              0.3539
+            ]
+          },
+          "latency_seconds": {
+            "n": 9,
+            "median": 6.069,
+            "p90": 13.095,
+            "max": 13.095
+          }
+        },
+        "browser": {
+          "attempts": 12,
+          "reached": 1,
+          "passed": 1,
+          "pass_rate_of_all_attempts": {
+            "count": 1,
+            "of": 12,
+            "rate": 0.0833,
+            "wilson_95": [
+              0.0149,
+              0.3539
+            ]
+          },
+          "latency_seconds": {
+            "n": 1,
+            "median": 13.095,
+            "p90": 13.095,
+            "max": 13.095
+          }
+        }
+      },
+      "model_calls": "not exposed by the NEXORA API",
+      "tokens": "not exposed by the NEXORA API"
+    }
+  },
+  "by_spec": {
+    "api-bookstore": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-due-dates": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-movie-catalog": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-notes-search": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-polls": {
+      "attempts": 1,
+      "successes": 1,
+      "outcomes": [
+        "success"
+      ]
+    },
+    "api-priority-tasks": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-stock-levels": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-tagged-notes": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-temperature": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "api-text-stats": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-book-search": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-bookmarks": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-contact-form": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-counters": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-event-rsvp": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "timeout"
+      ]
+    },
+    "web-expense-tracker": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-feedback-ratings": {
+      "attempts": 1,
+      "successes": 1,
+      "outcomes": [
+        "success"
+      ]
+    },
+    "web-product-filter": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-recipe-browser": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-shopping-list": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    },
+    "web-task-board": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "timeout"
+      ]
+    },
+    "web-unit-converter": {
+      "attempts": 1,
+      "successes": 0,
+      "outcomes": [
+        "failed"
+      ]
+    }
+  },
+  "acceptance_bundles_matching_repository": 18
+}
