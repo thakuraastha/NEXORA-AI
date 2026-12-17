@@ -1,8 +1,10 @@
 # NEXORA — Project Audit, Gap Analysis and Requirement Traceability
 
 Audit date: 1 December 2026 (UTC); updated the same day with the live re-test after PRs #13–#16, the
-18-experiment chaos run after PRs #17–#20, and the evening releases #21–#39 with their live checks. Updated 10 Dec with the code-only PRs #58–#66 (section 4d); none of them is merged or deployed yet. Code audited:
-`main` at `c22ffc8`, then `35b8342`, `85233a5` and finally `1b044cf`. Live evidence was collected on the deployed system (VM
+18-experiment chaos run after PRs #17–#20, and the evening releases #21–#39 with their live checks. Updated 10 Dec with the code-only PRs #58–#66 (section 4d); all nine were merged on 10 Dec and are part of every
+deploy since. Updated 17 Dec with the spec PRs #71–#77 (merged 16 Dec), the live findings and fixes #78–#82 and
+the live verification of 16–17 Dec, including seven rollout trial runs (section 4e). Code audited:
+`main` at `c22ffc8`, then `35b8342`, `85233a5`, `1b044cf` and, for section 4e, `51eb642`. Live evidence was collected on the deployed system (VM
 `nexora-vm`, c3-standard-8, K3s, asia-south1-b).
 
 Statuses follow the specification:
@@ -27,12 +29,16 @@ Unit tests with mocks count as automated tests, not as production evidence. Noth
 
 | Classification | Features |
 |---|---|
-| Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check and automatic rollback; Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup |
+| Fully functional and verified | Gated CI (AST, Ruff, Bandit, Trivy, Gitleaks, Kyverno CLI); exact-SHA deploy gate and superseded-build protection; platform deploy with lease, flock, digest check, fence tokens and the last-verified rollback target (an automatic platform rollback itself has never run live: DEP-10); Argo CD drift detection; Argo Rollouts canary promote and abort; alert dedupe and correlation; watchdog heartbeat escalation; Ollama circuit breaker with deterministic diagnosis; CI-failure detection; OOM self-healing; Blackbox probes; nightly verified backup (restoring into the cluster never run: OPS-6) |
 | Functional but needs improvement | Diagnosis wording: the cause was named in 15 of 18 chaos experiments, but rated "confirmed" in only 2, and slow responses were never named; incident deduplication depends on whether pod names appear in the evidence; canary steps (20/60 instead of 10/25/50/100) and replica-count traffic split; correlation IDs (not end-to-end); security dashboard (no CVE or SBOM view) |
 | Partially implemented | Helm (third-party charts only); GitOps (detection only, no controlled sync, no Git rollback); release approval (app only, not the platform); release history (app only); Terraform (no plan in CI, no recovery runbook); research evaluation (no baselines A–E); dependency vulnerability scanning (image scan only) |
 | Implemented but failing | None known after 2 Dec. Not demonstrable this month: a full staging → production release of a generated app needs a CI-built project image, and GitHub Actions cannot build images until 1 January (Cloud Build runs CI for the platform meanwhile) |
 | Missing | Baseline A (needs a human operator); repeated trials for baselines B–D; automatic posting of scan summaries to the CVE history; multi-tenant Phase 2 (namespace per workspace, RAG and monitoring isolation, browser GitHub sign-in) |
 | Redundant or conflicting | ~~`kubernetes/platform/cloudbuild.yaml`~~ (removed 1 Dec; the trigger uses `deploy/gcp/cloudbuild.yaml`); `21_Vulnerabilities` duplicates `20_Security`; one failure records two incidents (alert path and healing path); `docs/OPERATIONS.md` sections marked historical |
+
+This classification was made on 1 Dec and corrected on 17 Dec only where it overstated live evidence; several
+"partially implemented" items have been completed since. The current status of each item is in the matrix
+(section 6).
 
 ## 3. Gap analysis and implementation order
 
@@ -199,11 +205,13 @@ Reproduce: `scripts/chaos_lab.py --baseline {B,C,D,E} --faults oom,crash-after-r
 (`--approve` for C/D/E, `--recovery-window 300` for B), on the VM with `NEXORA_API` and an operator
 `NEXORA_TOKEN`. Reports: `/var/lib/nexora/experiments/chaos-baseline-{B,C,D}.json`.
 
-## 4d. Code-only changes, 10 Dec (PRs #58–#66, open)
+## 4d. Code-only changes, 10 Dec (PRs #58–#66, merged 10 Dec)
 
-Each PR is based on `main` at `4633ccf`; together they pass 876 tests (8 skipped) with Ruff clean. Nothing here
-ran against the deployed system: the VM was not reachable (expired `gcloud` sign-in) and GitHub Actions cannot run
-until 1 January. Rows they change are marked IMPLEMENTED BUT UNVERIFIED until they run live.
+Each PR is based on `main` at `4633ccf`; together they pass 876 tests (8 skipped) with Ruff clean. When this
+section was written nothing here had run against the deployed system: the VM was not reachable (expired `gcloud`
+sign-in) and GitHub Actions cannot run until 1 January. All nine PRs were merged on 10 Dec and deploy with every
+release since. Rows they change stay IMPLEMENTED BUT UNVERIFIED until they run live; DEP-10, DEP-11 and CD-9 ran
+live on 16–17 Dec (section 4e).
 
 | PR | Requirement | Change | Evidence so far |
 |---|---|---|---|
@@ -218,6 +226,75 @@ until 1 January. Rows they change are marked IMPLEMENTED BUT UNVERIFIED until th
 | #66 | F5-6 | Terraform recovery runbook | Checked against the repository by tests; no step ever run |
 
 Merge order: #63, then #64, then #65 (each contains the previous one; migrations 0010 and 0011 chain). The rest are independent.
+
+## 4e. Live verification, 16–17 Dec
+
+### Deploys and live checks (16–17 Dec)
+
+| Check | Result |
+| --- | --- |
+| Platform deploys | `665eb7d` (revision 35), `57bf0db` (revision 36) and `51eb642` deployed successfully through the approval-gated Cloud Build trigger |
+| Fencing (PR #73) | Fence tokens claimed on the Deployments in those deploys |
+| Rollback target (PR #65) | The last verified release was used as the rollback target. None of the deploys failed, so **no automatic platform rollback has happened live** |
+| Release journal (PRs #65, #73) | `started` entries written before the first change; outcomes recorded |
+| Database | Migrated to `0013_job_lifecycle` |
+| New endpoints | `/api/platform-releases` and `/api/incidents/memory/version` exist and answer 401 without a token |
+| Unauthenticated reads on the internal port | `GET /api/projects` and `GET /api/validation-runs/{id}` answer without a token on the backend's internal port. This is the existing design; the backend is not reachable from the internet (only Studio and Grafana are exposed) |
+
+Evidence for these checks: the Cloud Build logs of the three deploy builds, the VM release journal
+`/var/lib/nexora/platform-releases.jsonl` and `GET /api/platform-releases`. They are not copied into this
+repository.
+
+### Findings and fixes
+
+| PR | Status | Found by | Finding | Fix |
+| --- | --- | --- | --- | --- |
+| #78 | merged | the deploy's CI on Cloud Build (deploy of `46b6777` stopped) | `keep_alive` compared `time.monotonic()` with a default of 0; on a freshly booted machine a due Lease renewal was skipped | "never renewed" is `None` and always renews; a test pins the just-booted case |
+| #79 | merged | the deploy's image scan | `shadow` packages with CVE-2026-150246 (HIGH, fixed) in the 15 Dec Debian snapshot | snapshot moved to 16 Dec. Earlier moves for the same reason: #68 (11 Dec: glibc, OpenSSL) and #74 (15 Dec: Chromium) |
+| #80 | merged | the first live trial attempt (16 Dec, before run 1) | `keep_alive` renewed a Lease nobody held; a leftover `ProgressDeadlineExceeded` condition rejected the next healthy wait; trial instructions used `kubectl run` (refused by Kyverno) and a fixture that was not in the repository | keep-alive only for a held Lease; the stale condition is ignored; trial fixture and runner manifests added |
+| #81 | merged | the second live trial attempt (16 Dec, after #80 was deployed) | the rollout wait and the verifier stopped on Kubernetes' progress-deadline condition, which can outlive the rollout | the wait runs to health or its timeout; the condition is kept as classifier evidence only |
+| #82 | **open** | preparing and running the trial runs of 17 Dec | trial harness without a fence; `fencing.refused` with a missing token; readiness faults labelled `startup_timeout`; no reason recorded for a failed restore; restores judged with pods of the replaced release | harness claims a fence; `fencing.refused` handles a missing token; classifier rule for HTTP-error startup-probe answers; restore reasons recorded with evidence; stability window and readiness judged by the release's own pods (terminating or leaving pods of the replaced release ignored); harness post-restore check aligned with the verifier |
+
+### Rollout trial runs (17 Dec)
+
+Seven runs on the VM (`nexora-ablation`, production phased deadlines 90/15/15 s, warm image, seed 42, availability
+probe on, 5 trials per scenario), with the harness and backend code of PR #82 copied into the runner Pod. Runs 3
+to 3d added `qwen2.5-coder:7b` inference load. Raw files, per-run READMEs and the full tables (per-class accuracy,
+time-to-ready, recovery): [docs/research/rollout-trials/README.md](research/rollout-trials/README.md).
+
+| Run | Run id | Harness commit | Healthy accepted / rejected | Faulty accepted / rejected | FRR (Wilson 95%) | FAR (Wilson 95%) | Classes correct | `rollback_failed` | Downtime |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `20261217T052929Z` | `dffda27` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 17/20 | 3 | 0 s (20/20 probed) |
+| 1b | `20261217T055603Z` | `3021992` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 2 | 0 s (20/20) |
+| 2 | `20261217T062340Z` | `9c24136` | 10 / 0 | 0 / 25 | 0/10 (0.0–0.2775) | 0/25 (0.0–0.1332) | 35/35 | 0 | 0 s (35/35) |
+| 3 | `20261217T070640Z` | `9c24136` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 5 | 0 s (20/20) |
+| 3b | `20261217T074417Z` | `609ae46` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 3 | 0 s (20/20) |
+| 3c | `20261217T082345Z` | `741934e` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 3 | 0 s (20/20) |
+| 3d | `20261217T085716Z` | `f5a30a7` | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 0 | 0 s (20/20) |
+| Pooled 1b + 2 + 3d | — | — | 20 / 0 | 0 / 55 | 0/20 (0.0–0.1611) | 0/55 (0.0–0.0653) | 75/75 | 2 | 0 s (75/75) |
+
+- Every `rollback_failed` was a readiness-fault restore; each run's fix is listed in the index. In run 3d all 15
+  restores were accepted by the verifier, but its recovery statistic covers 11 of 15: the harness's own
+  post-restore check was stricter than the verifier (fixed afterwards in PR #82 commit `7a0a89b`).
+- Recovery duration (patch to a restored, verified previous template; includes detection) is not downtime. Per-run
+  means 65.8349 to 75.6069 s. Downtime was measured by polling the Service every 0.5 s: 0 failed samples in every
+  run (one replica, `maxUnavailable: 0`, so the old replica kept serving).
+- The 24 Nov run (`20261124T170837Z`, one 12 s deadline, 3 of 5 healthy candidates rejected) is unchanged.
+
+### Spec work of 15 Dec (PRs #71–#77, merged 16 Dec)
+
+The rows are in the matrix under [3.6](#36-spec-work-of-15-dec-prs-7177). **Generation benchmark: run in
+progress, results to be added.**
+
+### Still not verified live
+
+- An automatic rollback of the platform by `deploy_on_vm.sh`: it has never been triggered live.
+- Restoring a backup into the cluster (runbook section 5.3); only the nightly scratch-file restore runs.
+- The fencing drills in `docs/KUBERNETES_VERIFICATION.md` (concurrent releases, stale writer, superseded restore,
+  SIGKILL takeover).
+- An application release through `POST /api/deployments/{name}/release` with the phased verifier (the trials used a
+  fixture Deployment) and any trial run with PR #82 merged.
+- Grafana Cloud remote write (no `nexora-grafana-cloud-token` secret) and external alert notification.
 
 ## 5. Resource utilization and cost
 
@@ -296,10 +373,10 @@ Expected output is the requirement itself.
 | CD-3 | Immutable digests | VERIFIED AND PASSING (platform) / PARTIALLY IMPLEMENTED (app) | `deploy_on_vm.sh:10-12`, `verify_rollout.py` | `test_live_digest_and_http_are_both_required` | App delivery uses the SHA tag |
 | CD-4 | SBOM | VERIFIED AND PASSING (Cloud Build) | Trivy `convert --format cyclonedx` in `ci.yml` and `deploy/gcp/cloudbuild.yaml` | `test_scan_history.py` | CycloneDX output in build `a5f0407c`; builds keep it in the log, no bucket |
 | CD-5 | Publish to the existing registry | VERIFIED AND PASSING | Artifact Registry and GHCR | `test_publish_retries_only_the_registry_read_after_write` | No signing |
-| CD-6 | Generate and validate manifests | VERIFIED AND PASSING | Kyverno CLI with negative fixtures, `trivy config`, strict kubeconform schemas (`scripts/ci/kubeconform.sh`, K3s 1.37.2 and CRD schemas pinned by commit); the Cloud Build fallback runs all three (`scripts/ci/cloud_ci.sh`) | `test_admission_policies_cover_every_workload_kind…`, `test_fallback_gates_match_ci_yml` | kubeconform passed locally (112 resources in `kubernetes/`, 125 with the rendered chart); not yet run on GitHub or Cloud Build |
+| CD-6 | Generate and validate manifests | VERIFIED AND PASSING | Kyverno CLI with negative fixtures, `trivy config`, strict kubeconform schemas (`scripts/ci/kubeconform.sh`, K3s 1.37.2 and CRD schemas pinned by commit); the Cloud Build fallback runs all three (`scripts/ci/cloud_ci.sh`) | `test_admission_policies_cover_every_workload_kind…`, `test_fallback_gates_match_ci_yml` | kubeconform passed locally (112 resources in `kubernetes/`, 125 with the rendered chart); since PR #75 it is part of the Cloud Build CI (row S15-7); not yet run on GitHub |
 | CD-7 | Staging and production configurations | IMPLEMENTED BUT UNVERIFIED (release path) / VERIFIED AND PASSING (namespace) | `backend/services/environments.py`, `kubernetes/staging.yaml` | `test_staging_environment.py` | Namespace, quota and policy live; no staging release run yet |
 | CD-8 | Release approval gate | VERIFIED AND PASSING | App: `deployments.py:111-189`; platform: Cloud Build trigger `approval_config` | `test_registry_retention_and_release_approval_are_declared` | Builds observed PENDING until approved |
-| CD-9 | Release history and traceability | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history`; platform: `/api/platform-releases` and the VM journal | `test_delivery.py`, `test_platform_release_history.py` | Platform recording not yet run live |
+| CD-9 | Release history and traceability | VERIFIED AND PASSING (platform, live 16–17 Dec) | App: `Deployment`, `RollbackEvent` tables, `/api/deployment-history`; platform: `/api/platform-releases` and the VM journal | `test_delivery.py`, `test_platform_release_history.py` | Section 4e: the deploys of `665eb7d`, `57bf0db` and `51eb642` wrote journal entries (`/var/lib/nexora/platform-releases.jsonl` on the VM, `GET /api/platform-releases`); evidence stays on the VM and in Cloud Build logs |
 
 ### 3.4 Continuous deployment and release management
 
@@ -308,14 +385,14 @@ Expected output is the requirement itself.
 | DEP-1 | Deploy after required approvals | VERIFIED AND PASSING | App and platform both approval-gated | `test_delivery.py`, `test_terraform_plan_ci.py` | Platform gate added 1 Dec |
 | DEP-2 | Deploy immutable digests | VERIFIED AND PASSING (platform) | `deploy_on_vm.sh` | `test_ci_audit.py` | — |
 | DEP-3 | Infrastructure, permission and resource preflight | IMPLEMENTED BUT UNVERIFIED (app) / PARTIALLY IMPLEMENTED (platform) | `preflight_service.py`; VM RUNNING check | `test_failed_preflight_never_starts_release` | — |
-| DEP-4 | Prevent concurrent deployments | VERIFIED AND PASSING | Lease `platform_lease.py` plus flock | `test_live_lease_refuses_before_any_cluster_change` | Lease acquired and released in the c22ffc8 deploy |
+| DEP-4 | Prevent concurrent deployments | VERIFIED AND PASSING (Lease, flock, fence claim) / IMPLEMENTED BUT UNVERIFIED (refusing a stale or concurrent writer) | Lease `platform_lease.py` plus flock; fence tokens (PR #73) | `test_live_lease_refuses_before_any_cluster_change`, `test_platform_fencing.py`, `test_fenced_recovery.py` | Lease acquired and released in the c22ffc8 deploy; fence tokens claimed in the 16–17 Dec deploys (section 4e). The fencing drills (concurrent releases, stale writer, superseded restore) have not been run |
 | DEP-5 | Readiness and liveness checks | VERIFIED AND PASSING | `platform.yaml` probes | `test_platform_ops.py` | Frontend has readiness only |
 | DEP-6 | Health and functional correctness after deploy | VERIFIED AND PASSING | `verify_rollout.py` → `/api/selftest` (4 checks) | `test_live_digest_and_http_are_both_required` | Self-test is shallow |
 | DEP-7 | Rolling updates | PARTIALLY IMPLEMENTED | App RollingUpdate; platform backend `Recreate` | — | G14 |
 | DEP-8 | Progressive deployment | VERIFIED AND PASSING (lab app) | Argo Rollouts canary | `test_progressive_delivery_promotes_only_on_healthy_metrics` | Not used for the platform |
-| DEP-9 | Detect unsuccessful deployments | VERIFIED AND PASSING | `deploy_on_vm.sh` `on_exit` | `test_failed_rollout_restores_templates…` | — |
-| DEP-10 | Restore the last verified healthy release | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | Platform restores the `nexora.ai/verified-revision` release, else the previous template (logged); lab healing restores the verified revision (recorded live, revision 28) | `test_rollback_targets_the_last_verified_release…`, `test_platform_release_history.py` | Not yet run on K3s |
-| DEP-11 | Record deployment outcomes | IMPLEMENTED BUT UNVERIFIED (platform, PR #65) | App DB; platform deploys recorded with commit, digest, times, result and rollback target | `test_platform_release_history.py` | Runs refused by the lease or lock stay in Cloud Build logs only |
+| DEP-9 | Detect unsuccessful deployments | VERIFIED AND PASSING | `deploy_on_vm.sh` `on_exit`; application releases: phased verifier and classifier (PR #71) | `test_failed_rollout_restores_templates…`, `test_rollout_verification.py` | Application verifier on a fixture: 155 live trials, every accept/reject correct (`docs/research/rollout-trials/README.md`), run with the PR #82 code |
+| DEP-10 | Restore the last verified healthy release | VERIFIED AND PASSING (platform: target selection, live 16–17 Dec) / IMPLEMENTED BUT UNVERIFIED (platform: the automatic rollback itself) | Platform restores the `nexora.ai/verified-revision` release, else the previous template (logged); lab healing restores the verified revision (recorded live, revision 28) | `test_rollback_targets_the_last_verified_release…`, `test_platform_release_history.py` | Section 4e: the deploys of `665eb7d`, `57bf0db` and `51eb642` chose the last verified release as their rollback target, under a fence, with a `started` journal entry. None of them failed, so **a live automatic rollback of the platform has still not happened** |
+| DEP-11 | Record deployment outcomes | VERIFIED AND PASSING (platform, live 16–17 Dec) | App DB; platform deploys recorded with commit, digest, times, result and rollback target | `test_platform_release_history.py` | Section 4e: outcomes of the 16–17 Dec deploys recorded (`/var/lib/nexora/platform-releases.jsonl`, `GET /api/platform-releases`). Only success outcomes have been recorded live. Runs refused by the lease or lock stay in Cloud Build logs only |
 
 ### 3.5 Operations and SRE
 
@@ -326,11 +403,24 @@ Expected output is the requirement itself.
 | OPS-3 | Collect and analyze application logs | VERIFIED AND PASSING | Fluent Bit → Cloud Logging (30 d); diagnosis reads pod logs | `test_platform_ops.py` | `nexora-chaos` logs not shipped |
 | OPS-4 | Collect Kubernetes events | VERIFIED AND PASSING | Healing evidence; since PR #32 a watchdog check records Warning events as correlation signals (live) | `test_incident_correlation.py` | — |
 | OPS-5 | Meaningful alerts | VERIFIED AND PASSING | `operations-alerts.yaml`, lab rules, Alertmanager global route | `test_platform_ops.py` | — |
-| OPS-6 | Backups and restoration | VERIFIED AND PASSING | `backup.sh`, systemd timer, `scripts/restore_backup.py` | `test_backup_is_copied_off_vm_and_restore_tested` | Chroma restore checked with `tar tzf` only |
+| OPS-6 | Backups and restoration | VERIFIED AND PASSING (nightly off-VM backup with a scratch-file restore test) / IMPLEMENTED BUT UNVERIFIED (restoring into the cluster) | `backup.sh`, systemd timer, `scripts/restore_backup.py`, `docs/TERRAFORM_RECOVERY_RUNBOOK.md` section 5.3 | `test_backup_is_copied_off_vm_and_restore_tested` | `"backup":"verified"` observed 30 Nov (section 4). The in-cluster restore of runbook 5.3 has never been run live. Chroma restore checked with `tar tzf` only |
 | OPS-7 | Failure detection and diagnosis | VERIFIED AND PASSING (detection) / PARTIALLY IMPLEMENTED (diagnosis wording) | Alerts, watchdog, `rag_service` | `test_self_healing.py`, `test_healing_evidence.py` | Metrics, business answer and rollout change are in evidence (#15); headline grading fix in #19 |
-| OPS-8 | Automated recovery and rollback | VERIFIED AND PASSING (HTTP 503, wrong output, canary abort, platform rollback, 18 chaos experiments including OOM) | `healing_service.py` | as above | — |
+| OPS-8 | Automated recovery and rollback | VERIFIED AND PASSING (HTTP 503, wrong output, canary abort, 18 chaos experiments including OOM; application release restore on a fixture, 17 Dec trials) / IMPLEMENTED BUT UNVERIFIED (automatic platform rollback, DEP-10) | `healing_service.py`, `rollback_service.py`, `deploy_on_vm.sh` | as above | Earlier versions of this row listed platform rollback as verified; it has never run live. Trial restores: every `rollback_failed` was a readiness-fault restore, none in runs 2 and 3d (`docs/research/rollout-trials/README.md`) |
 | OPS-9 | Operational and incident history | VERIFIED AND PASSING | `OperationalEvent`, `Incident`, `HealingRun` tables | `test_incident_memory.py` | Schema gaps G4 |
 | OPS-10 | Resource limits and quotas | VERIFIED AND PASSING | Kyverno limits rule; ResourceQuotas | `test_platform_ops.py` | — |
+
+### 3.6 Spec work of 15 Dec (PRs #71–#77)
+
+| ID | Requirement | Status | Implementation | Tests | Evidence / limitation |
+|---|---|---|---|---|---|
+| S15-1 | Rollout failure classes and phased deadlines (PR #71) | VERIFIED AND PASSING (with the PR #82 caveat) | `rollout_classifier.py`, `rollout_verification.py`, `scripts/measure_rollout_trials.py` | `test_rollout_classifier.py`, `test_rollout_verification.py`, `test_rollout_trials.py` | `docs/research/rollout-trials/README.md`: 7 runs, 155 trials, every decision correct, every class correct from run 1b on, 0 s downtime. **Caveat:** the runs used the code of open PR #82 (fixes to the classifier, the verifier and the harness made during the runs), not `main` |
+| S15-2 | Fenced writes and recovery outcomes (PR #73) | VERIFIED AND PASSING (fence claim in real deploys) / IMPLEMENTED BUT UNVERIFIED (fenced rollback, `fenced_out`, `superseded_by_newer_deployment`, SIGKILL takeover) | `fencing.py`, `outcome_journal.py`, `recovery_sweep.py`, `platform_lease.py`, `verify_recovery.py` | `test_fenced_recovery.py`, `test_platform_fencing.py` | Fence tokens claimed in the 16–17 Dec deploys (section 4e). The drills in `docs/KUBERNETES_VERIFICATION.md` have not been run. Live findings fixed: #78, #80 |
+| S15-3 | Artifact-bound approvals and role matrix (PR #72) | IMPLEMENTED BUT UNVERIFIED | `approvals.py`, migration `0012_approval_records` | `test_approval_records.py` | Unit-tested. The live database has the table (migrated to `0013`), but no approval flow was exercised for this audit |
+| S15-4 | Generation gates (PR #76) | IMPLEMENTED BUT UNVERIFIED | `generation_findings.py`, `wiring_check.py`, `docs/OPERATIONS.md` "Generation gates" | `test_generation_gates.py` | Unit-tested. Generation benchmark: run in progress, results to be added |
+| S15-5 | Durable job lifecycle and idempotent submission (PR #77) | IMPLEMENTED BUT UNVERIFIED | `transitions.py`, `lifecycle_recovery.py`, `release_requests.py`, `validation_runs.py`, migration `0013_job_lifecycle` | `test_job_lifecycle.py` | Migration `0013_job_lifecycle` applied live (section 4e); the lifecycle behaviour (restart recovery, idempotency keys) was not exercised live |
+| S15-6 | Generation benchmark, 22 specs (PR #74) | IMPLEMENTED BUT UNVERIFIED | `benchmarks/generation/`, `scripts/run_generation_benchmark.py`, `scripts/summarize_generation_benchmark.py` | `test_generation_benchmark.py` | **Generation benchmark: run in progress, results to be added.** No result is claimed here |
+| S15-7 | Cloud Build CI parity with `ci.yml`, kubeconform (PR #75) | VERIFIED AND PASSING | `scripts/ci/cloud_ci.sh`, `scripts/ci/kubeconform.sh`, `scripts/ci/tools.py` | `test_ci_audit.py` (`test_fallback_gates_match_ci_yml`), `test_pipeline_metrics.py` | Cloud Build CI passes on PRs and ran inside the deploy builds of `665eb7d`, `57bf0db` and `51eb642`; on 16 Dec it stopped the deploy of `46b6777` on a real bug (#78). The new queue and validation metrics and alerts have not been observed firing |
+| S15-8 | Deploy-script tests on Linux | IMPLEMENTED BUT UNVERIFIED (which tests ran on Linux is not recorded here) | `tests/test_ci_deploy_recovery.py` (the deploy's host lock uses Linux `flock`) | same | These tests skip themselves on macOS and are meant for the Linux CI runner. Cloud Build CI (Linux) passed for the deployed commits, but its skip list was not captured for this audit, so it is not confirmed here that they ran |
 
 ### 4. Functional correctness
 
@@ -488,7 +578,7 @@ Expected output is the requirement itself.
 | OBS-2 | Correlation IDs across services | VERIFIED AND PASSING | G13 |
 | OBS-3 | Bounded logs and retention | VERIFIED AND PASSING (journald, Prometheus, Cloud Logging) / APPLIED, NOT YET ACTIVE (kubelet 10 MiB × 3) | Terraform applied 1 Dec 14:40 (1 in-place change, VM startup metadata); takes effect at the next VM boot |
 | OBS-4 | Image and artifact retention | VERIFIED AND PASSING (node, PR #13: 12 removed live) / IMPLEMENTED BUT UNVERIFIED (registry policy applied; first deletions due 5 Dec) | Section 5 |
-| RES-1 | Existing research results preserved | VERIFIED AND PASSING | `docs/OBSERVED_RESULTS.md` unchanged |
+| RES-1 | Existing research results preserved | VERIFIED AND PASSING | `docs/OBSERVED_RESULTS.md`: the 24 Nov results unchanged, the 17 Dec trial runs added below them; raw runs in `docs/research/rollout-trials/` (the 24 Nov run directory unchanged) |
 | RES-2 | Baselines A–E with repeated trials, mean / median / SD / percentiles | PARTIALLY IMPLEMENTED | E: n = 18 with statistics; B, C, D: n = 3 each; A not measured. Section 4c |
 | COST-1 | No new paid infrastructure | VERIFIED AND PASSING | Section 5 |
 | COST-2 | Capacity measured before installing components | VERIFIED AND PASSING | Section 5 |
@@ -496,6 +586,9 @@ Expected output is the requirement itself.
 ## 7. Known limitations
 
 - **Same-VM blind spot.** All monitoring runs on the VM it watches, so a complete VM outage cannot be reported by this stack.
+- **Automatic platform rollback never triggered live.** Its target selection, fencing and journal ran in real
+  deploys on 16–17 Dec, but the rollback itself has never been triggered live and is tested with command doubles
+  only (DEP-10).
 - **Platform rollouts cause downtime.** Backend rollouts use `Recreate` because SQLite lives on a ReadWriteOnce volume.
 - **Canary traffic is split by replica count.** There is no traffic router, so no precise percentages are claimed.
 - **Unit-test-only scenarios.** ChromaDB outage and repeated recovery failure are verified only by unit tests, because faking them on the single production backend would break it.
