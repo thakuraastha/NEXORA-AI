@@ -21,7 +21,8 @@ from dataclasses import dataclass, field
 
 from backend.services.fencing import FencedOut
 from backend.services.rollout_classifier import (
-    HEALTHY, MESSAGES, Classification, candidate_pods, classify, deployment_healthy, fatal_signals, pod_ready,
+    HEALTHY, MESSAGES, Classification, candidate_pods, classify, deployment_healthy, deployment_serving, fatal_signals,
+    pod_ready,
     pod_started, restart_counts,
 )
 
@@ -149,7 +150,7 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
                 return RolloutOutcome(Classification(HEALTHY, MESSAGES[HEALTHY], [], phase), deployment,
                                       dict(timings), baseline, snapshot)
         elif phase == "stabilization":
-            steady = (deployment_healthy(deployment) and pods and all(pod_ready(p) for p in pods)
+            steady = (deployment_serving(deployment) and pods and all(pod_ready(p) for p in pods)
                       and restart_counts(pods) == baseline)
             if not steady:
                 return finish(stability_broken=True)

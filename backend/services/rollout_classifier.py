@@ -157,6 +157,23 @@ def deployment_healthy(deployment):
     )
 
 
+def deployment_serving(deployment):
+    """The rollout is complete and every desired replica is ready and available. Unlike deployment_healthy,
+    pods of an earlier ReplicaSet that are still terminating do not count against it: a rejected release's pod
+    shutting down is not instability of the release that replaced it (live trials, 17 Dec: restores of readiness
+    faults failed their stability window while the rejected pod terminated)."""
+    if not deployment:
+        return False
+    status = deployment.get("status") or {}
+    desired = (deployment.get("spec") or {}).get("replicas", 1)
+    return (
+        desired > 0
+        and status.get("observedGeneration", 0) >= (deployment.get("metadata") or {}).get("generation", 1)
+        and all(status.get(k, 0) == desired for k in ["updatedReplicas", "readyReplicas", "availableReplicas"])
+        and status.get("unavailableReplicas", 0) == 0
+    )
+
+
 def new_replica_set(snapshot):
     """The ReplicaSet of the Deployment's current revision, or None while the controller has not caught up."""
     deployment = snapshot.get("deployment") or {}

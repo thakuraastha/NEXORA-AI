@@ -376,3 +376,19 @@ def test_wait_healthy_ignores_a_stale_stall_while_the_restored_release_settles()
         assert wait_healthy(Kube(), "nexora-app")["status"]["readyReplicas"] == 1
     finally:
         rs.time.sleep = original
+
+
+def test_a_rejected_pod_terminating_during_the_stability_window_does_not_break_it():
+    """Live trials (17 Dec): restoring a readiness fault returns to the old, already-ready ReplicaSet; the
+    rejected pod then terminates inside the 15 s window, and that failed the restore as stabilization_timeout."""
+    leaving = copy.deepcopy(converged())
+    leaving["deployment"]["status"]["terminatingReplicas"] = 1
+    outcome, _ = run([(0, converged()), (3, leaving), (12, leaving)])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_restart_of_the_release_itself_still_breaks_the_stability_window():
+    restarted = copy.deepcopy(converged())
+    restarted["pods"][0]["status"]["containerStatuses"][0]["restartCount"] = 1
+    outcome, _ = run([(0, converged()), (5, restarted)])
+    assert not outcome.accepted
