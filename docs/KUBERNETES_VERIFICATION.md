@@ -101,10 +101,15 @@ routing still requires a chosen receiver.
 
 ## Release verification: phases, deadlines and failure classes
 
-> **Not yet run live.** The phased verifier, the classifier and the new trial harness are covered by unit tests
-> with recorded Kubernetes object shapes only. No release or trial has used them on the VM yet; the only observed
-> trial run is the historical `20261124T170837Z` (one 12 s deadline, see
-> [its README](research/rollout-trials/20261124T170837Z/README.md)).
+> **Run live on 17 Dec 2026 (trials only).** Seven trial runs (155 trials) on the VM used the phased verifier, the
+> classifier and the harness, with the code of PR #82 (`fix/trial-harness-fence`, not merged when this was written)
+> copied into the runner Pod: every accept/reject decision was correct, from run 1b on every class was correct, and
+> the availability probe measured 0 s downtime in every trial. Results, the fixes each run led to and what was not
+> measured: [docs/research/rollout-trials/README.md](research/rollout-trials/README.md). The trials exercise the
+> verifier and restore on a fixture Deployment; they are not an application release through
+> `POST /api/deployments/{name}/release`. The historical
+> `20261124T170837Z` run (one 12 s deadline, see [its README](research/rollout-trials/20261124T170837Z/README.md))
+> is kept unchanged.
 
 An application release (`POST /api/deployments/{name}/release`, delivery approval) is verified in phases, each
 against its own deadline (`backend/services/rollout_verification.py`, settings in `backend/core/config.py`):
@@ -176,8 +181,11 @@ per-scenario class accuracy, recovery duration, and downtime only for runs with 
 
 ## Fenced writes, recovery outcomes and interrupted operations
 
-**Status: implemented and tested with fakes and command doubles only. None of the drills below has been run on
-the VM yet; no live result is claimed here.**
+**Status: tested with fakes and command doubles; in live use since 16 Dec 2026.** The platform deploys checked
+live on 16–17 Dec (`665eb7d`, revision 35; `57bf0db`, revision 36; `51eb642`) succeeded; in them fence tokens were
+claimed, the last verified release was chosen as the rollback target and `started` journal entries were written.
+They succeeded, so no fenced rollback or restore of the platform has run on the VM. **None of the drills below has
+been run on the VM yet.**
 
 ### Fencing
 

@@ -1,6 +1,7 @@
 # Observed results and reporting limits
 
-Evidence date: 24 November 2026 (UTC). These are bounded engineering experiments,
+Evidence dates: 24 November 2026 (UTC), and 17 December 2026 for the live rollout trials in
+[Live rollout trials, 17 December 2026](#live-rollout-trials-17-december-2026). These are bounded engineering experiments,
 not a representative evaluation of all application prompts or production incidents.
 The percentages and error bars in the preliminary draft do not have matching raw
 baseline runs and must not be presented as measured findings.
@@ -49,6 +50,46 @@ The job also preserved evidence on the workspace PVC at
 records the protocol and individual trials. Do not replace missing human baselines
 with simulated operators, the historical single blocked publication with a general
 image leakage rate, or runbook retrieval relevance with diagnostic correctness.
+
+## Live rollout trials, 17 December 2026
+
+The run above is kept as it was recorded. Seven later runs used the production phased verifier (startup 90 s,
+readiness 15 s, stability window 15 s) on the Google Cloud VM (c3-standard-8, single-node K3s, namespace
+`nexora-ablation`), with a warm cached image, seed 42, 5 trials per scenario and an availability probe on every
+trial. The harness and backend code came from PR #82 (`fix/trial-harness-fence`, not merged when this was written)
+at a different commit per run, each fixing what the previous run exposed. Raw files, per-run READMEs and the full
+tables: [docs/research/rollout-trials/README.md](research/rollout-trials/README.md).
+
+| Run | Scenarios | Inference load | Healthy accepted / rejected | Faulty accepted / rejected | FRR (Wilson 95%) | FAR (Wilson 95%) | Classes correct | `rollback_failed` restores |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | healthy, readiness, crash, image_pull | no | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 17/20 | 3 |
+| 1b | same | no | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 2 |
+| 2 | adds slow_start, oom, unschedulable | no | 10 / 0 | 0 / 25 | 0/10 (0.0–0.2775) | 0/25 (0.0–0.1332) | 35/35 | 0 |
+| 3 | healthy, readiness, crash, image_pull | yes | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 5 |
+| 3b | same | yes | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 3 |
+| 3c | same | yes | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 3 |
+| 3d | same | yes | 5 / 0 | 0 / 15 | 0/5 (0.0–0.4345) | 0/15 (0.0–0.2039) | 20/20 | 0 |
+| Pooled 1b + 2 + 3d | — | — | 20 / 0 | 0 / 55 | 0/20 (0.0–0.1611) | 0/55 (0.0–0.0653) | 75/75 | 2 |
+
+- **Decisions:** every one of the 155 trials was accepted or rejected correctly.
+- **Classes:** run 1 labelled 3 readiness faults `startup_timeout` (the kubelet's startup-probe kill and the 90 s
+  startup deadline coincide); from run 1b on, every class was correct, including OOM (`resource_exhaustion`) and
+  unschedulable (`scheduling_failure`) in run 2.
+- **Restores:** every `rollback_failed` was a readiness-fault restore. Run 1 recorded no reason. From run 1b on the
+  reason was `stabilization_timeout`; in runs 3b and 3c it showed the restored release Ready with one pod of the
+  rejected release still terminating. Each run's fix is listed in the index. Run 3d had none, but 4 of its restores
+  are missing from the recovery statistic because the harness's own check was stricter than the verifier (fixed
+  afterwards in PR #82 commit `7a0a89b`): it covers 11 of 15.
+- **Healthy time-to-ready:** 4.0974 to 6.5531 s for plain healthy candidates across all runs; run 2's slow starts
+  were accepted at 64.1735 to 64.6074 s.
+- **Recovery duration** (patch to a restored, Ready, `/health`-verified previous template; includes detection) ranged
+  from 20.3158 to 111.5148 s across runs; per-run means are 65.8349 to 75.6069 s. It follows detection: crash and
+  OOM candidates were rejected 2.0575 to 2.4046 s after the patch, readiness, image-pull and unschedulable ones at
+  the 90 s startup deadline (90.0024 to 92.1012 s).
+- **Downtime:** 0 s in every trial of every run, measured by the availability probe (0 failed samples). The fixture
+  has one replica with `maxUnavailable: 0`, so the old replica kept serving. Recovery duration is not downtime.
+- Not measured: uncached images, other resource profiles, human or conventional baselines, production MTTR, and the
+  platform's own automatic rollback.
 
 ## Table V: observed ablations
 
