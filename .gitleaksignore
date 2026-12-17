@@ -4,3 +4,43 @@
 /repo/backend/api/monitoring.py:generic-api-key:100
 # expires: 2027-06-01 | GITHUB_OAUTH_CLIENT_ID is the public client ID of the NEXORA STUDIO OAuth App (shown on its GitHub page, sent in every device-flow request); the client secret is not stored anywhere in the repository.
 /repo/deploy/gcp/deploy_on_vm.sh:generic-api-key:228
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:34
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:35
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:36
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:37
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:38
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:39
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:40
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:41
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:42
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T092827Z/run.json:generic-api-key:43
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:34
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:35
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:36
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:37
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:38
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:39
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:40
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:41
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:42
+# expires: 2027-06-01 | SHA-256 digest of a public benchmark acceptance-test file, keyed by spec id in a committed benchmark run.json (acceptance_sha256); not a credential.
+/repo/docs/research/generation-benchmark/20261217T095319Z/run.json:generic-api-key:43

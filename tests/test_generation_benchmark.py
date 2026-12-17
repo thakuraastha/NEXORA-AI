@@ -618,9 +618,17 @@ def test_summary_writes_a_new_file_each_time(tmp_path, capsys):
     assert len(written) == 1 and json.loads(written[0].read_text())["overall"]["success"]["count"] == 1
 
 
-def test_results_directory_ships_without_results():
+def test_results_directory_holds_only_complete_run_directories():
+    """Each run is committed as the runner wrote it: run.json and attempts.jsonl, plus summaries and a README."""
     folder = ROOT / "docs" / "research" / "generation-benchmark"
-    assert sorted(path.name for path in folder.iterdir()) == ["README.md"]
+    for path in folder.iterdir():
+        if path.name == "README.md":
+            continue
+        assert path.is_dir(), path
+        names = {child.name for child in path.iterdir()}
+        assert {"run.json", "attempts.jsonl", "README.md"} <= names, path
+        assert all(name in {"run.json", "attempts.jsonl", "README.md"} or name.startswith("summary-")
+                   for name in names), path
 
 
 # ---- Model microbenchmark output -------------------------------------------------------------------------------
