@@ -56,6 +56,20 @@ CPU-only inference makes the AI steps about 2–4 times slower than on the Mac. 
 
 **One-time setup** (already done; idempotent): `deploy/gcp/setup_project.sh PROJECT BILLING_ACCOUNT`.
 
+**CI on Google Cloud while GitHub Actions cannot run.** GitHub Actions is blocked on this account until 1 January
+(its jobs end with 0 steps executed), so Cloud Build runs the same checks:
+
+| Trigger | When | Runs | Identity |
+|---|---|---|---|
+| `nexora-deploy` | push to `main` (approval required) | `scripts/ci/cloud_ci.sh` when GitHub started no CI job, then image builds, scans and the VM deploy | `nexora-deployer` |
+| `nexora-pr-ci` | pull request to `main` | `scripts/ci/cloud_ci.sh` (exceptions check, AST, Ruff, pytest, Bandit) and Gitleaks; builds and deploys nothing | `nexora-pr-ci` (log writing only) |
+
+Both post their result to the commit as a GitHub check. Studio's **Latest CI on main** and the Cloud Build list on
+Pipelines read those checks; GitHub runs that executed no step are left out of the CI lists rather than shown as
+failed tests. External contributors' pull requests run `nexora-pr-ci` only after an owner comments `/gcbrun`.
+The pull-request build configuration is inline in the trigger (`gcloud builds triggers describe nexora-pr-ci
+--region asia-south1`).
+
 **Infrastructure recovery:** if the VM, the Terraform state or the project is lost, follow the
 [infrastructure recovery runbook](TERRAFORM_RECOVERY_RUNBOOK.md). It covers how state is stored, rebuilding the
 VM from `deploy/terraform`, importing again, checking a plan for destroy/replace, the approval rule, redeploying
