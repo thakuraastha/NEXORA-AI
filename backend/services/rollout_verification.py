@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 from backend.services.fencing import FencedOut
 from backend.services.rollout_classifier import (
-    HEALTHY, MESSAGES, Classification, candidate_pods, classify, deployment_healthy, deployment_serving, fatal_signals,
+    HEALTHY, MESSAGES, Classification, candidate_pods, classify, deployment_serving, fatal_signals,
     pod_ready,
     pod_started, restart_counts,
 )
@@ -155,11 +155,20 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
                 return finish(expired="startup")
 
         if phase == "readiness":
-            if deployment_healthy(deployment) and pods and all(pod_ready(p) for p in pods):
+            # Ready means every desired pod of this release is Ready and available. Pods of the release being
+            # replaced may still be terminating (a 30 s grace period, longer under load): they do not make this
+            # release unready (live trials, 17 Dec: restores of readiness faults expired here while the rejected
+            # pod terminated, and were labelled stabilization_timeout).
+            ready_pods = [p for p in pods if pod_ready(p)]
+            if pods and len(ready_pods) == len(pods) and deployment_serving(deployment, own_pods_ready=len(ready_pods)):
                 timings["ready"] = round(now - start, 4)
                 phase = "health_check"
             elif now - phase_started >= deadlines.readiness_seconds:
-                return finish(expired="readiness")
+                waiting = "; ".join(filter(None, [
+                    f"{len(ready_pods)} of {len(pods)} pods of this release Ready" if pods else "no pod of this release",
+                    "the rollout has not converged" if not deployment_serving(deployment, own_pods_ready=len(ready_pods))
+                    else ""]))
+                return finish(detail=f"readiness deadline expired: {waiting}", expired="readiness")
 
         if phase == "health_check":
             if smoke is not None:

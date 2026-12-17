@@ -171,9 +171,10 @@ def deployment_serving(deployment, own_pods_ready=None):
     if status.get("updatedReplicas", 0) != desired:
         return False
     if own_pods_ready is not None:
-        # Counted from the release's own pods: replicas of the replaced release that are still being scaled
-        # away (and so still counted unavailable by the Deployment) are not instability of this release.
-        return own_pods_ready >= desired
+        # Counted from the release's own pods. status.replicas excludes terminating pods, so a pod of the
+        # replaced release that is shutting down does not count, while an old ReplicaSet that was never scaled
+        # down (replicas > desired) still means the rollout has not converged.
+        return own_pods_ready >= desired and status.get("replicas", 0) == desired
     return (all(status.get(k, 0) == desired for k in ["readyReplicas", "availableReplicas"])
             and status.get("unavailableReplicas", 0) == 0)
 

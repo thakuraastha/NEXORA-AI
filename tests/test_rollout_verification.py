@@ -398,7 +398,8 @@ def test_a_replaced_pod_still_counted_unavailable_does_not_break_the_stability_w
     """Live trials under inference load (17 Dec): after a restore the Deployment still counted the rejected
     release's pod as unavailable while the controller scaled it away; the restored pods stayed Ready."""
     lagging = copy.deepcopy(converged())
-    lagging["deployment"]["status"].update(replicas=2, unavailableReplicas=1, availableReplicas=1, readyReplicas=1)
+    # The values recorded by the live run: the rejected pod is terminating, not counted in replicas.
+    lagging["deployment"]["status"].update(replicas=1, unavailableReplicas=0, terminatingReplicas=1)
     outcome, _ = run([(0, converged()), (3, lagging), (12, lagging)])
     assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
 
@@ -432,3 +433,18 @@ def test_a_new_pod_appearing_in_the_stability_window_breaks_it_and_says_why():
     outcome, _ = run([(0, converged()), (5, replaced)])
     assert not outcome.accepted
     assert any("replacement" in line for line in outcome.classification.evidence)
+
+
+def test_a_rejected_pod_still_terminating_does_not_hold_the_restored_release_unready():
+    """Live trials under inference load (17 Dec): the restored release was Ready at once, but the rejected
+    readiness-fault pod took longer than the 15 s readiness deadline to terminate (terminating=1)."""
+    terminating = copy.deepcopy(converged())
+    terminating["deployment"]["status"]["terminatingReplicas"] = 1
+    outcome, _ = run([(0, terminating), (60, converged())])
+    assert outcome.accepted and outcome.timings["ready"] == 0
+
+
+def test_an_unready_release_pod_still_expires_the_readiness_deadline_with_a_reason():
+    outcome, _ = run([(0, STARTED)])
+    assert not outcome.accepted and outcome.expired == "readiness"
+    assert any("readiness deadline expired" in line for line in outcome.classification.evidence)
