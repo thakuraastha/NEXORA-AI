@@ -29,7 +29,7 @@ from pathlib import Path
 from backend.core.config import ROOT
 from backend.services.rollout_classifier import (
     APPLICATION_CRASH, CRASH_LOOP_BACKOFF, HEALTHY, IMAGE_PULL_FAILURE, READINESS_PROBE_FAILURE, RESOURCE_EXHAUSTION,
-    SCHEDULING_FAILURE, candidate_pods, classify, deployment_healthy, pod_ready,
+    SCHEDULING_FAILURE, candidate_pods, classify, deployment_healthy, deployment_serving, pod_ready,
 )
 from backend.services.rollout_verification import RolloutDeadlines
 
@@ -353,8 +353,8 @@ def run(argv=None):  # pragma: no cover - needs the live experiment namespace
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from backend.core.database import Base
-    from backend.services.kubernetes_service import healthy
-    from backend.services.rollback_service import restore, wait_healthy
+    from backend.models.tables import RollbackEvent
+    from backend.services.rollback_service import claim, restore, wait_healthy
     from backend.services.rollout_verification import verify_rollout
     from scripts.run_ablations import NAMESPACE, controller
 
@@ -437,6 +437,7 @@ def run(argv=None):  # pragma: no cover - needs the live experiment namespace
                     if args.inference_load else None
                 probe = AvailabilityProbe(service_health, args.probe_interval) if args.availability_probe else None
                 kube.acquire(name)
+                claim(kube, name)  # the fence token, as the release path takes it; the restore is fenced
                 try:
                     if load:
                         load.__enter__()
@@ -473,13 +474,19 @@ def run(argv=None):  # pragma: no cover - needs the live experiment namespace
                         restore_started = time.monotonic()
                         with factory() as db:
                             restored = restore(kube, name, db, f"Rollout trial {kind} ({decision})", previous, str(index))
+                            event = db.get(RollbackEvent, restored.get("rollback_event_id")) \
+                                if restored.get("rollback_event_id") else None
+                            restore_detail = (event.reason if event is not None else "")[:600]
                         final = kube.raw(name)
-                        verified = restored["status"] == "recovered" and healthy(final) and \
+                        # Independent check of the restore, with the verifier's rule: every desired replica Ready and
+                        # available; a pod of the rejected release still terminating does not count (run 3d, 17 Dec).
+                        verified = restored["status"] == "recovered" and deployment_serving(final) and \
                             final["spec"]["template"]["spec"]["containers"] == previous["spec"]["containers"]
                         end = time.monotonic()
                         recovery = {"status": restored["status"], "verified": verified,
                                     "purpose": "recovery" if decision == "reject" else "cleanup_after_false_acceptance",
                                     "restore_seconds": round(end - restore_started, 4),
+                                    "detail": restore_detail,
                                     "recovery_seconds": round(end - started, 4) if verified and decision == "reject"
                                     else None,
                                     "includes_observation": ready_source is not None}

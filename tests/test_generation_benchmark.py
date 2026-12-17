@@ -654,3 +654,23 @@ def test_runner_never_reports_a_pass_nexora_did_not_give():
     record = attempt(FakeNexora(validation_status="failed"))
     assert record["outcome"] == "failed" and record["stages"]["runtime"]["status"] == "failed"
     assert "verdict" in record["stages"]["runtime"]["reason"]
+
+
+def test_runner_treats_awaiting_approval_as_a_generated_job():
+    """Live benchmark (17 Dec): PR #77 ends a saved job in awaiting_approval; the runner waited for "completed"
+    until its timeout and cancelled a job that had already succeeded."""
+    record = attempt(FakeNexora(job_status="awaiting_approval"))
+    assert record["stages"]["generation"]["status"] == "passed"
+    assert record["stages"]["approval"]["status"] == "passed"
+
+
+def test_runner_records_a_review_blocked_job_as_a_static_failure():
+    record = attempt(FakeNexora(job_status="review_blocked"))
+    assert record["stages"]["generation"]["status"] == "passed"
+    assert record["stages"]["static"]["status"] == "failed" and record["failed_stage"] == "static"
+    assert record["stages"]["approval"]["status"] == "not_run"
+
+
+def test_runner_records_a_recoverable_job_as_a_generation_failure():
+    record = attempt(FakeNexora(job_status="recoverable"))
+    assert record["stages"]["generation"]["status"] == "failed" and record["failed_stage"] == "generation"
