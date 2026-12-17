@@ -78,6 +78,29 @@ def _api_error_text(exc):
     return type(exc).__name__ + (f" (HTTP {status})" if status else "")
 
 
+def stability_problem(deployment, pods, ready, baseline):
+    """Why the release is not steady in its stability window, or None. Judged on the release's own pods: a pod
+    that restarted, a pod that appeared (a replacement means one died) or one that is not Ready. Pods present at
+    the start of the window that are gone now are not a problem by themselves: a dict comparison counted them
+    (live trials, 17 Dec, a rejected release's pod leaving the snapshot failed the restore); losing a needed
+    replica still fails through the ready count."""
+    if not pods:
+        return "no pod of the current revision is observed"
+    if not deployment_serving(deployment, own_pods_ready=len(ready)):
+        return f"{len(ready)} of {(deployment.get('spec') or {}).get('replicas', 1)} desired pods are ready"
+    if len(ready) != len(pods):
+        names = [((p.get("metadata") or {}).get("name") or "?") for p in pods if p not in ready]
+        return f"pod(s) not Ready: {', '.join(names)}"
+    current = restart_counts(pods)
+    restarted = [k for k, v in current.items() if k in baseline and v > baseline[k]]
+    if restarted:
+        return f"restarted during the stability window: {', '.join(restarted)}"
+    appeared = [k for k in current if k not in baseline]
+    if appeared:
+        return f"new pod(s) during the stability window (a replacement): {', '.join(appeared)}"
+    return None
+
+
 def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None, poll_seconds=2.0, started_at=None,
                    max_api_errors=3):
     """Follow the rollout of `name` until it is accepted or rejected. `kube.rollout_snapshot(name)` supplies each
@@ -93,9 +116,11 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
     errors = 0
     baseline = None
 
-    def finish(**signals):
+    def finish(detail=None, **signals):
         timings["decided"] = round(clock() - start, 4)
         result = classify(snapshot, phase=phase, **signals)
+        if detail:
+            result.evidence.append(detail)
         pods = candidate_pods(snapshot or {})
         return RolloutOutcome(result, (snapshot or {}).get("deployment"), dict(timings), restart_counts(pods), snapshot,
                               signals.get("expired"))
@@ -154,10 +179,9 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
             # Ready with no restarts. Deployment-wide counts also include pods of the release being replaced,
             # which the controller scales away on its own schedule (slower under load: live trials, 17 Dec).
             ready = [p for p in pods if pod_ready(p)]
-            steady = (deployment_serving(deployment, own_pods_ready=len(ready)) and pods and len(ready) == len(pods)
-                      and restart_counts(pods) == baseline)
-            if not steady:
-                return finish(stability_broken=True)
+            unsteady = stability_problem(deployment, pods, ready, baseline)
+            if unsteady:
+                return finish(detail=unsteady, stability_broken=True)
             if now - phase_started >= deadlines.stabilization_seconds:
                 timings["stable"] = timings["decided"] = round(now - start, 4)
                 evidence = [f"stable for {round(now - phase_started, 1)} s with restarts {baseline}"]

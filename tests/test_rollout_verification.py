@@ -408,3 +408,27 @@ def test_a_release_pod_losing_readiness_still_breaks_the_stability_window():
     unready["pods"][0]["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
     outcome, _ = run([(0, converged()), (5, unready)])
     assert not outcome.accepted
+
+
+def test_a_pod_leaving_the_snapshot_during_the_stability_window_does_not_break_it():
+    """Live trials under inference load (17 Dec): the restore's window compared restart dicts with ==, so a
+    rejected pod that was counted at the start and then left the snapshot failed a healthy restore."""
+    from tests.rollout_fixtures import OLD_HASH, pod
+
+    two = copy.deepcopy(converged())
+    leaving = pod(name="nexora-app-old-leaving", template_hash=OLD_HASH)
+    leaving["metadata"]["labels"]["pod-template-hash"] = two["pods"][0]["metadata"]["labels"]["pod-template-hash"]
+    two["pods"].append(leaving)
+    outcome, _ = run([(0, two), (3, converged()), (12, converged())])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_new_pod_appearing_in_the_stability_window_breaks_it_and_says_why():
+    from tests.rollout_fixtures import pod
+
+    replaced = copy.deepcopy(converged())
+    replacement = pod(name="nexora-app-7c9f8b6d4-new01")
+    replaced["pods"] = [replacement]
+    outcome, _ = run([(0, converged()), (5, replaced)])
+    assert not outcome.accepted
+    assert any("replacement" in line for line in outcome.classification.evidence)
