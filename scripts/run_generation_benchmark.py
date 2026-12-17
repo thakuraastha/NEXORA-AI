@@ -34,7 +34,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BENCHMARK = ROOT / "benchmarks" / "generation"
 RESULTS = ROOT / "docs" / "research" / "generation-benchmark"
 SCHEMA_VERSION = 1
-TERMINAL_JOB = {"completed", "failed", "cancelled", "interrupted"}
+# Generation job states where the benchmark stops waiting (backend/services/job_service.py, PR #77). A job that
+# saved its source ends awaiting_approval (no error findings) or review_blocked (error findings block approval);
+# completed is kept for jobs recorded before the lifecycle change.
+GENERATED = {"awaiting_approval", "completed"}
+TERMINAL_JOB = GENERATED | {"review_blocked", "failed", "cancelled", "interrupted", "recoverable"}
 TELEMETRY_NOTE = (
     "NEXORA's generation job API exposes neither model call counts nor token counts; recorded as null. "
     "repair_attempts is the job's timing.admission_attempts minus one."
@@ -226,7 +230,7 @@ def _run(api, spec, request, record, options, sleep, monotonic):
     admissions = timing.get("admission_attempts")
     record["repair_attempts"] = admissions - 1 if isinstance(admissions, int) else None
     record["model_used"] = result.get("model_used")
-    if job["status"] != "completed":
+    if job["status"] not in GENERATED | {"review_blocked"}:
         stages["generation"] = stage("failed", started, job_id=job_id, job_status=job["status"], reason=job.get("message"))
         return
     stages["generation"] = stage(
@@ -237,6 +241,9 @@ def _run(api, spec, request, record, options, sleep, monotonic):
     record["project_id"], record["content_hash"] = project_id, version
 
     status, errors = static_result(result)
+    if job["status"] == "review_blocked" and status == "passed":
+        # NEXORA's own persisted findings block approval even when the job result carries no static errors.
+        status, errors = "failed", [job.get("message") or "review_blocked"]
     stages["static"] = {"status": status, "errors": errors} if errors else {"status": status}
     if status != "passed":
         return
