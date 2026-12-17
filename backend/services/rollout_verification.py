@@ -150,7 +150,11 @@ def verify_rollout(kube, name, deadlines, *, smoke=None, clock=None, sleep=None,
                 return RolloutOutcome(Classification(HEALTHY, MESSAGES[HEALTHY], [], phase), deployment,
                                       dict(timings), baseline, snapshot)
         elif phase == "stabilization":
-            steady = (deployment_serving(deployment) and pods and all(pod_ready(p) for p in pods)
+            # The window judges the release's own pods: every desired replica of the current revision stays
+            # Ready with no restarts. Deployment-wide counts also include pods of the release being replaced,
+            # which the controller scales away on its own schedule (slower under load: live trials, 17 Dec).
+            ready = [p for p in pods if pod_ready(p)]
+            steady = (deployment_serving(deployment, own_pods_ready=len(ready)) and pods and len(ready) == len(pods)
                       and restart_counts(pods) == baseline)
             if not steady:
                 return finish(stability_broken=True)

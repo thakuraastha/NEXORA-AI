@@ -392,3 +392,19 @@ def test_a_restart_of_the_release_itself_still_breaks_the_stability_window():
     restarted["pods"][0]["status"]["containerStatuses"][0]["restartCount"] = 1
     outcome, _ = run([(0, converged()), (5, restarted)])
     assert not outcome.accepted
+
+
+def test_a_replaced_pod_still_counted_unavailable_does_not_break_the_stability_window():
+    """Live trials under inference load (17 Dec): after a restore the Deployment still counted the rejected
+    release's pod as unavailable while the controller scaled it away; the restored pods stayed Ready."""
+    lagging = copy.deepcopy(converged())
+    lagging["deployment"]["status"].update(replicas=2, unavailableReplicas=1, availableReplicas=1, readyReplicas=1)
+    outcome, _ = run([(0, converged()), (3, lagging), (12, lagging)])
+    assert outcome.accepted and outcome.classification.failure_class == rc.HEALTHY
+
+
+def test_a_release_pod_losing_readiness_still_breaks_the_stability_window():
+    unready = copy.deepcopy(converged())
+    unready["pods"][0]["status"]["conditions"] = [{"type": "Ready", "status": "False"}]
+    outcome, _ = run([(0, converged()), (5, unready)])
+    assert not outcome.accepted
