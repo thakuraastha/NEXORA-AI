@@ -31,7 +31,8 @@ Precedence (the first rule that matches decides; the order is part of the contra
                             (FailedCreatePodSandBox, NetworkNotReady).
  6. startup_timeout         the kubelet killed the container because its startupProbe budget ran
                             out ("failed startup probe, will be restarted"). Ranked above the crash
-                            classes because the restart is the kubelet's deadline, not an exit.
+                            classes because the restart is the kubelet's deadline, not an exit. If the
+                            probe got HTTP error answers, it is readiness_probe_failure instead.
  7. crash_loop_backoff      a container is waiting in CrashLoopBackOff (it exited repeatedly).
  8. application_crash       a container terminated with a non-zero exit code, could not be created
                             or run (CreateContainerError, CreateContainerConfigError,
@@ -385,11 +386,19 @@ def classify(snapshot, *, expired=None, phase=None, health_check_error=None, api
         return result(INFRASTRUCTURE_FAILURE, evidence,
                       "The node could not provide a sandbox or network for the release's pods")
 
-    # 6. kubelet killed the container at the end of its startupProbe budget
-    for event in events:
-        if event.get("reason") == "Killing" and STARTUP_KILL.search(event.get("message") or ""):
-            evidence.append(_event_line(event))
-    if evidence:
+    # 6. kubelet killed the container at the end of its startupProbe budget. If the probe reached the application
+    # and got HTTP error answers, the application was running and reporting itself unready: that is a readiness
+    # failure, whether or not the kubelet's kill has happened yet (live trials, 17 Dec: the startupProbe budget and
+    # the startup deadline are both 90 s, so the same fault was labelled either way depending on which came first).
+    kills = [e for e in events if e.get("reason") == "Killing" and STARTUP_KILL.search(e.get("message") or "")]
+    if kills:
+        answered = [e for e in events if e.get("reason") == "Unhealthy"
+                    and STARTUP_ANSWERED_ERROR.search(e.get("message") or "")]
+        if answered:
+            evidence.append("the application runs and answers its health probe, but with an HTTP error status")
+            evidence.extend(_event_line(e) for e in answered + kills)
+            return result(READINESS_PROBE_FAILURE, evidence)
+        evidence.extend(_event_line(e) for e in kills)
         return result(STARTUP_TIMEOUT, evidence,
                       "The container did not pass its startupProbe in time and the kubelet restarted it")
 

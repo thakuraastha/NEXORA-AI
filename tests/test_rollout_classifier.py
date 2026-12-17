@@ -250,3 +250,25 @@ def test_classification_serializes():
     assert result.as_dict() == {"failure_class": rc.HEALTH_CHECK_FAILURE, "message": rc.MESSAGES[rc.HEALTH_CHECK_FAILURE],
                                 "evidence": ["NEXORA health check failed: RuntimeError: non-200"], "phase": None}
     assert not result.accepted and classify(converged()).accepted
+
+
+def test_a_killed_container_whose_probe_got_http_errors_is_a_readiness_failure():
+    """Live trials (17 Dec): the startupProbe budget and the startup deadline are both 90 s, so whether the
+    kubelet's kill came first decided the label. The app answered 503: it runs and reports itself unready."""
+    from tests.rollout_fixtures import deployment, event, pod, snapshot
+
+    observed = snapshot(deployment(ready=0, available=0, unavailable=1), [pod(ready=False)], [
+        event("Unhealthy", "Startup probe failed: HTTP probe failed with statuscode: 503", count=25),
+        event("Killing", "Container app failed startup probe, will be restarted", type_="Normal"),
+    ])
+    assert rc.classify(observed, expired="startup", phase="startup").failure_class == rc.READINESS_PROBE_FAILURE
+
+
+def test_a_killed_container_that_never_answered_is_still_a_startup_timeout():
+    from tests.rollout_fixtures import deployment, event, pod, snapshot
+
+    observed = snapshot(deployment(ready=0, available=0, unavailable=1), [pod(ready=False)], [
+        event("Unhealthy", 'Startup probe failed: Get "http://10.0.0.1:8000/health": connection refused', count=25),
+        event("Killing", "Container app failed startup probe, will be restarted", type_="Normal"),
+    ])
+    assert rc.classify(observed, expired="startup", phase="startup").failure_class == rc.STARTUP_TIMEOUT
