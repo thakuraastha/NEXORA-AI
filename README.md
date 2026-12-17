@@ -2,9 +2,9 @@
 
 A local development studio connecting application generation, source review, human-approved GitHub pull requests, Kubernetes releases and project monitoring.
 
-For the prepared private GKE manifest renderer, deployment prerequisites and acceptance checks, see [Google Cloud deployment](docs/GOOGLE_CLOUD_DEPLOYMENT.md). Cloud resources have not been provisioned.
+The supported deployment is one Google Cloud free-trial VM (`nexora-vm`, c3-standard-8) running single-node K3s, provisioned with Terraform and deployed by an approval-gated Cloud Build trigger. See [Reference deployment](docs/REFERENCE_DEPLOYMENT.md) for installation, configuration, upgrades, backup, restore, monitoring and rollback, and [Google Cloud deployment](docs/GOOGLE_CLOUD_DEPLOYMENT.md) for the live resources. The local workspace below (K3s inside Lima on a Mac) is a development setup.
 
-## Run the existing Kubernetes workspace
+## Run the local Kubernetes workspace (development)
 
 From your checkout:
 
@@ -20,7 +20,7 @@ Open [NEXORA Studio](http://127.0.0.1:8501). Use **Workspace access** to enter y
 .venv/bin/python -m scripts.workspace_control stop
 ```
 
-The current runtime uses **K3s/containerd inside Lima**, with application services, Ollama, validation Jobs, Prometheus, Alertmanager and local Grafana in Kubernetes. Host processes only forward loopback ports. Hosted GitHub Actions is external CI. Docker/Minikube instructions in `docs/history/` are historical alternatives.
+The local workspace uses **K3s/containerd inside Lima**, with application services, Ollama, validation Jobs, Prometheus, Alertmanager and local Grafana in Kubernetes. Host processes only forward loopback ports. The deployed system runs the same services on K3s on the Google Cloud VM. Hosted GitHub Actions is external CI. Docker/Minikube instructions in `docs/history/` are historical alternatives.
 
 ## Connected workflow
 
@@ -33,7 +33,7 @@ Independent checks cover observed inputs and do not guarantee correctness for ar
 
 ## Models and resource profiles
 
-**AI runtime.** By default the platform calls the Mac's Ollama (`OLLAMA_URL=http://host.lima.internal:11434`; Lima forwards that alias to the Mac's loopback only, so Ollama stays bound to `localhost`) with `qwen2.5-coder:7b`, a 16,384-token context and an 8,192-token output budget. Measured on a 16 GB Mac: about 5.2 GB peak, about 19 tokens/s, a full validated app in 78–116 s. The in-cluster Ollama (`kubernetes/platform/ollama.yaml`, 0.40.19, 4 CPUs / 6 GiB, `nexora-workload` AppArmor profile) remains available: set `OLLAMA_URL=http://ollama:11434`, `OLLAMA_MODEL=qwen2.5-coder:3b`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_NUM_PREDICT=4096`, `OLLAMA_NUM_THREAD=4`, then `models-on`. Start/pause controls appear only for the in-cluster runtime. If Ollama stops a looping model, NEXORA retries once with light sampling; results are always validated.
+**AI runtime (local workspace).** On the Google Cloud VM the platform uses the in-cluster Ollama with `qwen2.5-coder:7b` (CPU). In the local workspace, by default the platform calls the Mac's Ollama (`OLLAMA_URL=http://host.lima.internal:11434`; Lima forwards that alias to the Mac's loopback only, so Ollama stays bound to `localhost`) with `qwen2.5-coder:7b`, a 16,384-token context and an 8,192-token output budget. Measured on a 16 GB Mac: about 5.2 GB peak, about 19 tokens/s, a full validated app in 78–116 s. The in-cluster Ollama (`kubernetes/platform/ollama.yaml`, 0.40.19, 4 CPUs / 6 GiB, `nexora-workload` AppArmor profile) remains available: set `OLLAMA_URL=http://ollama:11434`, `OLLAMA_MODEL=qwen2.5-coder:3b`, `OLLAMA_NUM_CTX=8192`, `OLLAMA_NUM_PREDICT=4096`, `OLLAMA_NUM_THREAD=4`, then `models-on`. Start/pause controls appear only for the in-cluster runtime. If Ollama stops a looping model, NEXORA retries once with light sampling; results are always validated.
 
 General configuration uses a 16,384-token context and configurable output/timeout budgets. Each request reads the model's `/api/show` metadata and lowers the context so the KV cache stays within `OLLAMA_KV_CACHE_MB` (default 2048): Qwen2.5-Coder keeps 16,384 tokens, while Code Llama 7B (no grouped-query attention, ~0.5 MB per token) is capped at 4,096. Diagnosis, chat and planning use smaller output budgets than whole-project generation. Truncated output produces a specific error; reduce scope or adjust resources instead of repeatedly submitting the same job. Larger contexts and 7B models may exceed the light profile. Use one model at a time.
 
@@ -49,6 +49,7 @@ General configuration uses a 16,384-token context and configurable output/timeou
 
 ## Guides and operational entry points
 
+- [Reference deployment (Google Cloud VM, K3s)](docs/REFERENCE_DEPLOYMENT.md)
 - [Run and troubleshoot](docs/RUN_AND_TROUBLESHOOTING.md)
 - [Workspace and GitHub credentials](docs/ACCESS_GUIDE.md)
 - [Architecture and technical rationale](docs/NEXORA_TECHNICAL_GUIDE.md)

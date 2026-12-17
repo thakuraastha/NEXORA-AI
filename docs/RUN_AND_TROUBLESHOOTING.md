@@ -308,11 +308,32 @@ Secrets, kubeconfig credentials or `.env` files as a troubleshooting shortcut.
 
 ## 8. Backup and safe restore
 
+**On the Google Cloud VM (the supported deployment)** backups and restores do not
+follow this section:
+
+- **Backup:** `deploy/gcp/backup.sh` runs every night at 01:30 IST
+  (`nexora-backup.timer`). It takes a verified online SQLite snapshot through the
+  backend, archives the Chroma vector store, uploads both with `backup.json` to the
+  `gen-lang-client-0103573973-nexora-backups` bucket, downloads the SQLite copy again,
+  checks its SHA-256 and integrity and restores it to a scratch file. It reports
+  `"backup":"verified"` only after that check. It does not cover Kubernetes Secrets,
+  model weights, Prometheus history or the cluster itself
+  ([runbook section 7](TERRAFORM_RECOVERY_RUNBOOK.md#7-not-covered)).
+- **Restore:** follow
+  [TERRAFORM_RECOVERY_RUNBOOK.md section 5.3](TERRAFORM_RECOVERY_RUNBOOK.md#53-restore-the-database-and-vector-store-into-the-new-cluster-never-run-live).
+  It restores to `/app/data/nexora.db`, the path in the `nexora-settings`
+  ConfigMap, and **never overrides `DATABASE_URL`**: the deploy's active-generation
+  check reads the default path. That in-cluster restore has never been carried out
+  live; only the nightly scratch-file restore test runs.
+
+The rest of this section is for the **local Lima workspace** only.
+
 **Backup:** Workspace tools → Create verified database backup → Prepare backup
 download. Retain the reported SHA-256 with the private backup. It includes SQLite
-source, reviews, jobs and deployment/audit history. It does not back up Kubernetes
-Secrets, model weights, Chroma vectors or the entire cluster. Keep credential
-backups separately under your private operator policy.
+source, reviews, jobs and deployment/audit history. This manual backup does not
+include Kubernetes Secrets, model weights, Chroma vectors or the entire cluster
+(the VM's nightly backup above does include Chroma). Keep credential backups
+separately under your private operator policy.
 
 **Restore is maintenance, not a normal restart.** Never overwrite the live database.
 First validate the chosen backup and restore to a NEW local file:
@@ -322,8 +343,9 @@ First validate the chosen backup and restore to a NEW local file:
   /absolute/path/nexora-restored.db --sha256 REPLACE_WITH_RECORDED_SHA256
 ```
 
-For the active Kubernetes workspace, restoring only a host `data/nexora.db` does
-not update the PVC. An operator must:
+For the local Lima workspace, restoring only a host `data/nexora.db` does
+not update the PVC. An operator must (the `DATABASE_URL` override below is for
+the local workspace only; never use it on the VM):
 
 1. Keep the current PVC and its database/WAL/SHM files intact; stop the backend
    writer with `kubectl --kubeconfig=data/k3s-kubeconfig -n nexora scale deployment/nexora-backend --replicas=0`.

@@ -39,6 +39,8 @@ Audit records capture identity, role, action, resource, HTTP outcome, trace ID a
 
 Workspace tools lets an operator create an online SQLite backup using SQLite's backup API, integrity-check it, display its SHA-256, and download it. It covers source/reviews/jobs/releases/recovery/audit stored in SQLite, not `.env`, Ollama weights, Chroma vectors, or Kubernetes state. Back those up separately under an appropriate private policy. Backups are kept under ignored `data/backups`; no automatic off-machine copy or retention schedule is claimed.
 
+*Update, 17 December 2026:* on the Google Cloud VM a nightly verified off-VM backup (SQLite and Chroma, `deploy/gcp/backup.sh`) now runs, and its restore procedure is section 5.3 of [TERRAFORM_RECOVERY_RUNBOOK.md](TERRAFORM_RECOVERY_RUNBOOK.md); see [Reference deployment](REFERENCE_DEPLOYMENT.md). The restore steps below are for the historical local setup.
+
 Restore procedure:
 1. Stop the local backend/frontend with the owned runtime manager. Preserve the current database and WAL/SHM files together; do not overwrite them while services run.
 2. Verify the recorded backup SHA and restore into a NEW path:
@@ -46,7 +48,7 @@ Restore procedure:
 3. Point ignored `DATABASE_URL` at the restored file, restart the runtime, and check projects, release history, pending jobs and access configuration. Inspect any interrupted job/release; never auto-replay a cluster mutation.
 4. Keep the old database until the restored workspace is confirmed usable.
 
-Schema changes in this update add new tables using existing initialization and SQLite WAL/busy timeout. Existing tables are preserved. This is not an Alembic migration system or a verified PostgreSQL deployment.
+Schema changes in this update add new tables using existing initialization and SQLite WAL/busy timeout. Existing tables are preserved. This was not an Alembic migration system or a verified PostgreSQL deployment. *Update, 17 December 2026:* schema changes are now Alembic revisions in `migrations/`, applied automatically at backend startup by `backend/core/migrations.py`, which first copies an existing SQLite database to `data/backups/schema-<UTC>.sqlite` (head `0013_job_lifecycle`). PostgreSQL is still not a verified deployment.
 
 
 ## Verified in this workspace — 18 November 2026
